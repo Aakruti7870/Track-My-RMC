@@ -412,19 +412,20 @@ jobs:
             cat "$RUNNER_TEMP/apk-verify.txt"
             exit 1
           }
-          cert="$(sed -n 's/^Signer #1 certificate SHA-1 digest: //p' "$RUNNER_TEMP/apk-verify.txt" | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
-          expected="$(printf '%s' "$EXPECTED_PLAY_UPLOAD_SHA1" | tr -d ':')"
-          if [ "$cert" != "$expected" ]; then
-            echo "::error::Signed APK SHA-1 mismatch (got: ${cert:-empty}, expected: $expected)"
-            exit 1
-          fi
-          cert256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-verify.txt" | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          cert256="$(sed -nE 's/.*SHA-256 digest:[[:space:]]*//Ip' "$RUNNER_TEMP/apk-verify.txt" | head -n 1 | tr -d ': \r' | tr '[:lower:]' '[:upper:]')"
           expected256="$(printf '%s' "$EXPECTED_PLAY_UPLOAD_SHA256" | tr -d ':')"
           if [ "$cert256" != "$expected256" ]; then
             echo "::error::Signed APK SHA-256 mismatch (got: ${cert256:-empty}, expected: $expected256)"
+            cat "$RUNNER_TEMP/apk-verify.txt"
             exit 1
           fi
-          echo "Signed APK upload-certificate SHA1 & SHA256 verified"
+          cert="$(sed -nE 's/.*SHA-1 digest:[[:space:]]*//Ip' "$RUNNER_TEMP/apk-verify.txt" | head -n 1 | tr -d ': \r' | tr '[:lower:]' '[:upper:]')"
+          expected="$(printf '%s' "$EXPECTED_PLAY_UPLOAD_SHA1" | tr -d ':')"
+          if [ -n "$cert" ] && [ "$cert" != "$expected" ]; then
+            echo "::error::Signed APK SHA-1 mismatch (got: $cert, expected: $expected)"
+            exit 1
+          fi
+          echo "Signed APK upload-certificate SHA256 verified"
           "$build_tools/zipalign" -c -P 16 4 "$signed" || { echo "::error::Signed APK failed 16 KiB zipalign check"; exit 1; }
           badging="$("$aapt_bin" dump badging "$signed")"
           if ! grep -Fq "package: name='$PACKAGE_NAME' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<< "$badging"; then
