@@ -19,8 +19,8 @@ const android = expo.android || {};
 const permissions = new Set(android.permissions || []);
 const blocked = new Set(android.blockedPermissions || []);
 
-expect(expo.version === "2.0.37", "Expo version must be 2.0.37 for vc97.");
-expect(android.versionCode === 97, "Android versionCode must be 97.");
+expect(expo.version === "2.0.38", "Expo version must be 2.0.38 for vc98.");
+expect(android.versionCode === 98, "Android versionCode must be 98.");
 expect(android.package === "com.trackmyrmc.concreteking", "Android package identity changed unexpectedly.");
 for (const permission of [
   "android.permission.READ_MEDIA_IMAGES",
@@ -128,4 +128,4 @@ expectIncludes(rustRoutes, '"/.well-known/assetlinks.json"', "Android asset-link
 expect(!reviewScreen.includes('role: "authority"'), "Authority must not be exposed through mobile reviewer access.");
 
 if (process.exitCode) process.exit(process.exitCode);
-console.log("Google Play policy readiness assertions passed for TrackMyRMC v2.0.37 / vc97.");
+console.log("Google Play policy readiness assertions passed for TrackMyRMC v2.0.38 / vc98.");
