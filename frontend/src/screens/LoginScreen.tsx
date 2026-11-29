@@ -94,6 +94,7 @@ export default function LoginScreen() {
   const [phase, setPhase] = useState<LoginPhase>("enter");
   const [mobile, setMobile] = useState("");
   const [phoneFocused, setPhoneFocused] = useState(false);
+  const [cardBox, setCardBox] = useState({ width: 0, height: 0 });
   const [plantEmail, setPlantEmail] = useState("");
   const [identifier, setIdentifier] = useState("");
   const [code, setCode] = useState("");
@@ -688,24 +689,58 @@ export default function LoginScreen() {
               style={StyleSheet.absoluteFill} />
           </View>
 
-          <View testID="login-card" style={[styles.loginShell, {
-            width: cardWidth, marginTop: artworkScale * 4, backgroundColor: look.card[0], shadowColor: look.shadow,
-          }]}>
-            <LinearGradient pointerEvents="none" colors={look.card} style={styles.sheetFill}
+          <View
+            testID="login-card"
+            onLayout={({ nativeEvent: { layout } }) => {
+              const nextWidth = Math.round(layout.width * 100) / 100;
+              const nextHeight = Math.round(layout.height * 100) / 100;
+              setCardBox((prev) =>
+                prev.width === nextWidth && prev.height === nextHeight
+                  ? prev
+                  : { width: nextWidth, height: nextHeight },
+              );
+            }}
+            style={[styles.loginShell, {
+              width: cardWidth, marginTop: artworkScale * 4, backgroundColor: look.card[0], shadowColor: look.shadow,
+              borderWidth: colors.isDark ? 0 : 1.5,
+              borderColor: colors.isDark ? "transparent" : loginAppearance.light.rim,
+            }]}
+          >
+            <LinearGradient pointerEvents="none" colors={look.card}
+              style={[styles.sheetFill, !colors.isDark && styles.sheetFillLight]}
               start={{ x: 0, y: 0 }} end={{ x: 0.9, y: 1 }} />
             <CardHighlight radius={28} />
-            <Svg width="100%" height="100%" pointerEvents="none" style={StyleSheet.absoluteFill} aria-hidden accessible={false}>
-              {colors.isDark ? <Defs>
-                <SvgGradient id="loginCardRim" x1="0%" y1="0%" x2="25%" y2="100%">
-                  <Stop offset="0" stopColor={darkRim[0]} />
-                  <Stop offset="0.10" stopColor={darkRim[1]} />
-                  <Stop offset="0.60" stopColor={darkRim[2]} />
-                  <Stop offset="1" stopColor={darkRim[3]} />
-                </SvgGradient>
-              </Defs> : null}
-              <Rect width="100%" height="100%" rx={28} fill="none"
-                stroke={colors.isDark ? "url(#loginCardRim)" : loginAppearance.light.rim} strokeWidth={1.5} />
-            </Svg>
+            {colors.isDark && cardBox.width > 0 && cardBox.height > 0 ? (
+              <Svg
+                width={cardBox.width}
+                height={cardBox.height}
+                viewBox={`0 0 ${cardBox.width} ${cardBox.height}`}
+                pointerEvents="none"
+                style={styles.cardRimOverlay}
+                aria-hidden
+                accessible={false}
+              >
+                <Defs>
+                  <SvgGradient id="loginCardRim" x1="0%" y1="0%" x2="25%" y2="100%">
+                    <Stop offset="0" stopColor={darkRim[0]} />
+                    <Stop offset="0.10" stopColor={darkRim[1]} />
+                    <Stop offset="0.60" stopColor={darkRim[2]} />
+                    <Stop offset="1" stopColor={darkRim[3]} />
+                  </SvgGradient>
+                </Defs>
+                <Rect
+                  x={0.75}
+                  y={0.75}
+                  width={Math.max(0, cardBox.width - 1.5)}
+                  height={Math.max(0, cardBox.height - 1.5)}
+                  rx={27.25}
+                  ry={27.25}
+                  fill="none"
+                  stroke="url(#loginCardRim)"
+                  strokeWidth={1.5}
+                />
+              </Svg>
+            ) : null}
 
             <View accessibilityRole="tablist" style={[styles.segmented, { backgroundColor: look.rail, borderColor: look.railOutline }]}>
               {([
@@ -844,6 +879,8 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   sheetFill: { ...StyleSheet.absoluteFillObject, borderRadius: 28 },
+  sheetFillLight: { borderRadius: 26.5 },
+  cardRimOverlay: { position: "absolute", top: 0, left: 0 },
   segmented: {
     flexDirection: "row",
     borderWidth: 1,
@@ -1002,4 +1039,3 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
 });
-
