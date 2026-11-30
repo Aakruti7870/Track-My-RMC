@@ -377,11 +377,11 @@ export default function LoginScreen() {
     <View style={styles.headingBlock}>
       {colors.isDark ? (
         <View style={styles.iconBubble}>
-          <VectorSymbol name={icon} size={24} color={homeArtwork.iconInk} />
+          <VectorSymbol name={icon} size={20} color={homeArtwork.iconInk} />
         </View>
       ) : (
-        <LightArtworkSurface style={styles.lightIconBubble} cornerRadius={24}>
-          <VectorSymbol name={icon} size={24} color={lightQuickAccessArtwork.iconInk} />
+        <LightArtworkSurface style={styles.lightIconBubble} cornerRadius={20}>
+          <VectorSymbol name={icon} size={20} color={lightQuickAccessArtwork.iconInk} />
         </LightArtworkSurface>
       )}
       <AppText accessibilityRole="header" variant="heading" center>{title}</AppText>
@@ -867,9 +867,9 @@ const styles = StyleSheet.create({
   loginShell: {
     borderRadius: 28,
     paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.md,
-    paddingTop: spacing.md,
-    gap: spacing.sm,
+    paddingBottom: 12,
+    paddingTop: 12,
+    gap: 6,
     shadowOffset: { width: 0, height: 12 },
     shadowOpacity: 0.14,
     shadowRadius: 28,
@@ -900,8 +900,8 @@ const styles = StyleSheet.create({
   segmentArtwork: { flex: 1 },
   segmentFill: { ...StyleSheet.absoluteFillObject, top: 1, right: 1, bottom: 1, left: 1, borderRadius: 13 },
   segmentLabel: { flexShrink: 1, textAlign: "center", fontFamily: fonts.semibold, fontSize: fontSize.sm, letterSpacing: 0.2 },
-  formGap: { gap: 6 },
-  entryFormBox: { minHeight: 164, justifyContent: "space-between" },
+  formGap: { gap: 4 },
+  entryFormBox: { minHeight: 152, justifyContent: "space-between" },
   fieldGroup: { gap: 2 },
   fieldLabel: { fontSize: 11, lineHeight: 14, marginLeft: 2 },
   entryHint: { fontSize: 11, lineHeight: 14 },
@@ -922,19 +922,19 @@ const styles = StyleSheet.create({
   },
   continueLabel: { fontFamily: fonts.semibold, fontSize: fontSize.base },
   iconBubble: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     borderWidth: 1,
     backgroundColor: homeArtwork.quickFill[1],
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 2,
+    marginBottom: 0,
   },
-  lightIconBubble: { width: 48, height: 48, marginBottom: 2 },
+  lightIconBubble: { width: 40, height: 40, marginBottom: 0 },
   phoneInputWrap: {
-    height: 52,
-    maxHeight: 52,
+    height: 48,
+    maxHeight: 48,
     borderWidth: 1,
     borderRadius: 16,
     flexDirection: "row",
@@ -943,7 +943,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   prefix: {
-    height: 52,
+    height: 48,
     minWidth: 62,
     alignItems: "center",
     justifyContent: "center",
@@ -952,12 +952,12 @@ const styles = StyleSheet.create({
   prefixText: { fontFamily: fonts.semibold },
   phoneInput: {
     flex: 1,
-    height: 52,
+    height: 48,
     paddingHorizontal: spacing.md,
     fontFamily: fonts.regular,
     fontSize: fontSize.base,
   },
-  loginFooter: { gap: 5, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 6 },
+  loginFooter: { gap: 3, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 4 },
   poweredBy: { marginTop: 1 },
   securityNote: {
     flexDirection: "row",
@@ -982,7 +982,7 @@ const styles = StyleSheet.create({
   demoBox: { borderWidth: 1, borderRadius: radius.lg, padding: spacing.md, gap: spacing.sm },
   demoRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, justifyContent: "center" },
   demoChip: { borderWidth: 1, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
-  legalArea: { gap: 5 },
+  legalArea: { gap: 2 },
   legalLink: { fontFamily: fonts.semibold, textDecorationLine: "underline" },
   deleteLink: { minHeight: 44, alignSelf: "center", paddingHorizontal: 10, flexDirection: "row",
     alignItems: "center", justifyContent: "center", gap: 5 },

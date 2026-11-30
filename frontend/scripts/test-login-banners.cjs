@@ -52,7 +52,7 @@ describe("optimized login banner assets and non-cropping layout", () => {
     assert.ok(screen.includes('pathname: "/plant-onboarding"'));
     assert.ok(screen.includes('params: { mode: "owner_registration" }'));
     assert.ok(!screen.includes("email: plantEmail.trim().toLowerCase()"));
-    assert.ok(screen.includes("entryFormBox: { minHeight: 164"), "User Login and Plant Staff cards must share a matched height");
+    assert.ok(screen.includes("entryFormBox: { minHeight: 152"), "User Login and Plant Staff cards must share a matched height");
     assert.ok(screen.includes("friendlyLoginError"), "Login errors must mask raw HTTP codes with friendly upgrade copy");
   });
 
