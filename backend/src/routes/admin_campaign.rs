@@ -13,6 +13,21 @@ use uuid::Uuid;
 const QUALITY_GUARDRAIL_MIN_ATTEMPTS: i64 = 10;
 const QUALITY_GUARDRAIL_MAX_FAIL_PERCENT: i64 = 25;
 
+pub(crate) fn allows_provider_status_transition(current: &str, next: &str) -> bool {
+    let rank = |s: &str| match s {
+        "read" => 4,
+        "delivered" => 3,
+        "sent" => 2,
+        "accepted" => 1,
+        _ => 0,
+    };
+    if matches!(current, "delivered" | "read") && next == "failed" {
+        return false;
+    }
+    rank(current) < rank(next)
+        || (next == "failed" && matches!(current, "accepted" | "sent" | "uncertain"))
+}
+
 pub(crate) fn should_auto_pause_for_failures(attempted: i64, failed: i64) -> bool {
     if attempted < QUALITY_GUARDRAIL_MIN_ATTEMPTS || failed <= 0 {
         return false;
@@ -448,10 +463,13 @@ pub async fn mark_provider_status(
     sqlx::query(
         "UPDATE admin_marketing_deliveries SET status=$2,updated_at=NOW()
          WHERE provider_message_id=$1
-           AND (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
-                 WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
-            < (CASE $2 WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
-                 WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
+           AND (
+               (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
+                     WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
+                < (CASE $2 WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
+                     WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
+               OR ($2 = 'failed' AND status IN ('accepted', 'sent', 'uncertain'))
+           )
            AND (status NOT IN ('delivered','read') OR $2 <> 'failed')",
     )
     .bind(provider_id)
@@ -667,5 +685,16 @@ mod tests {
         assert!(!should_auto_pause_for_failures(20, 5));
         assert!(should_auto_pause_for_failures(10, 3));
         assert!(should_auto_pause_for_failures(20, 6));
+    }
+    #[test]
+    fn provider_status_allows_delivery_failures_after_accepted_or_sent() {
+        assert!(allows_provider_status_transition("accepted", "failed"));
+        assert!(allows_provider_status_transition("sent", "failed"));
+        assert!(allows_provider_status_transition("uncertain", "failed"));
+        assert!(!allows_provider_status_transition("delivered", "failed"));
+        assert!(!allows_provider_status_transition("read", "failed"));
+        assert!(allows_provider_status_transition("accepted", "sent"));
+        assert!(allows_provider_status_transition("sent", "delivered"));
+        assert!(allows_provider_status_transition("delivered", "read"));
     }
 }
