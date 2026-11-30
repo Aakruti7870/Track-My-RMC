@@ -427,7 +427,7 @@ async fn support_staff_requires_recorded_web_mfa_grants_and_fresh_status_step_up
         request(&router, &path, Some(token), Some(json!({"status":"OPEN"})))
             .await
             .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
 }
 
