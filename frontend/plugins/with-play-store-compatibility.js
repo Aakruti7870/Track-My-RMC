@@ -1,4 +1,8 @@
-const { withAndroidManifest, withGradleProperties } = require('@expo/config-plugins');
+const {
+  withAndroidManifest,
+  withDangerousMod,
+  withGradleProperties,
+} = require('@expo/config-plugins');
 
 const ANDROID_BUILD_PROPERTIES = {
   'android.minSdkVersion': '24',
@@ -6,7 +10,19 @@ const ANDROID_BUILD_PROPERTIES = {
   'android.targetSdkVersion': '36',
   'android.buildToolsVersion': '36.0.0',
   'android.ndkVersion': '27.1.12297006',
+  'android.enableMinifyInReleaseBuilds': 'true',
+  'android.enableShrinkResourcesInReleaseBuilds': 'true',
 };
+
+const NETWORK_SECURITY_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <base-config cleartextTrafficPermitted="false">
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </base-config>
+</network-security-config>
+`;
 
 const OPTIONAL_HARDWARE_FEATURES = [
   'android.hardware.camera',
@@ -36,6 +52,31 @@ module.exports = function withPlayStoreCompatibility(config) {
     modConfig.modResults = properties;
     return modConfig;
   });
+
+  if (typeof withDangerousMod === 'function') {
+    config = withDangerousMod(config, [
+      'android',
+      async (modConfig) => {
+        const fs = require('fs');
+        const path = require('path');
+        const xmlDir = path.join(
+          modConfig.modRequest.platformProjectRoot,
+          'app',
+          'src',
+          'main',
+          'res',
+          'xml',
+        );
+        fs.mkdirSync(xmlDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(xmlDir, 'network_security_config.xml'),
+          NETWORK_SECURITY_CONFIG_XML,
+          'utf8',
+        );
+        return modConfig;
+      },
+    ]);
+  }
 
   return withAndroidManifest(config, (modConfig) => {
     const manifest = modConfig.modResults.manifest;
@@ -95,13 +136,20 @@ module.exports = function withPlayStoreCompatibility(config) {
 
     manifest['uses-feature'] = features;
 
+    const application = manifest.application && manifest.application[0];
+    if (application) {
+      application.$ = application.$ || {};
+      application.$['android:networkSecurityConfig'] = '@xml/network_security_config';
+      application.$['android:usesCleartextTraffic'] = 'false';
+      application.$['android:allowBackup'] = 'false';
+    }
+
     // Expo's legacy android.config.googleMaps path does not guarantee that a
     // release prebuild contains the native SDK key. Upsert it explicitly so
     // Google Maps SDK for Android can authenticate the installed binary.
     // This key must stay Android-app restricted (package + signing SHA-1).
     const mapsKey = (process.env.GOOGLE_MAPS_ANDROID_KEY || '').trim();
     if (mapsKey) {
-      const application = manifest.application && manifest.application[0];
       if (!application) {
         throw new Error('Android application manifest is missing; cannot configure Google Maps');
       }

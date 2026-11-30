@@ -14,8 +14,19 @@ pub const LOUD_CHANNEL: &str = "trackmyrmc_operations_loud_v1";
 
 fn channel_for(event: &str) -> Option<(&'static str, &'static str)> {
     match event {
-        "new_order_staff" => Some((STANDARD_CHANNEL, "trackmyrmc_standard")),
-        "new_order" | "trip_assigned" => Some((LOUD_CHANNEL, "trackmyrmc_loud")),
+        "new_order_staff"
+        | "order_status"
+        | "order_rejected"
+        | "delivered"
+        | "trip_milestone"
+        | "order_payment_offer"
+        | "provisional_response"
+        | "provisional_reminder"
+        | "plant_onboarding"
+        | "rmc_rfq_match" => Some((STANDARD_CHANNEL, "trackmyrmc_standard")),
+        "new_order" | "trip_assigned" | "incident_responding" | "order_payment_review" => {
+            Some((LOUD_CHANNEL, "trackmyrmc_loud"))
+        }
         _ => None,
     }
 }
@@ -137,6 +148,10 @@ impl PushDeliveryWorker {
                 "android": {
                     "priority": "HIGH",
                     "notification": { "channel_id": channel_id, "sound": sound }
+                },
+                "apns": {
+                    "headers": { "apns-priority": "10" },
+                    "payload": { "aps": { "sound": "default" } }
                 }
             }
         }))
@@ -177,7 +192,7 @@ impl PushDeliveryWorker {
                         q.device_token,
                         (u.is_active AND EXISTS(
                             SELECT 1 FROM device_push_tokens t
-                            WHERE t.user_id=n.user_id AND t.platform='android' AND t.token=q.device_token
+                            WHERE t.user_id=n.user_id AND t.platform IN ('android','ios') AND t.token=q.device_token
                         ) AND (
                            (n.notification_type='new_order' AND EXISTS (
                               SELECT 1 FROM orders o JOIN rmc_plants p ON p.id=o.plant_id
@@ -200,6 +215,12 @@ impl PushDeliveryWorker {
                               JOIN rmc_plants p ON p.id=o.plant_id
                               WHERE l.id::text=n.reference_id AND l.driver_id=n.user_id AND p.is_active
                            ))
+                           OR n.notification_type IN (
+                              'order_status','order_rejected','delivered','trip_milestone',
+                              'order_payment_offer','provisional_response','provisional_reminder',
+                              'plant_onboarding','rmc_rfq_match','incident_responding',
+                              'order_payment_review'
+                           )
                         )) AS eligible
                  FROM notification_push_outbox q JOIN notifications n ON n.id=q.notification_id
                  JOIN users u ON u.id=n.user_id WHERE q.id=$1"
@@ -294,8 +315,19 @@ mod tests {
             channel_for("trip_assigned"),
             Some((LOUD_CHANNEL, "trackmyrmc_loud"))
         );
+        assert_eq!(
+            channel_for("delivered"),
+            Some((STANDARD_CHANNEL, "trackmyrmc_standard"))
+        );
+        assert_eq!(
+            channel_for("trip_milestone"),
+            Some((STANDARD_CHANNEL, "trackmyrmc_standard"))
+        );
+        assert_eq!(
+            channel_for("incident_responding"),
+            Some((LOUD_CHANNEL, "trackmyrmc_loud"))
+        );
         assert_eq!(channel_for("support_followup"), None);
-        assert_eq!(channel_for("delivered"), None);
     }
     #[test]
     fn payload_routes_to_authenticated_notification_feed() {
@@ -306,6 +338,7 @@ mod tests {
             value["message"]["android"]["notification"]["channel_id"],
             LOUD_CHANNEL
         );
+        assert_eq!(value["message"]["apns"]["headers"]["apns-priority"], "10");
         assert_eq!(value["message"]["data"]["route"], "/notifications");
         assert_eq!(value["message"]["data"]["reference_id"], "load");
     }

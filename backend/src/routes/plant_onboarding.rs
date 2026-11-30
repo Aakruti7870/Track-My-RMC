@@ -132,6 +132,55 @@ fn bounded_text(value: &str, min: usize, max: usize, label: &str) -> Result<Stri
     Ok(value.to_string())
 }
 
+fn spawn_owner_approval_email(
+    state: &AppState,
+    owner_email: String,
+    owner_name: String,
+    plant_name: String,
+    request_number: String,
+) {
+    let Some(api_key) = state
+        .config
+        .email_api_key
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let from = state.config.email_from_address.clone();
+    tokio::spawn(async move {
+        let Ok(client) = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+        else {
+            return;
+        };
+        let text = format!(
+            "Hello {owner_name},\n\n\
+             Your plant \"{plant_name}\" (Request {request_number}) has been approved on TrackMyRMC.\n\n\
+             Open the TrackMyRMC app or https://trackmyrmc.com and sign in using Email OTP with {owner_email} to complete your plant profile and start receiving RMC orders.\n\n\
+             — TrackMyRMC Onboarding Team"
+        );
+        let result = client
+            .post("https://api.resend.com/emails")
+            .bearer_auth(api_key)
+            .json(&json!({
+                "from": from,
+                "to": [owner_email],
+                "subject": format!("TrackMyRMC Plant Approved: {plant_name}"),
+                "text": text,
+            }))
+            .send()
+            .await;
+        if let Err(err) = result {
+            tracing::warn!(error = ?err, "plant owner approval email failed");
+        }
+    });
+}
+
 pub async fn search_places(
     State(state): State<AppState>,
     Query(query): Query<PlacesQuery>,
@@ -649,6 +698,15 @@ pub async fn approve_listing(
     .await?;
 
     tx.commit().await?;
+
+    spawn_owner_approval_email(
+        &state,
+        owner_email.to_string(),
+        owner_name.to_string(),
+        req.name.clone(),
+        req.request_number.clone(),
+    );
+
     Ok(Json(json!({
         "success": true,
         "status": "APPROVED",
