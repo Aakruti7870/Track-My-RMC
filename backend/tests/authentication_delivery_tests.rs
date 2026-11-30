@@ -657,10 +657,9 @@ async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) 
     timeout(Duration::from_secs(5), delivery.started.notified())
         .await
         .unwrap();
-    wait_for_otp_delivery(&db, unknown_email).await;
     assert!(delivery.messages.lock().unwrap().is_empty());
 
-    pause.notify_one();
+    pause.notify_waiters();
     let code = delivery.take_code(&db, email).await;
     assert_eq!(
         call(
@@ -673,6 +672,17 @@ async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) 
         .0,
         StatusCode::OK
     );
+    let unknown_code = delivery.take_code(&db, unknown_email).await;
+    let (unknown_status, unknown_body) = call(
+        &app,
+        "/api/auth/otp/email/verify",
+        Some(json!({"email":unknown_email,"otp":unknown_code})),
+        None,
+    )
+    .await;
+    assert_eq!(unknown_status, StatusCode::OK);
+    assert_eq!(unknown_body["status"], "ONBOARDING_REQUIRED");
+    assert_eq!(unknown_body["email"], unknown_email);
 }
 
 #[sqlx::test]
@@ -835,7 +845,11 @@ async fn staff_challenges_cannot_be_reused_after_role_becomes_privileged(db: PgP
     .await;
     assert_eq!(existing, unknown);
     assert_eq!(existing.0, StatusCode::OK);
-    assert!(delivery.messages.lock().unwrap().is_empty());
+    wait_for_otp_delivery(&db, email).await;
+    assert!(
+        !delivery.messages.lock().unwrap().iter().any(|(dest, _)| dest == email),
+        "Privileged central_admin email must never receive a public staff OTP"
+    );
 
     sqlx::query("UPDATE users SET is_active=FALSE,is_verified=FALSE WHERE id=$1")
         .bind(id)
@@ -850,7 +864,11 @@ async fn staff_challenges_cannot_be_reused_after_role_becomes_privileged(db: PgP
     )
     .await;
     assert_eq!(disabled, unknown);
-    assert!(delivery.messages.lock().unwrap().is_empty());
+    wait_for_otp_delivery(&db, email).await;
+    assert!(
+        !delivery.messages.lock().unwrap().iter().any(|(dest, _)| dest == email),
+        "Disabled user must never receive a public staff OTP"
+    );
     let remains_inactive: bool = sqlx::query_scalar("SELECT NOT is_active FROM users WHERE id=$1")
         .bind(id)
         .fetch_one(&db)

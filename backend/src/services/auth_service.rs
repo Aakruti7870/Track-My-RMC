@@ -250,7 +250,7 @@ pub(crate) async fn public_otp_eligible(
     channel: &str,
 ) -> Result<bool, AppError> {
     let Some(user) = user_repo::find_by_phone_or_email(&state.db, destination).await? else {
-        return Ok(channel == "whatsapp");
+        return Ok(channel == "whatsapp" || channel == "email");
     };
     if !user.is_active || crate::services::play_review::is_review_fixture(state, user.id).await? {
         return Ok(false);
@@ -322,9 +322,19 @@ pub async fn verify_email_otp(
     let destination = req.email.trim().to_lowercase();
     let invalid = || AppError::Unauthorized("Invalid email or verification code".into());
     OtpEngine::verify_otp(state, &destination, "email", "staff_login", &req.otp).await?;
-    let user = user_repo::find_by_phone_or_email(&state.db, &destination)
-        .await?
-        .ok_or_else(invalid)?;
+    let Some(user) = user_repo::find_by_phone_or_email(&state.db, &destination).await? else {
+        // Inbox ownership is now verified via 6-digit OTP; route unregistered
+        // work emails smoothly to Plant Owner onboarding without ever exposing
+        // registration status prior to OTP verification.
+        return Ok(StaffMfaChallengeResponse {
+            status: "ONBOARDING_REQUIRED",
+            challenge_token: String::new(),
+            expires_in: 0,
+            email: destination,
+            mfa_setup_required: false,
+            message: "Email verified. Complete Plant Owner onboarding to get started.",
+        });
+    };
     if !user.is_active
         || !is_email_login_role(&user.role)
         || user.email.as_deref() != Some(destination.as_str())

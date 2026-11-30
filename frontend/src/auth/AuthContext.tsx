@@ -238,7 +238,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const verifyStaff = async (identifier: string, code: string): Promise<import("@/src/api/client").StaffMfaChallengeResponse> => {
     const challenge = await verifyStaffOtp(identifier, code);
-    setStaffMfaChallenge(challenge.challenge_token);
+    setStaffMfaChallenge(challenge.challenge_token || null);
     return challenge;
   };
 
