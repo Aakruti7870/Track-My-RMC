@@ -63,11 +63,20 @@ try {
         trust_status:'REVOKED',trust_until:null,trust_current:false
       });
       if(path==='/api/control-center/step-up')return reply({success:true,verified:true,step_up_fresh:true});
+      if(path==='/api/control-center/whatsapp/templates')return reply({
+        templates:[{name:'synthetic_approved_template',language:'en_US',category:'MARKETING'}]
+      });
       if(path==='/api/control-center/marketing/overview')return reply({
         segments:channels.map(c=>({id:c.id,name:c.name,members:c.contacts.size})),
-        contacts:{all:importedPhones.size,opted_in:0,opted_out:0,unverified:importedPhones.size},
+        contacts:{all:importedPhones.size,opted_in:importedPhones.size,opted_out:0,unverified:0},
         campaigns,send_enabled:false
       });
+      if(path==='/api/control-center/marketing/campaigns'&&route.request().method()==='POST'){
+        const body=route.request().postDataJSON();
+        assert(body.segment_id&&body.template&&body.reason.length>=10);
+        campaigns[0]={id:'synthetic-campaign',name:body.name,segment:channels.find(c=>c.id===body.segment_id)?.name||'Channel',template:body.template,status:'DRAFT'};
+        return reply({id:'synthetic-campaign',status:'DRAFT',send_enabled:false});
+      }
       if(path==='/api/control-center/marketing/contacts'&&route.request().method()==='GET'){
         const selected=channels.find(c=>c.id===url.searchParams.get('segment_id'));
         return reply({contacts:selected?[...selected.contacts].map(phone=>({
@@ -264,49 +273,30 @@ try {
     await page.getByText('Not verified or expired').waitFor();
     await adminNav('Marketing CRM').click();
     await button('Open Marketing CRM').click();
-    await page.getByText('No channels created yet. Start with Create Channel above.').waitFor();
-    assert.equal(await page.getByLabel('Channel contact file').count(),0,'Upload must not appear without a channel');
-    await page.getByLabel('New channel name').fill('My Panvel Builders');
-    await page.getByLabel('Marketing audit reason').fill('Business contacts for regional CRM grouping');
-    await page.getByLabel('Marketing CRM authenticator code').fill('123456');
-    await button('Create Channel').click();
-    await page.getByRole('heading',{name:'2. Upload Contact File — My Panvel Builders'}).waitFor();
-    assert.equal(channels.length,1,'Only the user-created channel exists');
+    await page.getByText('No channels created yet. Use Step 1 above to create your first channel and import a .vcf file.').waitFor();
+    assert.equal(await page.getByLabel('Fresh 6-Digit MFA Code').count(),0,'Fresh 6-Digit MFA Code must be removed from Marketing CRM');
+    await page.getByLabel('Channel Name').fill('My Panvel Builders');
     await page.getByLabel('Channel contact file').setInputFiles({
-      name:'my_contacts.csv',mimeType:'text/csv',
-      buffer:Buffer.from('phone,name\n+919876543210,One Builder\n+919876543211,Two Builder\n')
+      name:'my_contacts.vcf',mimeType:'text/vcard',
+      buffer:Buffer.from('BEGIN:VCARD\nVERSION:3.0\nFN:One Builder\nTEL:+919876543210\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Two Builder\nTEL:+919876543211\nEND:VCARD\n')
     });
-    await page.getByText('2 validated contact rows ready to import into this channel.',{exact:false}).waitFor();
-    await page.getByLabel('Marketing audit reason').fill('Upload voluntarily provided contacts into selected channel');
-    await page.getByLabel('Marketing CRM authenticator code').fill('123456');
-    await button('Import Contact File into Channel').click();
+    await button('Create Channel & Import 2 Contacts').click();
+    await page.getByRole('heading',{name:'Step 2 — Channel Created: My Panvel Builders → Start Messaging'}).waitFor();
     await page.getByText('2 / 1,000 contacts').waitFor();
+    assert.equal(channels.length,1,'Only the user-created channel exists');
     assert.equal(importCalls,1);
-    await page.getByLabel('Marketing consent contact').selectOption('+919876543210');
-    await page.getByLabel('Marketing consent decision').selectOption('OPTED_IN');
-    await page.getByLabel('Marketing consent source').selectOption('signed_form');
-    await page.getByLabel('Marketing consent evidence').fill('Synthetic signed opt-in record for CI-only customer');
-    await page.getByLabel('Marketing audit reason').fill('Record explicitly consented campaign preferences');
-    await page.getByLabel('Marketing CRM authenticator code').fill('123456');
-    await button('Save Audited Consent Decision — No Send').click();
-    await page.getByText('Contact consent decision saved with audit evidence. No messages sent.').waitFor();
-    assert.equal(consentByPhone.get('+919876543210'),'OPTED_IN');
-    assert.equal(await button('Launch Campaign').count(),0,'Sending is disabled by release policy');
-    await page.getByLabel('Marketing audit reason').fill('Approve CI-only synthetic template and record governance');
-    await page.getByLabel('Marketing CRM authenticator code').fill('123456');
-    await button('Approve Verified Meta Template').click();
-    await page.getByText('Launch blocked — release gate disabled').waitFor();
-    assert.equal(await button('Launch Campaign').count(),0,'Approved does not bypass disabled worker');
-    await page.getByLabel('Marketing audit reason').fill('Cancel synthetic approved test campaign');
-    await page.getByLabel('Marketing CRM authenticator code').fill('123456');
-    await button('Cancel Campaign').click();
-    await page.getByText('Campaign cancellation recorded. Messages already accepted by Meta cannot be recalled.').waitFor();
+    await button('Start Messaging').click();
+    await page.getByText('Live sending is currently paused by backend release policy',{exact:false}).waitFor();
+    await button('Cancel').click();
+    await page.getByText('Campaign cancelled. Messages already accepted by Meta cannot be recalled.').waitFor();
     assert.equal(campaigns[0].status,'CANCELLED');
-    await page.getByLabel('New channel name').fill('Second Custom Channel');
-    await page.getByLabel('Marketing audit reason').fill('Separate supplier contact records for internal CRM');
-    await page.getByLabel('Marketing CRM authenticator code').fill('123456');
-    await button('Create Channel').click();
-    await page.getByRole('heading',{name:'2. Upload Contact File — Second Custom Channel'}).waitFor();
+    await page.getByLabel('Channel Name').fill('Second Custom Channel');
+    await page.getByLabel('Channel contact file').setInputFiles({
+      name:'second.csv',mimeType:'text/csv',
+      buffer:Buffer.from('phone,name\n+919876543212,Three Builder\n')
+    });
+    await button('Create Channel & Import 1 Contacts').click();
+    await page.getByRole('heading',{name:'Step 2 — Channel Created: Second Custom Channel → Start Messaging'}).waitFor();
     assert.equal(channels.length,2,'Multiple user-created channels are supported');
     await adminNav('Approval Queue').click();
     await button('users').click();await page.getByText('Previous workspace record',{exact:true}).waitFor();
@@ -322,7 +312,7 @@ try {
     await page.getByRole('heading',{name:'Registration Test Concrete · TMRMC-REG-TEST'}).waitFor();
     await page.getByLabel('Registered Plant Owner account ID',{exact:true}).fill('previous-account-id');
     await page.getByLabel('Reason for privileged change',{exact:true}).fill('Unsent private account reason');
-    await page.getByLabel('Fresh authenticator code',{exact:true}).fill('123456');
+    assert.equal(await page.getByLabel('Fresh authenticator code',{exact:true}).count(),0,'Fresh authenticator code must be removed from admin settings');
     await button('Sign out').click();await page.getByRole('heading',{name:'Central Admin sign in',exact:true}).waitFor();
     await page.getByText(failedLogout?'Signed out locally. Server revocation could not be confirmed; the session expires automatically.':'Signed out and server session revoked.',{exact:true}).waitFor();
     await page.reload();
@@ -334,11 +324,11 @@ try {
     assert.equal(await page.getByText('Test Supervisor',{exact:true}).count(),0);
     assert.equal(await page.getByText('My Panvel Builders',{exact:true}).count(),0);
     assert.equal(await page.getByText('Second Custom Channel',{exact:true}).count(),0);
-    assert.equal(await page.getByLabel('Channel contact file').count(),0);
+    assert.equal(await page.getByRole('heading',{name:/Step 2 — Channel Created:/}).count(),0);
     assert.equal(await button('Close plant record').count(),0);
     await adminNav('Approval Queue').click();
     await button('Plant Owner approvals and access').click();
-    for(const label of ['Registered Plant Owner account ID','Reason for privileged change','Fresh authenticator code'])assert.equal(await page.getByLabel(label,{exact:true}).inputValue(),'');
+    for(const label of ['Registered Plant Owner account ID','Reason for privileged change'])assert.equal(await page.getByLabel(label,{exact:true}).inputValue(),'');
     assert.deepEqual(errors,[]);await context.close();
     console.log(`PASS ${width}px: storage policy, loading/failure/empty/retry, private errors and sign-out isolation (${failedLogout?'unconfirmed':'confirmed'} revocation)`);
   }
