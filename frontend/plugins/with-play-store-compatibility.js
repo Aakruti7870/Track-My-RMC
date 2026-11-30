@@ -1,5 +1,3 @@
-const fs = require('fs');
-const path = require('path');
 const {
   withAndroidManifest,
   withDangerousMod,
@@ -55,26 +53,30 @@ module.exports = function withPlayStoreCompatibility(config) {
     return modConfig;
   });
 
-  config = withDangerousMod(config, [
-    'android',
-    async (modConfig) => {
-      const xmlDir = path.join(
-        modConfig.modRequest.platformProjectRoot,
-        'app',
-        'src',
-        'main',
-        'res',
-        'xml',
-      );
-      fs.mkdirSync(xmlDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(xmlDir, 'network_security_config.xml'),
-        NETWORK_SECURITY_CONFIG_XML,
-        'utf8',
-      );
-      return modConfig;
-    },
-  ]);
+  if (typeof withDangerousMod === 'function') {
+    config = withDangerousMod(config, [
+      'android',
+      async (modConfig) => {
+        const fs = require('fs');
+        const path = require('path');
+        const xmlDir = path.join(
+          modConfig.modRequest.platformProjectRoot,
+          'app',
+          'src',
+          'main',
+          'res',
+          'xml',
+        );
+        fs.mkdirSync(xmlDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(xmlDir, 'network_security_config.xml'),
+          NETWORK_SECURITY_CONFIG_XML,
+          'utf8',
+        );
+        return modConfig;
+      },
+    ]);
+  }
 
   return withAndroidManifest(config, (modConfig) => {
     const manifest = modConfig.modResults.manifest;
