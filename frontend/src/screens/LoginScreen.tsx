@@ -579,39 +579,34 @@ export default function LoginScreen() {
       return (
         <View style={[styles.formGap, styles.entryFormBox]}>
           {renderHeading("staff-phone", "Welcome back", "Secure access to Track My RMC")}
-          <View style={styles.fieldGroup}>
-            <AppText variant="label" color={colors.onSurfaceSecondary} style={styles.fieldLabel}>
-              WhatsApp Mobile Number
-            </AppText>
-            <View style={[
-              styles.phoneInputWrap,
-              { borderColor: error ? colors.error : phoneFocused ? colors.accentText : look.fieldOutline, backgroundColor: look.field },
-            ]}>
-              <View style={[styles.prefix, { borderRightColor: look.fieldDivider, backgroundColor: look.prefix }]}><AppText style={styles.prefixText} color={look.prefixText}>{mobile.startsWith("+") ? "INTL" : "+91"}</AppText></View>
-              <TextInput
-                testID="login-mobile-input"
-                value={mobile}
-                onChangeText={(text) => { setMobile((text.trimStart().startsWith("+") ? "+" : "") + text.replace(/\D/g, "").slice(0, 15)); setError(null); }}
-                accessibilityLabel="WhatsApp mobile number"
-                aria-invalid={Boolean(error)}
-                placeholder="10 Digit WhatsApp Number"
-                placeholderTextColor={look.placeholder}
-                keyboardType="phone-pad"
-                inputMode="tel"
-                autoComplete="tel"
-                editable={!loading}
-                onFocus={() => setPhoneFocused(true)}
-                onBlur={() => setPhoneFocused(false)}
-                selectionColor={look.link}
-                onSubmitEditing={handleSendUserOtp}
-                maxLength={24}
-                style={[styles.phoneInput, { color: colors.onSurface }]}
-              />
-            </View>
+          <View style={[
+            styles.phoneInputWrap,
+            { borderColor: error ? colors.error : phoneFocused ? colors.accentText : look.fieldOutline, backgroundColor: look.field },
+          ]}>
+            <View style={[styles.prefix, { borderRightColor: look.fieldDivider, backgroundColor: look.prefix }]}><AppText style={styles.prefixText} color={look.prefixText}>{mobile.startsWith("+") ? "INTL" : "+91"}</AppText></View>
+            <TextInput
+              testID="login-mobile-input"
+              value={mobile}
+              onChangeText={(text) => { setMobile((text.trimStart().startsWith("+") ? "+" : "") + text.replace(/\D/g, "").slice(0, 15)); setError(null); }}
+              accessibilityLabel="WhatsApp mobile number"
+              aria-invalid={Boolean(error)}
+              placeholder="10 Digit WhatsApp Number"
+              placeholderTextColor={look.placeholder}
+              keyboardType="phone-pad"
+              inputMode="tel"
+              autoComplete="tel"
+              editable={!loading}
+              onFocus={() => setPhoneFocused(true)}
+              onBlur={() => setPhoneFocused(false)}
+              selectionColor={look.link}
+              onSubmitEditing={handleSendUserOtp}
+              maxLength={24}
+              style={[styles.phoneInput, { color: colors.onSurface }]}
+            />
           </View>
           {sessionMessage ? <AppText testID="login-session-message" variant="caption" color={colors.error}>{sessionMessage}</AppText> : null}
           {error ? <AppText accessibilityLiveRegion="polite" variant="caption" color={colors.error}>{error}</AppText> : null}
-          {renderContinue("login-send-otp", "CONTINUE", Boolean(loginPhone(mobile)), handleSendUserOtp)}
+          {renderContinue("login-send-otp", "Continue Securely", Boolean(loginPhone(mobile)), handleSendUserOtp)}
           <AppText variant="caption" center color={colors.onSurfaceTertiary} style={styles.entryHint}>
             WhatsApp OTP sign-in for Customers &amp; Drivers.
           </AppText>
@@ -624,7 +619,6 @@ export default function LoginScreen() {
         {renderHeading("plant-staff", "Plant Staff Secure Login", "Use your work email to sign in or onboard.")}
         <Input
           testID="login-plant-email-input"
-          label="Work Email Address"
           compact
           value={plantEmail}
           onChangeText={(text) => { setPlantEmail(text.trimStart().toLowerCase()); setError(null); }}
@@ -647,8 +641,11 @@ export default function LoginScreen() {
 
   const heroAspect = (colors.isDark ? 1229 : 1227) / 615;
   const heroWidth = Math.min(width, 760);
-  const cardWidth = Math.min(width - 24, Math.max(366, heroWidth * (678 / (colors.isDark ? 1229 : 1227))));
-  const pageBottom = Math.max(insets.bottom, spacing.sm);
+  const edgeGap = width < 600 ? Math.max(12, Math.round(width * 0.042)) : 205;
+  const cardWidth = Math.min(width - edgeGap * 2, 350);
+  const bottomGap = Math.max(insets.bottom, Math.round(120 * (heroWidth / 760)));
+  const pageBottom = 0;
+  const legalFontSize = width < 360 ? 10 : 11;
   const artworkScale = heroWidth / (colors.isDark ? 1229 : 1227);
   const darkRim = loginAppearance.dark.rim;
 
@@ -825,24 +822,25 @@ export default function LoginScreen() {
               </View>
 
               <View style={styles.legalArea}>
-                <AppText variant="caption" center color={look.consent}>
+                <AppText variant="caption" center color={look.consent} style={{ fontSize: legalFontSize, lineHeight: legalFontSize + 4 }}>
                   {"By clicking on Login, I accept the "}
-                  <AppText testID="login-terms-link" variant="caption" style={styles.legalLink} color={look.link}
+                  <AppText testID="login-terms-link" variant="caption" style={[styles.legalLink, { fontSize: legalFontSize, lineHeight: legalFontSize + 4 }]} color={look.link}
                     accessibilityRole="link" onPress={() => { if (!requestInFlight.current) router.push("/terms"); }}>Terms & Conditions</AppText>
                   {" & "}
-                  <AppText testID="login-privacy-link" variant="caption" style={styles.legalLink} color={look.privacy}
+                  <AppText testID="login-privacy-link" variant="caption" style={[styles.legalLink, { fontSize: legalFontSize, lineHeight: legalFontSize + 4 }]} color={look.privacy}
                     accessibilityRole="link" onPress={() => { if (!requestInFlight.current) void openExternal(PRIVACY_POLICY_URL); }}>Privacy Policy</AppText>
                 </AppText>
 
                 <Pressable testID="login-delete-account" accessibilityRole="link" accessibilityLabel="Delete Account"
                   style={styles.deleteLink} disabled={loading} onPress={() => void openExternal(ACCOUNT_DELETION_URL)}>
-                  <VectorSymbol name="account-deletion" size={16} color={look.deleteIcon} />
-                  <AppText variant="caption" color={look.delete}>Delete Account</AppText>
+                  <AppText variant="caption" color={look.delete} style={styles.deleteLabel}>Delete Account</AppText>
                 </Pressable>
               </View>
-
-              <AppText testID="login-powered-by" variant="caption" center color={look.footer} style={styles.poweredBy}>Powered by <AppText variant="label" color={look.footerBrand}>Gold e Tech</AppText></AppText>
             </View>
+          </View>
+
+          <View style={[styles.screenFooter, { paddingBottom: Math.max(insets.bottom, 20) }]}>
+            <AppText testID="login-powered-by" variant="caption" center color={look.footer} style={styles.poweredBy}>Powered by <AppText variant="label" color={look.footerBrand} style={styles.poweredByBrand}>Gold e Tech</AppText></AppText>
           </View>
         </View>
       </KeyboardAwareScrollView>
@@ -863,14 +861,14 @@ const styles = StyleSheet.create({
     width: "100%",
     height: "100%",
   },
-  backdrop: { width: "100%", flexGrow: 1, alignItems: "center", paddingBottom: spacing.sm },
+  backdrop: { width: "100%", flexGrow: 1, alignItems: "center" },
   heroExtension: { position: "absolute", top: 0, width: "100%", maxWidth: 760, alignSelf: "center" },
   loginShell: {
     borderRadius: 28,
-    paddingHorizontal: spacing.lg,
-    paddingBottom: 12,
-    paddingTop: 12,
-    gap: 6,
+    paddingHorizontal: spacing.md + 2,
+    paddingBottom: 8,
+    paddingTop: 10,
+    gap: 5,
     shadowOffset: { width: 0, height: 12 },
     shadowOpacity: 0.14,
     shadowRadius: 28,
@@ -902,15 +900,14 @@ const styles = StyleSheet.create({
   segmentFill: { ...StyleSheet.absoluteFillObject, top: 1, right: 1, bottom: 1, left: 1, borderRadius: 13 },
   segmentLabel: { flexShrink: 1, textAlign: "center", fontFamily: fonts.semibold, fontSize: fontSize.sm, letterSpacing: 0.2 },
   formGap: { gap: 4 },
-  entryFormBox: { minHeight: 152, justifyContent: "space-between" },
-  fieldGroup: { gap: 2 },
-  fieldLabel: { fontSize: 11, lineHeight: 14, marginLeft: 2 },
+  entryFormBox: { minHeight: 136, justifyContent: "space-between" },
   entryHint: { fontSize: 11, lineHeight: 14 },
-  headingBlock: { alignItems: "center", gap: 2, paddingVertical: 0 },
+  headingBlock: { alignItems: "center", gap: 1, paddingVertical: 0 },
   stepAction: { minHeight: 44, justifyContent: "center", paddingHorizontal: 6 },
   setupKey: { alignSelf: "center", textAlign: "center" },
   recoveryCodes: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: spacing.md },
   continueButton: {
+    width: "100%",
     minHeight: 48,
     borderWidth: 1,
     borderRadius: 15,
@@ -923,16 +920,16 @@ const styles = StyleSheet.create({
   },
   continueLabel: { fontFamily: fonts.semibold, fontSize: fontSize.base },
   iconBubble: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: 1,
     backgroundColor: homeArtwork.quickFill[1],
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 0,
   },
-  lightIconBubble: { width: 40, height: 40, marginBottom: 0 },
+  lightIconBubble: { width: 36, height: 36, marginBottom: 0 },
   phoneInputWrap: {
     height: 48,
     maxHeight: 48,
@@ -958,8 +955,10 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: fontSize.base,
   },
-  loginFooter: { gap: 3, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 4 },
-  poweredBy: { marginTop: 1 },
+  loginFooter: { gap: 2, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 4 },
+  screenFooter: { width: "100%", marginTop: "auto", paddingTop: 14, alignItems: "center" },
+  poweredBy: { fontSize: 11, lineHeight: 15 },
+  poweredByBrand: { fontSize: 11, lineHeight: 15 },
   securityNote: {
     flexDirection: "row",
     justifyContent: "center",
@@ -983,10 +982,11 @@ const styles = StyleSheet.create({
   demoBox: { borderWidth: 1, borderRadius: radius.lg, padding: spacing.md, gap: spacing.sm },
   demoRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, justifyContent: "center" },
   demoChip: { borderWidth: 1, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
-  legalArea: { gap: 2 },
+  legalArea: { gap: 0 },
   legalLink: { fontFamily: fonts.semibold, textDecorationLine: "underline" },
-  deleteLink: { minHeight: 44, alignSelf: "center", paddingHorizontal: 10, flexDirection: "row",
-    alignItems: "center", justifyContent: "center", gap: 5 },
+  deleteLink: { minHeight: 44, marginVertical: -6, alignSelf: "center", paddingHorizontal: 10, flexDirection: "row",
+    alignItems: "center", justifyContent: "center", gap: 4 },
+  deleteLabel: { fontSize: 11, lineHeight: 14, textDecorationLine: "underline" },
   reviewerRow: { flexDirection: "row", alignSelf: "center", alignItems: "center", maxWidth: "100%", gap: spacing.sm },
   reviewAccess: {
     flexShrink: 1,
