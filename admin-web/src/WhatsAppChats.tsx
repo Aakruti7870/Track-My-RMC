@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import apiClient from './api';
 
 type Chat = {
@@ -34,6 +34,26 @@ type ApprovedTemplate = {
   category: string;
 };
 
+type InboxFilter = 'all' | 'unread' | 'expiring' | 'open' | 'expired';
+
+const WINDOW_MS = 24 * 60 * 60 * 1000;
+const EXPIRING_SOON_MS = 3 * 60 * 60 * 1000;
+
+const QUICK_REPLIES = [
+  {
+    label: 'Ask Fleet Size (TMs)',
+    text: 'Namaskar! How many Transit Mixers (TMs) does your RMC plant currently operate? We can show you a quick 10-minute live TrackMyRMC demo.',
+  },
+  {
+    label: 'Share TrackMyRMC App Link',
+    text: 'Download TrackMyRMC on Google Play: https://play.google.com/store/apps/details?id=com.trackmyrmc.concreteking — reply here if you would like us to onboard your plant.',
+  },
+  {
+    label: 'Request Plant Onboarding Info',
+    text: 'Please share your Plant Name, City/MIDC, and Work Email so our team can start your TrackMyRMC Plant Owner onboarding.',
+  },
+];
+
 const panel: React.CSSProperties = {
   background: 'var(--tm-panel)',
   border: '1px solid var(--tm-border)',
@@ -58,6 +78,16 @@ const button: React.CSSProperties = {
   fontWeight: 700,
   cursor: 'pointer',
 };
+const chipButton: React.CSSProperties = {
+  background: 'var(--tm-panel)',
+  color: 'var(--tm-text)',
+  border: '1px solid var(--tm-border)',
+  borderRadius: 999,
+  padding: '5px 10px',
+  fontSize: 11,
+  fontWeight: 600,
+  cursor: 'pointer',
+};
 
 function err(value: unknown): string {
   return value && typeof value === 'object' && 'message' in value && typeof value.message === 'string'
@@ -68,6 +98,22 @@ function err(value: unknown): string {
 function time(value: string) {
   const d = new Date(value);
   return Number.isFinite(d.getTime()) ? d.toLocaleString() : 'Timestamp unavailable';
+}
+
+function remainingWindowMs(lastInbound: string | undefined, nowMs: number): number {
+  if (!lastInbound) return 0;
+  const parsed = Date.parse(lastInbound);
+  if (!Number.isFinite(parsed)) return 0;
+  return Math.max(0, parsed + WINDOW_MS - nowMs);
+}
+
+function formatRemaining(ms: number): string {
+  if (ms <= 0) return 'Expired';
+  const totalMinutes = Math.ceil(ms / 60000);
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (hours <= 0) return `${mins}m left`;
+  return `${hours}h ${mins}m left`;
 }
 
 function kindBadge(kind: string): string | null {
@@ -262,6 +308,12 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Inbox priority filtering & search
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortByExpiring, setSortByExpiring] = useState(false);
 
   // "Send Template to Reopen" state when the 24-hour customer service window expires
   const [templates, setTemplates] = useState<ApprovedTemplate[]>([]);
@@ -269,6 +321,18 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   const [reopenTemplateName, setReopenTemplateName] = useState('');
   const [reopenLanguage, setReopenLanguage] = useState('en');
   const [reopenParam1, setReopenParam1] = useState('');
+
+  // Inline one-click consent recorder inside open conversation
+  const [showConsentBox, setShowConsentBox] = useState(false);
+  const [consentAction, setConsentAction] = useState<'OPTED_IN' | 'OPTED_OUT'>('OPTED_IN');
+  const [consentEvidence, setConsentEvidence] = useState('');
+  const [consentReason, setConsentReason] = useState('Verified from WhatsApp customer reply in Admin Inbox');
+  const [consentMfa, setConsentMfa] = useState('');
+
+  useEffect(() => {
+    const ticker = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(ticker);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -285,22 +349,27 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     }
   }, [onUnreadChange]);
 
-  const loadApprovedTemplates = useCallback(async () => {
-    if (templatesLoaded) return;
-    try {
-      const res = await apiClient.get('/api/control-center/whatsapp/templates');
-      const list = Array.isArray(res.data?.templates) ? (res.data.templates as ApprovedTemplate[]) : [];
-      setTemplates(list);
-      if (list.length > 0 && !reopenTemplateName) {
-        setReopenTemplateName(list[0].name);
-        setReopenLanguage(list[0].language || 'en');
+  const loadApprovedTemplates = useCallback(
+    async (force = false) => {
+      if (templatesLoaded && !force) return;
+      try {
+        const res = await apiClient.get('/api/control-center/whatsapp/templates');
+        const list = Array.isArray(res.data?.templates)
+          ? (res.data.templates as ApprovedTemplate[])
+          : [];
+        setTemplates(list);
+        if (list.length > 0 && (!reopenTemplateName || force)) {
+          setReopenTemplateName(list[0].name);
+          setReopenLanguage(list[0].language || 'en');
+        }
+      } catch {
+        setTemplates([]);
+      } finally {
+        setTemplatesLoaded(true);
       }
-    } catch {
-      setTemplates([]);
-    } finally {
-      setTemplatesLoaded(true);
-    }
-  }, [templatesLoaded, reopenTemplateName]);
+    },
+    [templatesLoaded, reopenTemplateName],
+  );
 
   const openChat = useCallback(
     async (phone: string) => {
@@ -309,11 +378,21 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       setSelected(phone);
       setDraft('');
       setCode('');
+      setShowConsentBox(false);
       try {
         const response = await apiClient.get(
           '/api/control-center/whatsapp/chats/' + encodeURIComponent(phone),
         );
-        setMessages(Array.isArray(response.data?.messages) ? response.data.messages : []);
+        const loaded: ChatMessage[] = Array.isArray(response.data?.messages)
+          ? response.data.messages
+          : [];
+        setMessages(loaded);
+        const lastInboundMsg = [...loaded].reverse().find((m) => m.direction === 'IN');
+        setConsentEvidence(
+          lastInboundMsg
+            ? `WhatsApp reply at ${lastInboundMsg.at}: "${lastInboundMsg.body.slice(0, 120)}"`
+            : `WhatsApp thread +${phone} consent recorded from Admin Inbox`,
+        );
         const isOpen = response.data?.within_customer_service_window === true;
         setWindowOpen(isOpen);
         if (!isOpen && response.data?.replies_enabled === true) {
@@ -340,6 +419,109 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     }, 20000);
     return () => window.clearInterval(timer);
   }, [refresh]);
+
+  const filterCounts = useMemo(() => {
+    let unread = 0;
+    let expiring = 0;
+    let open = 0;
+    let expired = 0;
+    for (const chat of threads) {
+      if (Number(chat.unread) > 0) unread += 1;
+      const rem = remainingWindowMs(chat.last_inbound, nowMs);
+      if (rem > 0) {
+        open += 1;
+        if (rem <= EXPIRING_SOON_MS) expiring += 1;
+      } else {
+        expired += 1;
+      }
+    }
+    return { all: threads.length, unread, expiring, open, expired };
+  }, [threads, nowMs]);
+
+  const visibleThreads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = threads.filter((chat) => {
+      const rem = remainingWindowMs(chat.last_inbound, nowMs);
+      if (inboxFilter === 'unread' && Number(chat.unread) <= 0) return false;
+      if (inboxFilter === 'expiring' && !(rem > 0 && rem <= EXPIRING_SOON_MS)) return false;
+      if (inboxFilter === 'open' && rem <= 0) return false;
+      if (inboxFilter === 'expired' && rem > 0) return false;
+      if (q && !chat.phone.toLowerCase().includes(q) && !chat.latest_body.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+    if (!sortByExpiring) return filtered;
+    return [...filtered].sort((a, b) => {
+      const ra = remainingWindowMs(a.last_inbound, nowMs);
+      const rb = remainingWindowMs(b.last_inbound, nowMs);
+      const ka = ra > 0 ? ra : Number.MAX_SAFE_INTEGER;
+      const kb = rb > 0 ? rb : Number.MAX_SAFE_INTEGER;
+      return ka - kb;
+    });
+  }, [threads, inboxFilter, searchQuery, sortByExpiring, nowMs]);
+
+  const selectedThread = useMemo(
+    () => threads.find((t) => t.phone === selected) || null,
+    [threads, selected],
+  );
+  const selectedRemainingMs = remainingWindowMs(selectedThread?.last_inbound, nowMs);
+
+  const selectedTemplateObj = useMemo(
+    () => templates.find((t) => t.name === reopenTemplateName) || null,
+    [templates, reopenTemplateName],
+  );
+
+  async function copyLeadBrief() {
+    if (!selected) return;
+    const inbound = messages
+      .filter((m) => m.direction === 'IN')
+      .slice(-3)
+      .map((m) => `- [${time(m.at)}] ${m.body}`)
+      .join('\n');
+    const brief = [
+      `TrackMyRMC Plant / Quote Lead`,
+      `WhatsApp: +${selected}`,
+      `24h Window: ${formatRemaining(selectedRemainingMs)}`,
+      inbound ? `Recent Customer Messages:\n${inbound}` : 'Recent Customer Messages: (none)',
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(brief);
+      setNotice('Copied Plant Onboarding / Lead Brief for +' + selected + ' to clipboard.');
+    } catch {
+      setNotice('Lead summary ready for +' + selected + ' (clipboard permission unavailable).');
+    }
+  }
+
+  async function submitInlineConsent(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selected || !/^[0-9]{6}$/.test(consentMfa.trim())) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiClient.post('/api/control-center/step-up', { code: consentMfa.trim() });
+      setConsentMfa('');
+      await apiClient.post('/api/control-center/marketing/consent', {
+        phone: '+' + selected.replace(/^\+/, ''),
+        status: consentAction,
+        source: consentAction === 'OPTED_IN' ? 'whatsapp_explicit_opt_in' : 'customer_opt_out',
+        evidence: consentEvidence.trim(),
+        reason: consentReason.trim(),
+      });
+      setNotice(
+        consentAction === 'OPTED_IN'
+          ? `Recorded verified OPTED_IN marketing consent for +${selected}.`
+          : `Recorded OPTED_OUT for +${selected}; future marketing sends blocked.`,
+      );
+      setShowConsentBox(false);
+    } catch (e) {
+      setError(err(e));
+      setConsentMfa('');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function sendReply(e: React.FormEvent) {
     e.preventDefault();
@@ -446,8 +628,8 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     <section aria-label="WhatsApp Chats" style={{ ...panel, marginTop: 16 }} id="whatsapp-chats">
       <h2 style={{ fontSize: 19, margin: '0 0 6px' }}>WhatsApp Chats — Customer Inbox</h2>
       <p style={{ fontSize: 12, color: 'var(--tm-muted)' }}>
-        Verified inbound Meta messages with full media, location, reaction, and interactive support.
-        Message content remains private to approved Central Admin operators.
+        Live 24-hour countdown timers, rich media viewer, one-click consent recording, lead brief
+        export, and approved Meta template reopening.
       </p>
       <div
         style={{
@@ -458,15 +640,73 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
           flexWrap: 'wrap',
         }}
       >
-        <strong style={{ fontSize: 13 }}>{threads.length} recent conversations</strong>
-        <button
-          type="button"
-          onClick={() => void refresh()}
-          style={{ ...button, background: 'var(--tm-raised)', color: 'var(--tm-text)' }}
-        >
-          Refresh chats
-        </button>
+        <strong style={{ fontSize: 13 }}>
+          {visibleThreads.length} of {threads.length} conversations
+        </strong>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button
+            type="button"
+            onClick={() => setSortByExpiring((v) => !v)}
+            style={{
+              ...chipButton,
+              background: sortByExpiring ? 'var(--tm-selected-surface)' : 'var(--tm-raised)',
+              color: sortByExpiring ? 'var(--tm-selected-ink)' : 'var(--tm-text)',
+            }}
+          >
+            {sortByExpiring ? 'Sorted: Expiring Soonest' : 'Sort: Expiring Soonest'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            style={{ ...button, background: 'var(--tm-raised)', color: 'var(--tm-text)' }}
+          >
+            Refresh chats
+          </button>
+        </div>
       </div>
+
+      {/* Priority Inbox Filter Pills & Search */}
+      <div
+        style={{
+          display: 'flex',
+          gap: 6,
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          marginTop: 10,
+        }}
+      >
+        {(
+          [
+            ['all', `All (${filterCounts.all})`],
+            ['unread', `Unread (${filterCounts.unread})`],
+            ['expiring', `Expiring <3h (${filterCounts.expiring})`],
+            ['open', `Open 24h (${filterCounts.open})`],
+            ['expired', `Expired (${filterCounts.expired})`],
+          ] as [InboxFilter, string][]
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setInboxFilter(key)}
+            style={{
+              ...chipButton,
+              background: inboxFilter === key ? 'var(--tm-orange-action)' : 'var(--tm-raised)',
+              color: inboxFilter === key ? 'var(--tm-on-action)' : 'var(--tm-text)',
+            }}
+          >
+            {label}
+          </button>
+        ))}
+        <input
+          type="search"
+          aria-label="Search phone or message"
+          placeholder="Search phone or message…"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          style={{ ...field, maxWidth: 220, padding: '6px 10px', fontSize: 12 }}
+        />
+      </div>
+
       {error && (
         <p role="alert" style={{ color: 'var(--tm-error-text)' }}>
           {error}
@@ -487,49 +727,72 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       >
         <div
           aria-label="WhatsApp conversations"
-          style={{ ...panel, maxHeight: 550, overflowY: 'auto', background: 'var(--tm-raised)' }}
+          style={{ ...panel, maxHeight: 580, overflowY: 'auto', background: 'var(--tm-raised)' }}
         >
-          {threads.map((chat) => (
-            <button
-              type="button"
-              key={chat.phone}
-              onClick={() => void openChat(chat.phone)}
-              aria-label={'Open WhatsApp chat ' + chat.phone}
-              style={{
-                display: 'block',
-                width: '100%',
-                marginBottom: 8,
-                padding: 12,
-                textAlign: 'left',
-                cursor: 'pointer',
-                color: 'var(--tm-text)',
-                background:
-                  chat.phone === selected ? 'var(--tm-selected-surface)' : 'var(--tm-raised)',
-                border: '1px solid var(--tm-border)',
-                borderRadius: 10,
-              }}
-            >
-              <strong>+{chat.phone}</strong>
-              {Number(chat.unread) > 0 && (
-                <span style={{ float: 'right', color: 'var(--tm-success-text)' }}>
-                  ● {chat.unread} new
-                </span>
-              )}
-              <div
+          {visibleThreads.map((chat) => {
+            const rem = remainingWindowMs(chat.last_inbound, nowMs);
+            const isExpiring = rem > 0 && rem <= EXPIRING_SOON_MS;
+            return (
+              <button
+                type="button"
+                key={chat.phone}
+                onClick={() => void openChat(chat.phone)}
+                aria-label={'Open WhatsApp chat ' + chat.phone}
                 style={{
-                  fontSize: 12,
-                  marginTop: 5,
-                  overflowWrap: 'anywhere',
-                  color: 'var(--tm-muted)',
+                  display: 'block',
+                  width: '100%',
+                  marginBottom: 8,
+                  padding: 12,
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  color: 'var(--tm-text)',
+                  background:
+                    chat.phone === selected ? 'var(--tm-selected-surface)' : 'var(--tm-raised)',
+                  border: '1px solid var(--tm-border)',
+                  borderRadius: 10,
                 }}
               >
-                {chat.latest_body}
-              </div>
-              <small style={{ color: 'var(--tm-muted)' }}>{time(chat.latest_at)}</small>
-            </button>
-          ))}
-          {!threads.length && (
-            <p style={{ color: 'var(--tm-muted)' }}>No incoming WhatsApp conversations recorded.</p>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                  <strong>+{chat.phone}</strong>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      border: '1px solid var(--tm-border)',
+                      color:
+                        rem <= 0
+                          ? 'var(--tm-muted)'
+                          : isExpiring
+                            ? 'var(--tm-warning-text)'
+                            : 'var(--tm-success-text)',
+                    }}
+                  >
+                    {rem <= 0 ? 'Expired' : formatRemaining(rem)}
+                  </span>
+                </div>
+                {Number(chat.unread) > 0 && (
+                  <span style={{ fontSize: 11, color: 'var(--tm-success-text)', fontWeight: 700 }}>
+                    ● {chat.unread} new
+                  </span>
+                )}
+                <div
+                  style={{
+                    fontSize: 12,
+                    marginTop: 5,
+                    overflowWrap: 'anywhere',
+                    color: 'var(--tm-muted)',
+                  }}
+                >
+                  {chat.latest_body}
+                </div>
+                <small style={{ color: 'var(--tm-muted)' }}>{time(chat.latest_at)}</small>
+              </button>
+            );
+          })}
+          {!visibleThreads.length && (
+            <p style={{ color: 'var(--tm-muted)' }}>No matching WhatsApp conversations found.</p>
           )}
         </div>
         <div
@@ -540,7 +803,144 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
             <p>Select a conversation to view customer messages.</p>
           ) : (
             <>
-              <h3 style={{ fontSize: 16, marginTop: 0 }}>Conversation with +{selected}</h3>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  marginBottom: 8,
+                }}
+              >
+                <div>
+                  <h3 style={{ fontSize: 16, margin: 0 }}>Conversation with +{selected}</h3>
+                  <small
+                    style={{
+                      color:
+                        selectedRemainingMs <= 0
+                          ? 'var(--tm-muted)'
+                          : selectedRemainingMs <= EXPIRING_SOON_MS
+                            ? 'var(--tm-warning-text)'
+                            : 'var(--tm-success-text)',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {selectedRemainingMs <= 0
+                      ? '24h window closed — use an approved template to reopen'
+                      : `24h window open · ${formatRemaining(selectedRemainingMs)}`}
+                  </small>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    style={chipButton}
+                    onClick={() => {
+                      setConsentAction('OPTED_IN');
+                      setShowConsentBox((v) => !v);
+                    }}
+                  >
+                    Record Opt-In / Opt-Out
+                  </button>
+                  <button type="button" style={chipButton} onClick={() => void copyLeadBrief()}>
+                    Copy Lead Brief
+                  </button>
+                </div>
+              </div>
+
+              {showConsentBox && (
+                <form
+                  onSubmit={(e) => void submitInlineConsent(e)}
+                  style={{
+                    marginBottom: 10,
+                    padding: 10,
+                    borderRadius: 10,
+                    border: '1px solid var(--tm-border)',
+                    background: 'var(--tm-panel)',
+                    display: 'grid',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setConsentAction('OPTED_IN')}
+                      style={{
+                        ...chipButton,
+                        background:
+                          consentAction === 'OPTED_IN'
+                            ? 'var(--tm-selected-surface)'
+                            : 'var(--tm-raised)',
+                      }}
+                    >
+                      OPTED_IN (Consent Verified)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConsentAction('OPTED_OUT')}
+                      style={{
+                        ...chipButton,
+                        background:
+                          consentAction === 'OPTED_OUT'
+                            ? 'var(--tm-selected-surface)'
+                            : 'var(--tm-raised)',
+                      }}
+                    >
+                      OPTED_OUT (Stop Marketing)
+                    </button>
+                  </div>
+                  <label style={{ fontSize: 11 }}>
+                    Consent / Opt-Out Evidence (min 12 chars)
+                    <input
+                      style={{ ...field, marginTop: 3, fontSize: 12 }}
+                      value={consentEvidence}
+                      onChange={(e) => setConsentEvidence(e.target.value)}
+                      minLength={12}
+                      maxLength={500}
+                      disabled={busy}
+                    />
+                  </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 8 }}>
+                    <label style={{ fontSize: 11 }}>
+                      Audit Reason
+                      <input
+                        style={{ ...field, marginTop: 3, fontSize: 12 }}
+                        value={consentReason}
+                        onChange={(e) => setConsentReason(e.target.value)}
+                        minLength={10}
+                        maxLength={500}
+                        disabled={busy}
+                      />
+                    </label>
+                    <label style={{ fontSize: 11 }}>
+                      6-Digit MFA
+                      <input
+                        style={{ ...field, marginTop: 3, fontSize: 12 }}
+                        value={consentMfa}
+                        onChange={(e) => setConsentMfa(e.target.value)}
+                        maxLength={6}
+                        pattern="[0-9]{6}"
+                        type="password"
+                        inputMode="numeric"
+                        disabled={busy}
+                      />
+                    </label>
+                  </div>
+                  <button
+                    type="submit"
+                    style={button}
+                    disabled={
+                      busy ||
+                      consentEvidence.trim().length < 12 ||
+                      consentReason.trim().length < 10 ||
+                      consentMfa.length !== 6
+                    }
+                  >
+                    Save {consentAction} Status
+                  </button>
+                </form>
+              )}
+
               <div
                 role="log"
                 aria-label="WhatsApp messages"
@@ -572,6 +972,19 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
 
               {repliesEnabled && windowOpen ? (
                 <form onSubmit={(e) => void sendReply(e)} style={{ marginTop: 16, display: 'grid', gap: 8 }}>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {QUICK_REPLIES.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        style={chipButton}
+                        onClick={() => setDraft(preset.text)}
+                        disabled={busy}
+                      >
+                        + {preset.label}
+                      </button>
+                    ))}
+                  </div>
                   <label htmlFor="whatsapp-reply">Manual support reply (maximum 1,000 characters)</label>
                   <textarea
                     id="whatsapp-reply"
@@ -616,9 +1029,19 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                     gap: 8,
                   }}
                 >
-                  <strong style={{ fontSize: 14, color: 'var(--tm-warning-text)' }}>
-                    24-hour customer service window expired — Send Template to Reopen
-                  </strong>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 14, color: 'var(--tm-warning-text)' }}>
+                      24-hour customer service window expired — Send Template to Reopen
+                    </strong>
+                    <button
+                      type="button"
+                      style={chipButton}
+                      onClick={() => void loadApprovedTemplates(true)}
+                      disabled={busy}
+                    >
+                      Refresh Templates
+                    </button>
+                  </div>
                   <p style={{ fontSize: 12, color: 'var(--tm-muted)', margin: 0 }}>
                     Meta enforces a 24-hour window for free-form Cloud API replies. Send an approved
                     template below; as soon as the customer replies, a fresh 24-hour window opens.
@@ -678,6 +1101,27 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                       />
                     </label>
                   </div>
+
+                  {reopenTemplateName.trim() && (
+                    <div
+                      style={{
+                        padding: 10,
+                        borderRadius: 10,
+                        background: 'var(--tm-raised)',
+                        border: '1px dashed var(--tm-border)',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--tm-muted)', textTransform: 'uppercase' }}>
+                        Live Send Preview · {selectedTemplateObj?.category || 'TEMPLATE'} ({reopenLanguage || 'en'})
+                      </div>
+                      <div style={{ marginTop: 4 }}>
+                        Sending <strong>{reopenTemplateName.trim()}</strong> to <strong>+{selected}</strong>
+                        {reopenParam1.trim() ? ` with {{1}} = "${reopenParam1.trim()}"` : ' (no body variables)'}.
+                      </div>
+                    </div>
+                  )}
+
                   <label htmlFor="whatsapp-reopen-mfa" style={{ fontSize: 12 }}>
                     Fresh authenticator code
                   </label>

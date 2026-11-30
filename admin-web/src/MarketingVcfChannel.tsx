@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import apiClient from './api';
 
 export type ParsedVcfLead = {
@@ -15,6 +15,8 @@ export type VcfParseSummary = {
   invalidSkipped: number;
   rmcMatches: number;
 };
+
+type SegmentImportFilter = 'all' | 'rmc_plant' | 'infra_contractor';
 
 const panel: React.CSSProperties = {
   background: 'var(--tm-panel)',
@@ -203,15 +205,28 @@ export function MarketingVcfChannel({
   const [reason, setReason] = useState('RMC owner outreach channel created from phone vCard export');
   const [mfaCode, setMfaCode] = useState('');
   const [summary, setSummary] = useState<VcfParseSummary | null>(null);
+  const [segmentFilter, setSegmentFilter] = useState<SegmentImportFilter>('all');
   const [fileName, setFileName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [showPlaybook, setShowPlaybook] = useState(false);
 
+  const selectedContacts = useMemo(() => {
+    if (!summary) return [];
+    if (segmentFilter === 'all') return summary.contacts;
+    return summary.contacts.filter((c) => c.segment === segmentFilter);
+  }, [summary, segmentFilter]);
+
+  const infraCount = useMemo(
+    () => (summary ? summary.contacts.filter((c) => c.segment === 'infra_contractor').length : 0),
+    [summary],
+  );
+
   async function handleVcfPick(file: File | null) {
     setError('');
     setNotice('');
+    setSegmentFilter('all');
     if (!file) {
       setSummary(null);
       setFileName('');
@@ -236,8 +251,8 @@ export function MarketingVcfChannel({
       setError('Enter a channel name (at least 3 characters).');
       return;
     }
-    if (!summary || summary.contacts.length === 0) {
-      setError('Choose a .vcf file containing at least one valid contact.');
+    if (selectedContacts.length === 0) {
+      setError('Choose a .vcf file (or filter) containing at least one valid contact.');
       return;
     }
     if (!/^[0-9]{6}$/.test(mfaCode.trim())) {
@@ -257,15 +272,16 @@ export function MarketingVcfChannel({
       const segmentId = String(created.data.id);
       await apiClient.post('/api/control-center/marketing/contacts/import', {
         segment_id: segmentId,
-        contacts: summary.contacts.map((c) => ({ phone: c.phone, name: c.name })),
+        contacts: selectedContacts.map((c) => ({ phone: c.phone, name: c.name })),
         reason: reason.trim(),
       });
       setNotice(
-        `Created channel "${channelName.trim()}" and imported ${summary.contacts.length} unique contacts (${summary.rmcMatches} RMC plant matches, ${summary.duplicatesSkipped} duplicates removed).`,
+        `Created channel "${channelName.trim()}" and imported ${selectedContacts.length} unique contacts (${summary?.duplicatesSkipped || 0} duplicates removed).`,
       );
       setChannelName('');
       setSummary(null);
       setFileName('');
+      setSegmentFilter('all');
       onChannelCreated?.(segmentId);
     } catch (e: unknown) {
       const msg =
@@ -286,26 +302,41 @@ export function MarketingVcfChannel({
           <h3 style={{ margin: 0, fontSize: 17 }}>Create Channel + Import vCard (.vcf)</h3>
           <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--tm-muted)' }}>
             One-step WhatsApp-style channel creation: enter a name, drop your phone/Google Contacts{' '}
-            <code>.vcf</code> file, and auto-normalize <code>+91</code> numbers with deduplication.
+            <code>.vcf</code> file, filter by segment, and import deduplicated <code>+91</code> contacts.
           </p>
         </div>
-        <span
-          style={{
-            fontSize: 11,
-            fontWeight: 700,
-            padding: '4px 10px',
-            borderRadius: 999,
-            border: '1px solid var(--tm-border)',
-            color: 'var(--tm-success-text)',
-          }}
-        >
-          Private 1-to-1 Cloud API Delivery
-        </span>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 700,
+              padding: '4px 10px',
+              borderRadius: 999,
+              border: '1px solid var(--tm-border)',
+              color: 'var(--tm-success-text)',
+            }}
+          >
+            Private 1-to-1 Cloud API
+          </span>
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 700,
+              padding: '4px 10px',
+              borderRadius: 999,
+              border: '1px solid var(--tm-border)',
+              color: 'var(--tm-warning-text)',
+            }}
+          >
+            Auto-Pause Guardrail (&gt;25% Fail)
+          </span>
+        </div>
       </div>
 
       <p style={{ margin: 0, fontSize: 12, color: 'var(--tm-muted)' }}>
         Every campaign message is delivered as an individual 1-to-1 WhatsApp Cloud API message per
-        contact (never a shared WhatsApp group) — recipients never see other contacts or list size.
+        contact (never a shared group). If delivery failures exceed 25% after 10 attempts, the
+        quality guardrail automatically halts remaining sends to protect your Meta number rating.
       </p>
 
       {error && (
@@ -344,34 +375,89 @@ export function MarketingVcfChannel({
         </label>
 
         {summary && (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
-              gap: 8,
-              padding: 10,
-              borderRadius: 10,
-              background: 'var(--tm-raised)',
-              border: '1px solid var(--tm-border)',
-              fontSize: 12,
-            }}
-          >
-            <div>
-              <div style={{ color: 'var(--tm-muted)' }}>File</div>
-              <strong>{fileName}</strong>
+          <div style={{ display: 'grid', gap: 8 }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))',
+                gap: 8,
+                padding: 10,
+                borderRadius: 10,
+                background: 'var(--tm-raised)',
+                border: '1px solid var(--tm-border)',
+                fontSize: 12,
+              }}
+            >
+              <div>
+                <div style={{ color: 'var(--tm-muted)' }}>File</div>
+                <strong>{fileName}</strong>
+              </div>
+              <div>
+                <div style={{ color: 'var(--tm-muted)' }}>Selected to Import</div>
+                <strong style={{ color: 'var(--tm-success-text)' }}>{selectedContacts.length}</strong>
+              </div>
+              <div>
+                <div style={{ color: 'var(--tm-muted)' }}>RMC Plants</div>
+                <strong style={{ color: 'var(--tm-focus)' }}>{summary.rmcMatches}</strong>
+              </div>
+              <div>
+                <div style={{ color: 'var(--tm-muted)' }}>Infra Contractors</div>
+                <strong>{infraCount}</strong>
+              </div>
+              <div>
+                <div style={{ color: 'var(--tm-muted)' }}>Duplicates Skipped</div>
+                <strong>{summary.duplicatesSkipped}</strong>
+              </div>
             </div>
-            <div>
-              <div style={{ color: 'var(--tm-muted)' }}>Unique Ready</div>
-              <strong style={{ color: 'var(--tm-success-text)' }}>{summary.contacts.length}</strong>
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {(
+                [
+                  ['all', `Import All (${summary.contacts.length})`],
+                  ['rmc_plant', `RMC Plants Only (${summary.rmcMatches})`],
+                  ['infra_contractor', `Infra Contractors Only (${infraCount})`],
+                ] as [SegmentImportFilter, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setSegmentFilter(key)}
+                  style={{
+                    background:
+                      segmentFilter === key ? 'var(--tm-orange-action)' : 'var(--tm-raised)',
+                    color: segmentFilter === key ? 'var(--tm-on-action)' : 'var(--tm-text)',
+                    border: '1px solid var(--tm-border)',
+                    borderRadius: 999,
+                    padding: '5px 10px',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-            <div>
-              <div style={{ color: 'var(--tm-muted)' }}>RMC Matches</div>
-              <strong style={{ color: 'var(--tm-focus)' }}>{summary.rmcMatches}</strong>
-            </div>
-            <div>
-              <div style={{ color: 'var(--tm-muted)' }}>Duplicates Skipped</div>
-              <strong>{summary.duplicatesSkipped}</strong>
-            </div>
+
+            {selectedContacts.length > 0 && (
+              <div
+                style={{
+                  padding: 8,
+                  borderRadius: 8,
+                  background: 'var(--tm-raised)',
+                  border: '1px solid var(--tm-border)',
+                  fontSize: 11,
+                  color: 'var(--tm-muted)',
+                }}
+              >
+                Preview:{' '}
+                {selectedContacts
+                  .slice(0, 4)
+                  .map((c) => `${c.name} (${c.phone})`)
+                  .join(' · ')}
+                {selectedContacts.length > 4 ? ` … +${selectedContacts.length - 4} more` : ''}
+              </div>
+            )}
           </div>
         )}
 
@@ -405,9 +491,11 @@ export function MarketingVcfChannel({
         <button
           type="submit"
           style={button}
-          disabled={busy || !channelName.trim() || !summary?.contacts.length || mfaCode.length !== 6}
+          disabled={busy || !channelName.trim() || selectedContacts.length === 0 || mfaCode.length !== 6}
         >
-          {busy ? 'Creating Channel & Importing…' : 'Create Channel & Import Contacts'}
+          {busy
+            ? 'Creating Channel & Importing…'
+            : `Create Channel & Import ${selectedContacts.length || ''} Contacts`}
         </button>
       </form>
 
