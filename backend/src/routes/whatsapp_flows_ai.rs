@@ -37,9 +37,7 @@ pub(crate) fn detect_language(raw: &str) -> &'static str {
         }
         return "hi";
     }
-    let mr_markers = [
-        "udya", "sakali", "sobat", "pahije", "ahe", "namaskar", "la ",
-    ];
+    let mr_markers = ["udya", "sakali", "sobat", "pahije", "ahe", "namaskar", "la "];
     if mr_markers.iter().any(|m| lower.contains(m)) {
         return "mr";
     }
@@ -68,17 +66,11 @@ fn parse_inline_quantity(token: &str) -> Option<f64> {
     if stripped == token {
         return None;
     }
-    stripped
-        .parse::<f64>()
-        .ok()
-        .filter(|val| (1.0..=5000.0).contains(val))
+    stripped.parse::<f64>().ok().filter(|val| (1.0..=5000.0).contains(val))
 }
 
 fn is_quantity_unit(token: &str) -> bool {
-    matches!(
-        token,
-        "m3" | "cum" | "cbm" | "cubic" | "meter" | "meters" | "brass" | "tm"
-    )
+    matches!(token, "m3" | "cum" | "cbm" | "cubic" | "meter" | "meters" | "brass" | "tm")
 }
 
 pub(crate) fn parse_rmc_order_text(raw: &str) -> ExtractedRmcOrder {
@@ -102,10 +94,7 @@ pub(crate) fn parse_rmc_order_text(raw: &str) -> ExtractedRmcOrder {
         }
         let next = tokens.get(idx + 1).map_or("", String::as_str);
         if is_quantity_unit(next) {
-            let parsed = token
-                .parse::<f64>()
-                .ok()
-                .filter(|val| (1.0..=5000.0).contains(val));
+            let parsed = token.parse::<f64>().ok().filter(|val| (1.0..=5000.0).contains(val));
             if let Some(val) = parsed {
                 quantity_m3 = Some(val);
                 break;
@@ -155,13 +144,7 @@ pub(crate) fn parse_rmc_order_text(raw: &str) -> ExtractedRmcOrder {
 }
 
 pub(crate) fn build_operator_draft(messages: &[String]) -> (&'static str, &'static str, String) {
-    let joined = messages
-        .iter()
-        .rev()
-        .take(5)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let joined = messages.iter().rev().take(5).cloned().collect::<Vec<_>>().join(" ");
     let lower = joined.to_ascii_lowercase();
     let language = detect_language(&joined);
     let parsed = parse_rmc_order_text(&joined);
