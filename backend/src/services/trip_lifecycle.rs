@@ -38,6 +38,23 @@ impl TripAction {
             self.target()
         )))
     }
+
+    fn customer_notification(self, order_number: &str) -> (&'static str, String) {
+        match self {
+            Self::Start => (
+                "Transit mixer en route",
+                format!("Your concrete mixer for order {order_number} has departed the plant."),
+            ),
+            Self::Arrive => (
+                "Transit mixer arrived at site",
+                format!("Your concrete mixer for order {order_number} has arrived at your site."),
+            ),
+            Self::Unload => (
+                "Concrete pour started",
+                format!("Pouring has started for order {order_number}."),
+            ),
+        }
+    }
 }
 
 /// Serialize changes to one trip and retain its first transition timestamps.
@@ -80,6 +97,29 @@ pub async fn advance(
         .bind(action.target())
         .execute(&mut *tx)
         .await?;
+
+        let notify_target: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT o.customer_id, o.order_number
+             FROM order_loads l
+             JOIN orders o ON o.id = l.order_id
+             WHERE l.id = $1",
+        )
+        .bind(load_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((customer_id, order_number)) = notify_target {
+            let (title, body) = action.customer_notification(&order_number);
+            sqlx::query(
+                "INSERT INTO notifications (user_id, title, body, notification_type, reference_id)
+                 VALUES ($1, $2, $3, 'trip_milestone', $4)",
+            )
+            .bind(customer_id)
+            .bind(title)
+            .bind(body)
+            .bind(load_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     tx.commit().await?;
     Ok(())
@@ -104,5 +144,20 @@ mod tests {
         assert!(TripAction::Unload.validate("dispatched").is_err());
         assert!(TripAction::Arrive.validate("planned").is_err());
         assert!(TripAction::Start.validate("pouring").is_err());
+    }
+
+    #[test]
+    fn trip_actions_produce_clear_customer_milestone_copy() {
+        let (title, body) = TripAction::Start.customer_notification("ORD-101");
+        assert_eq!(title, "Transit mixer en route");
+        assert!(body.contains("ORD-101"));
+
+        let (title, body) = TripAction::Arrive.customer_notification("ORD-101");
+        assert_eq!(title, "Transit mixer arrived at site");
+        assert!(body.contains("ORD-101"));
+
+        let (title, body) = TripAction::Unload.customer_notification("ORD-101");
+        assert_eq!(title, "Concrete pour started");
+        assert!(body.contains("ORD-101"));
     }
 }

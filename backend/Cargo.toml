@@ -44,6 +44,12 @@ hex = "0.4"
 tower = { version = "0.4", features = ["util"] }
 reqwest = { version = "0.12", features = ["json"] }
 
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
 # SQLx 0.8.6 pins optional SQLite to vulnerable libsqlite3-sys 0.30.x.
 # Keep PostgreSQL APIs unchanged while resolving the patched SQLite library.
 [patch.crates-io]
