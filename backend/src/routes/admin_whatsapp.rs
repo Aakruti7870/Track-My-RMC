@@ -303,10 +303,11 @@ fn parse_inbound_message(message: &Value) -> ParsedInbound {
                         .filter_map(|c| {
                             let name = c["name"]["formatted_name"].as_str()?;
                             let phone = c["phones"][0]["phone"].as_str().unwrap_or("");
+                            let clean_name = safe_short(name, 120);
                             Some(if phone.is_empty() {
-                                safe_short(name, 120)
+                                clean_name
                             } else {
-                                format!("{} ({})", safe_short(name, 120), safe_short(phone, 32))
+                                format!("{clean_name} ({})", safe_short(phone, 32))
                             })
                         })
                         .collect()
@@ -335,8 +336,7 @@ fn parse_inbound_message(message: &Value) -> ParsedInbound {
             parsed.kind = "order";
             let count = message["order"]["product_items"]
                 .as_array()
-                .map(|items| items.len())
-                .unwrap_or(0);
+                .map_or(0, Vec::len);
             parsed.body = format!("[WhatsApp Order: {count} item(s)]");
         }
         "system" => {
@@ -349,10 +349,11 @@ fn parse_inbound_message(message: &Value) -> ParsedInbound {
         }
         "unsupported" => {
             parsed.kind = "unsupported";
+            let fallback = "Format not supported by Meta Cloud API (e.g. poll or view-once)";
             let detail = message["errors"][0]["error_data"]["details"]
                 .as_str()
                 .or_else(|| message["errors"][0]["title"].as_str())
-                .unwrap_or("Message format not supported by Meta Cloud API (e.g. poll or view-once)");
+                .unwrap_or(fallback);
             parsed.body = safe_text(&format!("[Unsupported: {detail}]"));
         }
         other => {
@@ -384,8 +385,8 @@ pub(crate) async fn ingest_verified_message(
     let received_at = provider_message_time(message);
     let inserted = sqlx::query(
         "INSERT INTO admin_whatsapp_messages
-          (provider_message_id,sender_phone_id,customer_phone,direction,kind,body,status,received_at,
-           media_id,media_mime,media_filename,latitude,longitude,location_name,
+          (provider_message_id,sender_phone_id,customer_phone,direction,kind,body,status,
+           received_at,media_id,media_mime,media_filename,latitude,longitude,location_name,
            reaction_target_id,reaction_emoji,peer_bsuid,ctwa_clid,metadata)
          VALUES ($1,$2,$3,'IN',$4,$5,'received',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
          ON CONFLICT (provider_message_id) DO NOTHING",
@@ -447,10 +448,19 @@ pub async fn stats(
           'conversations',COUNT(DISTINCT customer_phone),
           'unread',COUNT(*) FILTER (WHERE direction='IN' AND read_at IS NULL),
           'incoming_today',COUNT(*) FILTER (WHERE direction='IN' AND received_at>=NOW()-INTERVAL '1 day'))
-         FROM admin_whatsapp_messages WHERE sender_phone_id=$1"
-    ).bind(sender).fetch_one(&state.db).await?;
-    Ok(Json(json!({"counts":counts,
-        "replies_enabled":std::env::var("ADMIN_WHATSAPP_REPLIES_ENABLED").ok().as_deref()==Some("true")})))
+         FROM admin_whatsapp_messages WHERE sender_phone_id=$1",
+    )
+    .bind(sender)
+    .fetch_one(&state.db)
+    .await?;
+    let replies_enabled = std::env::var("ADMIN_WHATSAPP_REPLIES_ENABLED")
+        .ok()
+        .as_deref()
+        == Some("true");
+    Ok(Json(json!({
+        "counts": counts,
+        "replies_enabled": replies_enabled
+    })))
 }
 pub async fn chats(
     State(state): State<AppState>,
@@ -471,8 +481,11 @@ pub async fn chats(
             sender_phone_id,customer_phone,body,kind,received_at,direction,id
             FROM admin_whatsapp_messages WHERE sender_phone_id=$1
             ORDER BY sender_phone_id,customer_phone,received_at DESC,id DESC) c
-         ORDER BY c.received_at DESC LIMIT 100"
-    ).bind(sender).fetch_all(&state.db).await?;
+         ORDER BY c.received_at DESC LIMIT 100",
+    )
+    .bind(sender)
+    .fetch_all(&state.db)
+    .await?;
     Ok(Json(json!({"threads":threads})))
 }
 pub async fn messages(
@@ -511,9 +524,16 @@ pub async fn messages(
     .bind(&phone)
     .fetch_one(&state.db)
     .await?;
-    Ok(Json(json!({"phone":phone,"messages":items,
-       "within_customer_service_window":can_reply,
-       "replies_enabled":std::env::var("ADMIN_WHATSAPP_REPLIES_ENABLED").ok().as_deref()==Some("true")})))
+    let replies_enabled = std::env::var("ADMIN_WHATSAPP_REPLIES_ENABLED")
+        .ok()
+        .as_deref()
+        == Some("true");
+    Ok(Json(json!({
+        "phone": phone,
+        "messages": items,
+        "within_customer_service_window": can_reply,
+        "replies_enabled": replies_enabled
+    })))
 }
 pub async fn mark_read(
     State(state): State<AppState>,
@@ -708,8 +728,7 @@ pub async fn media_proxy(
         .send()
         .await
         .map_err(|_| AppError::InternalError("Unable to reach Meta Media API".into()))?;
-    if info_resp.status() == StatusCode::NOT_FOUND || info_resp.status() == StatusCode::BAD_REQUEST
-    {
+    if matches!(info_resp.status().as_u16(), 400 | 404) {
         return Err(AppError::NotFound(
             "Media expired or unavailable (Meta retains inbound media IDs for 7 days)".into(),
         ));
@@ -720,7 +739,7 @@ pub async fn media_proxy(
         .map_err(|_| AppError::InternalError("Invalid Meta Media API response".into()))?;
     let download_url = info_json["url"]
         .as_str()
-        .ok_or_else(|| AppError::NotFound("Meta Media API did not return a download URL".into()))?;
+        .ok_or_else(|| AppError::NotFound("Meta media URL missing".into()))?;
     let parsed_cdn = reqwest::Url::parse(download_url)
         .map_err(|_| AppError::InternalError("Malformed Meta media URL".into()))?;
     let host = parsed_cdn.host_str().unwrap_or("");
@@ -808,7 +827,7 @@ pub async fn list_approved_templates(
         ])
         .send()
         .await
-        .map_err(|_| AppError::InternalError("Unable to load approved Meta templates".into()))?;
+        .map_err(|_| AppError::InternalError("Unable to load approved templates".into()))?;
     if !resp.status().is_success() {
         return Err(AppError::Forbidden(
             "Meta template lookup failed; check WABA permissions".into(),
@@ -1088,17 +1107,20 @@ fn decode_quoted_printable(input: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'=' && i + 2 < bytes.len() {
-            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
+        let decoded = if bytes[i] == b'=' && i + 2 < bytes.len() {
+            std::str::from_utf8(&bytes[i + 1..i + 3])
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        } else {
+            None
+        };
+        if let Some(val) = decoded {
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
-        out.push(bytes[i]);
-        i += 1;
     }
     String::from_utf8_lossy(&out).trim().to_string()
 }
@@ -1108,12 +1130,10 @@ pub fn parse_vcard_contacts(raw_vcf: &str) -> Vec<ParsedVcfContact> {
     let normalized = raw_vcf.replace("\r\n", "\n");
     let mut unfolded: Vec<String> = Vec::new();
     for line in normalized.lines() {
-        if (line.starts_with(' ') || line.starts_with('\t')) && !unfolded.is_empty() {
-            if let Some(last) = unfolded.last_mut() {
-                last.push_str(line[1..].trim_end());
-            }
-        } else {
-            unfolded.push(line.to_string());
+        let is_cont = line.starts_with(' ') || line.starts_with('\t');
+        match (is_cont, unfolded.last_mut()) {
+            (true, Some(last)) => last.push_str(line[1..].trim_end()),
+            _ => unfolded.push(line.to_string()),
         }
     }
 
@@ -1143,17 +1163,19 @@ pub fn parse_vcard_contacts(raw_vcf: &str) -> Vec<ParsedVcfContact> {
                 .or_else(|| org.clone())
                 .unwrap_or_else(|| "RMC Contact".into());
             for tel in &phones {
-                if let Some(e164) = normalize_in_phone(tel) {
-                    if seen.insert(e164.clone()) {
-                        let segment = detect_rmc_segment(&resolved_name, org.as_deref());
-                        out.push(ParsedVcfContact {
-                            phone: e164,
-                            name: safe_short(&resolved_name, 120),
-                            organization: org.clone().map(|o| safe_short(&o, 120)),
-                            rmc_segment: segment,
-                        });
-                    }
+                let Some(e164) = normalize_in_phone(tel) else {
+                    continue;
+                };
+                if !seen.insert(e164.clone()) {
+                    continue;
                 }
+                let segment = detect_rmc_segment(&resolved_name, org.as_deref());
+                out.push(ParsedVcfContact {
+                    phone: e164,
+                    name: safe_short(&resolved_name, 120),
+                    organization: org.clone().map(|o| safe_short(&o, 120)),
+                    rmc_segment: segment,
+                });
             }
             continue;
         }
@@ -1219,7 +1241,11 @@ mod tests {
     fn parses_all_standard_whatsapp_message_types() {
         let img = parse_inbound_message(&json!({
             "type": "image",
-            "image": { "id": "media_123", "mime_type": "image/jpeg", "caption": "Plant batching gate" }
+            "image": {
+                "id": "media_123",
+                "mime_type": "image/jpeg",
+                "caption": "Plant batching gate"
+            }
         }));
         assert_eq!(img.kind, "image");
         assert_eq!(img.media_id.as_deref(), Some("media_123"));
@@ -1227,7 +1253,11 @@ mod tests {
 
         let doc = parse_inbound_message(&json!({
             "type": "document",
-            "document": { "id": "doc_45", "mime_type": "application/pdf", "filename": "mix_design.pdf" }
+            "document": {
+                "id": "doc_45",
+                "mime_type": "application/pdf",
+                "filename": "mix_design.pdf"
+            }
         }));
         assert_eq!(doc.kind, "document");
         assert_eq!(doc.media_filename.as_deref(), Some("mix_design.pdf"));
@@ -1235,7 +1265,11 @@ mod tests {
 
         let loc = parse_inbound_message(&json!({
             "type": "location",
-            "location": { "latitude": 18.9894, "longitude": 73.1175, "name": "Panvel RMC" }
+            "location": {
+                "latitude": 18.9894,
+                "longitude": 73.1175,
+                "name": "Panvel RMC"
+            }
         }));
         assert_eq!(loc.kind, "location");
         assert_eq!(loc.latitude, Some(18.9894));
@@ -1274,7 +1308,14 @@ mod tests {
     }
     #[test]
     fn parses_vcard_normalizes_indian_numbers_and_deduplicates() {
-        let sample = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Rajesh Patil\r\nORG:Shree Ganesh RMC Concrete\r\nTEL;TYPE=CELL:098200 11223\r\nTEL;TYPE=WORK:+91 98200-11223\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:3.0\r\nN:Deshmukh;Suresh;;;\r\nORG:Apex Infra\r\nTEL:9765432109\r\nEND:VCARD\r\n";
+        let sample = concat!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Rajesh Patil\r\n",
+            "ORG:Shree Ganesh RMC Concrete\r\n",
+            "TEL;TYPE=CELL:098200 11223\r\n",
+            "TEL;TYPE=WORK:+91 98200-11223\r\nEND:VCARD\r\n",
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Deshmukh;Suresh;;;\r\n",
+            "ORG:Apex Infra\r\nTEL:9765432109\r\nEND:VCARD\r\n",
+        );
         let contacts = parse_vcard_contacts(sample);
         assert_eq!(contacts.len(), 2);
         assert_eq!(contacts[0].phone, "+919820011223");

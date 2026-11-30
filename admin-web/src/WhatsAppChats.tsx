@@ -90,11 +90,118 @@ function kindBadge(kind: string): string | null {
   return map[kind] || null;
 }
 
+/** Fetches WhatsApp media through apiClient (carrying the Admin Bearer token) and renders via Blob URL. */
+function AuthenticatedMedia({
+  mediaId,
+  kind,
+  alt,
+  filename,
+}: {
+  mediaId: string;
+  kind: string;
+  alt: string;
+  filename?: string | null;
+}) {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    setFailed(false);
+    void apiClient
+      .get('/api/control-center/whatsapp/media/' + encodeURIComponent(mediaId), {
+        responseType: 'blob',
+      })
+      .then((res) => {
+        if (!active) return;
+        const blob = res.data instanceof Blob ? res.data : new Blob([res.data]);
+        createdUrl = URL.createObjectURL(blob);
+        setBlobUrl(createdUrl);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [mediaId]);
+
+  if (failed) {
+    return (
+      <span style={{ fontSize: 11, color: 'var(--tm-muted)' }}>
+        Media unavailable (Meta retains inbound media for 7 days)
+      </span>
+    );
+  }
+  if (!blobUrl) {
+    return <span style={{ fontSize: 11, color: 'var(--tm-muted)' }}>Loading media…</span>;
+  }
+
+  if (kind === 'image' || kind === 'sticker') {
+    return (
+      <a href={blobUrl} target="_blank" rel="noopener noreferrer">
+        <img
+          src={blobUrl}
+          alt={alt || 'WhatsApp image'}
+          style={{
+            maxWidth: kind === 'sticker' ? 140 : '100%',
+            maxHeight: 260,
+            borderRadius: 10,
+            display: 'block',
+            border: '1px solid var(--tm-border)',
+          }}
+        />
+      </a>
+    );
+  }
+  if (kind === 'video') {
+    return (
+      <video
+        controls
+        preload="metadata"
+        src={blobUrl}
+        style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10 }}
+      />
+    );
+  }
+  if (kind === 'audio') {
+    return <audio controls preload="metadata" src={blobUrl} style={{ width: '100%', maxWidth: 280 }} />;
+  }
+  return (
+    <a
+      href={blobUrl}
+      download={filename || 'whatsapp-document'}
+      target="_blank"
+      rel="noopener noreferrer"
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: '7px 10px',
+        borderRadius: 8,
+        border: '1px solid var(--tm-border)',
+        color: 'var(--tm-focus)',
+        fontSize: 12,
+        fontWeight: 600,
+        textDecoration: 'none',
+        width: 'fit-content',
+      }}
+    >
+      Open {filename || 'Document'}
+    </a>
+  );
+}
+
 function MessageContent({ msg }: { msg: ChatMessage }) {
-  const mediaUrl = msg.media_id
-    ? '/api/control-center/whatsapp/media/' + encodeURIComponent(msg.media_id)
-    : null;
   const badge = kindBadge(msg.kind);
+  const isMediaKind =
+    msg.kind === 'image' ||
+    msg.kind === 'sticker' ||
+    msg.kind === 'video' ||
+    msg.kind === 'audio' ||
+    msg.kind === 'document';
 
   return (
     <div style={{ display: 'grid', gap: 6 }}>
@@ -117,57 +224,13 @@ function MessageContent({ msg }: { msg: ChatMessage }) {
         </span>
       )}
 
-      {mediaUrl && (msg.kind === 'image' || msg.kind === 'sticker') && (
-        <a href={mediaUrl} target="_blank" rel="noopener noreferrer">
-          <img
-            src={mediaUrl}
-            alt={msg.body || 'WhatsApp image'}
-            loading="lazy"
-            style={{
-              maxWidth: msg.kind === 'sticker' ? 140 : '100%',
-              maxHeight: 260,
-              borderRadius: 10,
-              display: 'block',
-              border: '1px solid var(--tm-border)',
-            }}
-          />
-        </a>
-      )}
-
-      {mediaUrl && msg.kind === 'video' && (
-        <video
-          controls
-          preload="metadata"
-          src={mediaUrl}
-          style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10 }}
+      {msg.media_id && isMediaKind && (
+        <AuthenticatedMedia
+          mediaId={msg.media_id}
+          kind={msg.kind}
+          alt={msg.body || 'WhatsApp media'}
+          filename={msg.media_filename}
         />
-      )}
-
-      {mediaUrl && msg.kind === 'audio' && (
-        <audio controls preload="metadata" src={mediaUrl} style={{ width: '100%', maxWidth: 280 }} />
-      )}
-
-      {mediaUrl && msg.kind === 'document' && (
-        <a
-          href={mediaUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '7px 10px',
-            borderRadius: 8,
-            border: '1px solid var(--tm-border)',
-            color: 'var(--tm-focus)',
-            fontSize: 12,
-            fontWeight: 600,
-            textDecoration: 'none',
-            width: 'fit-content',
-          }}
-        >
-          Open {msg.media_filename || 'Document'}
-        </a>
       )}
 
       {msg.kind === 'location' && typeof msg.latitude === 'number' && typeof msg.longitude === 'number' && (
