@@ -232,7 +232,7 @@ try {
       await page.getByTestId('login-plant-send-otp').click();
     } else {
       await page.getByTestId('login-mobile-input').fill(user.phone);
-      await page.getByRole('button', { name: 'CONTINUE', exact: true }).click();
+      await page.getByRole('button', { name: 'Continue Securely', exact: true }).click();
     }
     const otpInput = page.getByTestId(user.email ? 'login-plant-otp-input' : 'login-user-otp-input');
     phase = 'email/WhatsApp OTP';
@@ -756,7 +756,7 @@ try {
       phase = 'real replacement login revokes an active Expo client';
       await respectOtpCooldown();
       await page.getByTestId('login-mobile-input').fill(user.phone);
-      await page.getByRole('button',{name:'CONTINUE',exact:true}).click();
+      await page.getByRole('button',{name:'Continue Securely',exact:true}).click();
       await expect(page.getByTestId('login-user-otp-input')).toBeEditable();
       const firstCode = await takeOtp(destination);
       await page.getByTestId('login-user-otp-input').fill(firstCode,{force:true});
