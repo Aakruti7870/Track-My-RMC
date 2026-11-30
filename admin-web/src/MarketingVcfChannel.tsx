@@ -1,0 +1,468 @@
+import React, { useState } from 'react';
+import apiClient from './api';
+
+export type ParsedVcfLead = {
+  phone: string;
+  name: string;
+  organization?: string;
+  segment: 'rmc_plant' | 'infra_contractor' | 'general';
+};
+
+export type VcfParseSummary = {
+  contacts: ParsedVcfLead[];
+  totalCards: number;
+  duplicatesSkipped: number;
+  invalidSkipped: number;
+  rmcMatches: number;
+};
+
+const panel: React.CSSProperties = {
+  background: 'var(--tm-panel)',
+  border: '1px solid var(--tm-border)',
+  borderRadius: 14,
+  padding: 16,
+  display: 'grid',
+  gap: 12,
+};
+
+const field: React.CSSProperties = {
+  background: 'var(--tm-raised)',
+  color: 'var(--tm-text)',
+  border: '1px solid var(--tm-control-outline)',
+  borderRadius: 9,
+  padding: '10px 12px',
+  width: '100%',
+  boxSizing: 'border-box',
+  fontSize: 14,
+};
+
+const button: React.CSSProperties = {
+  background: 'var(--tm-orange-action)',
+  color: 'var(--tm-on-action)',
+  border: 0,
+  borderRadius: 9,
+  padding: '11px 16px',
+  fontWeight: 700,
+  cursor: 'pointer',
+  fontSize: 14,
+};
+
+/** Normalize Indian (+91) mobile numbers and preserve valid international E.164 numbers. */
+export function normalizeIndianPhone(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 15) return null;
+
+  const stripped = digits.startsWith('00') ? digits.slice(2) : digits;
+  if (stripped.length === 10 && /^[6-9]/.test(stripped)) {
+    return '+91' + stripped;
+  }
+  if (stripped.length === 11 && stripped.startsWith('0') && /^[6-9]/.test(stripped.slice(1))) {
+    return '+91' + stripped.slice(1);
+  }
+  if (stripped.length === 12 && stripped.startsWith('91') && /^[6-9]/.test(stripped.slice(2))) {
+    return '+91' + stripped.slice(2);
+  }
+  if ((hasPlus || digits.startsWith('00')) && stripped.length >= 10 && stripped.length <= 15) {
+    return '+' + stripped;
+  }
+  return null;
+}
+
+function decodeQuotedPrintableUtf8(input: string): string {
+  const cleaned = input.replace(/=\r?\n/g, '');
+  const bytes: number[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    if (cleaned[i] === '=' && i + 2 < cleaned.length && /^[0-9A-Fa-f]{2}$/.test(cleaned.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(cleaned.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      bytes.push(cleaned.charCodeAt(i) & 0xff);
+    }
+  }
+  try {
+    return new TextDecoder('utf-8').decode(new Uint8Array(bytes)).trim();
+  } catch {
+    return cleaned.trim();
+  }
+}
+
+function classifyRmcLead(name: string, org?: string): 'rmc_plant' | 'infra_contractor' | 'general' {
+  const hay = `${name} ${org || ''}`.toLowerCase();
+  if (/(rmc|concrete|ready\s?mix|batching|transit|mixer|crusher)/.test(hay)) return 'rmc_plant';
+  if (/(infra|buildcon|developers|construction|builders|projects)/.test(hay)) return 'infra_contractor';
+  return 'general';
+}
+
+/** Parse vCard (.vcf) 2.1 / 3.0 / 4.0 with RFC 6350 unfolding, QUOTED-PRINTABLE, +91 normalization & dedup. */
+export function parseVcardFile(rawText: string): VcfParseSummary {
+  const rawLines = rawText.replace(/\r\n/g, '\n').split('\n');
+  const lines: string[] = [];
+  for (const line of rawLines) {
+    if ((line.startsWith(' ') || line.startsWith('\t')) && lines.length > 0) {
+      lines[lines.length - 1] += line.slice(1);
+    } else {
+      lines.push(line);
+    }
+  }
+
+  const contacts: ParsedVcfLead[] = [];
+  const seen = new Set<string>();
+  let inCard = false;
+  let totalCards = 0;
+  let duplicatesSkipped = 0;
+  let invalidSkipped = 0;
+  let rmcMatches = 0;
+
+  let fn = '';
+  let nFallback = '';
+  let org = '';
+  let phones: string[] = [];
+
+  for (const line of lines) {
+    const upper = line.trim().toUpperCase();
+    if (upper === 'BEGIN:VCARD') {
+      inCard = true;
+      totalCards += 1;
+      fn = '';
+      nFallback = '';
+      org = '';
+      phones = [];
+      continue;
+    }
+    if (upper === 'END:VCARD' && inCard) {
+      inCard = false;
+      const resolvedName = (fn || nFallback || org || 'RMC Contact').slice(0, 120);
+      for (const rawTel of phones) {
+        const e164 = normalizeIndianPhone(rawTel);
+        if (!e164) {
+          invalidSkipped += 1;
+          continue;
+        }
+        if (seen.has(e164)) {
+          duplicatesSkipped += 1;
+          continue;
+        }
+        seen.add(e164);
+        const segment = classifyRmcLead(resolvedName, org || undefined);
+        if (segment === 'rmc_plant') rmcMatches += 1;
+        contacts.push({
+          phone: e164,
+          name: org ? `${resolvedName} (${org.slice(0, 48)})` : resolvedName,
+          organization: org || undefined,
+          segment,
+        });
+      }
+      continue;
+    }
+    if (!inCard) continue;
+
+    const colon = line.indexOf(':');
+    if (colon < 1) continue;
+    const propPart = line.slice(0, colon).toUpperCase();
+    const valPart = line.slice(colon + 1);
+    const propClean = propPart.split('.').pop() || propPart;
+    const propKey = propClean.split(';')[0];
+    const isQp = propPart.includes('ENCODING=QUOTED-PRINTABLE');
+    const value = isQp
+      ? decodeQuotedPrintableUtf8(valPart)
+      : valPart.replace(/\\,/g, ',').replace(/\\;/g, ';').trim();
+    if (!value) continue;
+
+    if (propKey === 'FN') fn = value;
+    else if (propKey === 'N') {
+      const parts = value
+        .split(';')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      nFallback = parts.length >= 2 ? `${parts[1]} ${parts[0]}` : parts[0] || '';
+    } else if (propKey === 'ORG') {
+      org = value.split(';')[0].trim();
+    } else if (propKey === 'TEL') {
+      phones.push(value);
+    }
+  }
+
+  return {
+    contacts: contacts.slice(0, 1000),
+    totalCards,
+    duplicatesSkipped,
+    invalidSkipped,
+    rmcMatches,
+  };
+}
+
+export function MarketingVcfChannel({
+  onChannelCreated,
+}: {
+  onChannelCreated?: (channelId: string) => void;
+}) {
+  const [channelName, setChannelName] = useState('');
+  const [reason, setReason] = useState('RMC owner outreach channel created from phone vCard export');
+  const [mfaCode, setMfaCode] = useState('');
+  const [summary, setSummary] = useState<VcfParseSummary | null>(null);
+  const [fileName, setFileName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [showPlaybook, setShowPlaybook] = useState(false);
+
+  async function handleVcfPick(file: File | null) {
+    setError('');
+    setNotice('');
+    if (!file) {
+      setSummary(null);
+      setFileName('');
+      return;
+    }
+    if (!file.name.toLowerCase().endsWith('.vcf')) {
+      setError('Please select a valid vCard (.vcf) file exported from Google Contacts or your phone.');
+      return;
+    }
+    const text = await file.text();
+    const parsed = parseVcardFile(text);
+    setFileName(file.name);
+    setSummary(parsed);
+    if (parsed.contacts.length === 0) {
+      setError('No valid mobile numbers were found in this .vcf file.');
+    }
+  }
+
+  async function createAndImport(e: React.FormEvent) {
+    e.preventDefault();
+    if (!channelName.trim() || channelName.trim().length < 3) {
+      setError('Enter a channel name (at least 3 characters).');
+      return;
+    }
+    if (!summary || summary.contacts.length === 0) {
+      setError('Choose a .vcf file containing at least one valid contact.');
+      return;
+    }
+    if (!/^[0-9]{6}$/.test(mfaCode.trim())) {
+      setError('Enter a fresh 6-digit authenticator code.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiClient.post('/api/control-center/step-up', { code: mfaCode.trim() });
+      setMfaCode('');
+      const created = await apiClient.post('/api/control-center/marketing/segments', {
+        name: channelName.trim(),
+        reason: reason.trim(),
+      });
+      const segmentId = String(created.data.id);
+      await apiClient.post('/api/control-center/marketing/contacts/import', {
+        segment_id: segmentId,
+        contacts: summary.contacts.map((c) => ({ phone: c.phone, name: c.name })),
+        reason: reason.trim(),
+      });
+      setNotice(
+        `Created channel "${channelName.trim()}" and imported ${summary.contacts.length} unique contacts (${summary.rmcMatches} RMC plant matches, ${summary.duplicatesSkipped} duplicates removed).`,
+      );
+      setChannelName('');
+      setSummary(null);
+      setFileName('');
+      onChannelCreated?.(segmentId);
+    } catch (e: unknown) {
+      const msg =
+        e && typeof e === 'object' && 'message' in e && typeof e.message === 'string'
+          ? e.message
+          : 'Unable to create channel and import vCard contacts.';
+      setError(msg);
+      setMfaCode('');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-label="One-Step Create Channel and vCard Import" style={panel}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div>
+          <h3 style={{ margin: 0, fontSize: 17 }}>Create Channel + Import vCard (.vcf)</h3>
+          <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--tm-muted)' }}>
+            One-step WhatsApp-style channel creation: enter a name, drop your phone/Google Contacts{' '}
+            <code>.vcf</code> file, and auto-normalize <code>+91</code> numbers with deduplication.
+          </p>
+        </div>
+        <span
+          style={{
+            fontSize: 11,
+            fontWeight: 700,
+            padding: '4px 10px',
+            borderRadius: 999,
+            border: '1px solid var(--tm-border)',
+            color: 'var(--tm-success-text)',
+          }}
+        >
+          Private 1-to-1 Cloud API Delivery
+        </span>
+      </div>
+
+      <p style={{ margin: 0, fontSize: 12, color: 'var(--tm-muted)' }}>
+        Every campaign message is delivered as an individual 1-to-1 WhatsApp Cloud API message per
+        contact (never a shared WhatsApp group) — recipients never see other contacts or list size.
+      </p>
+
+      {error && (
+        <p role="alert" style={{ color: 'var(--tm-error-text)', margin: 0, fontSize: 13 }}>
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p role="status" style={{ color: 'var(--tm-success-text)', margin: 0, fontSize: 13 }}>
+          {notice}
+        </p>
+      )}
+
+      <form onSubmit={(e) => void createAndImport(e)} style={{ display: 'grid', gap: 10 }}>
+        <label style={{ fontSize: 12 }}>
+          Channel Name
+          <input
+            style={{ ...field, marginTop: 4 }}
+            value={channelName}
+            onChange={(e) => setChannelName(e.target.value)}
+            placeholder="e.g. Navi Mumbai & Panvel RMC Plant Owners"
+            maxLength={120}
+            disabled={busy}
+          />
+        </label>
+
+        <label style={{ fontSize: 12 }}>
+          Upload vCard Contacts (.vcf — max 1,000 unique contacts)
+          <input
+            type="file"
+            accept=".vcf,text/vcard,text/x-vcard"
+            style={{ ...field, marginTop: 4 }}
+            onChange={(e) => void handleVcfPick(e.target.files?.[0] || null)}
+            disabled={busy}
+          />
+        </label>
+
+        {summary && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
+              gap: 8,
+              padding: 10,
+              borderRadius: 10,
+              background: 'var(--tm-raised)',
+              border: '1px solid var(--tm-border)',
+              fontSize: 12,
+            }}
+          >
+            <div>
+              <div style={{ color: 'var(--tm-muted)' }}>File</div>
+              <strong>{fileName}</strong>
+            </div>
+            <div>
+              <div style={{ color: 'var(--tm-muted)' }}>Unique Ready</div>
+              <strong style={{ color: 'var(--tm-success-text)' }}>{summary.contacts.length}</strong>
+            </div>
+            <div>
+              <div style={{ color: 'var(--tm-muted)' }}>RMC Matches</div>
+              <strong style={{ color: 'var(--tm-focus)' }}>{summary.rmcMatches}</strong>
+            </div>
+            <div>
+              <div style={{ color: 'var(--tm-muted)' }}>Duplicates Skipped</div>
+              <strong>{summary.duplicatesSkipped}</strong>
+            </div>
+          </div>
+        )}
+
+        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+          <label style={{ fontSize: 12 }}>
+            Audit Reason
+            <input
+              style={{ ...field, marginTop: 4 }}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              minLength={10}
+              maxLength={500}
+              disabled={busy}
+            />
+          </label>
+          <label style={{ fontSize: 12 }}>
+            Fresh 6-Digit MFA Code
+            <input
+              style={{ ...field, marginTop: 4 }}
+              value={mfaCode}
+              onChange={(e) => setMfaCode(e.target.value)}
+              maxLength={6}
+              pattern="[0-9]{6}"
+              type="password"
+              inputMode="numeric"
+              disabled={busy}
+            />
+          </label>
+        </div>
+
+        <button
+          type="submit"
+          style={button}
+          disabled={busy || !channelName.trim() || !summary?.contacts.length || mfaCode.length !== 6}
+        >
+          {busy ? 'Creating Channel & Importing…' : 'Create Channel & Import Contacts'}
+        </button>
+      </form>
+
+      <div style={{ borderTop: '1px solid var(--tm-border)', paddingTop: 10 }}>
+        <button
+          type="button"
+          onClick={() => setShowPlaybook((v) => !v)}
+          style={{
+            background: 'transparent',
+            color: 'var(--tm-focus)',
+            border: 0,
+            padding: 0,
+            fontWeight: 700,
+            fontSize: 12,
+            cursor: 'pointer',
+          }}
+        >
+          {showPlaybook
+            ? 'Hide RMC Owner Growth Hook (1-Tap Profit-Leakage Audit)'
+            : 'Show RMC Owner Growth Hook (1-Tap Profit-Leakage Audit)'}
+        </button>
+        {showPlaybook && (
+          <div
+            style={{
+              marginTop: 8,
+              padding: 12,
+              borderRadius: 10,
+              background: 'var(--tm-raised)',
+              border: '1px solid var(--tm-border)',
+              fontSize: 12,
+              lineHeight: 1.55,
+            }}
+          >
+            <strong>High-Conversion Template Hook (Opens Free 24h Reply Window):</strong>
+            <p style={{ margin: '6px 0', color: 'var(--tm-muted)' }}>
+              Send a short, peer-to-peer Meta Template with 3 quick-reply buttons (<code>1–5 TMs</code>,{' '}
+              <code>6–15 TMs</code>, <code>15+ TMs</code>) during RMC owner lull hours (1:30–3:30 PM
+              or 8:00–9:15 PM IST). The instant an owner taps their fleet size, Meta opens a{' '}
+              <strong>free 24-hour customer service window</strong> for live demo follow-up.
+            </p>
+            <pre
+              style={{
+                margin: 0,
+                padding: 10,
+                borderRadius: 8,
+                background: 'var(--tm-panel)',
+                whiteSpace: 'pre-wrap',
+                fontSize: 12,
+              }}
+            >
+              {`Namaskar {{1}} ji — I run an RMC plant in Panvel and built TrackMyRMC to stop diesel idling, late-pour slump complaints, and manual weighbridge/POD follow-ups.\n\nHow many Transit Mixers do you operate? Tap below to see a 10-min live plant walkthrough:`}
+            </pre>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
