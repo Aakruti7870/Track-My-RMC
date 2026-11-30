@@ -659,7 +659,7 @@ async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) 
         .unwrap();
     assert!(delivery.messages.lock().unwrap().is_empty());
 
-    pause.notify_waiters();
+    pause.notify_one();
     let code = delivery.take_code(&db, email).await;
     assert_eq!(
         call(
@@ -672,6 +672,7 @@ async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) 
         .0,
         StatusCode::OK
     );
+    pause.notify_one();
     let unknown_code = delivery.take_code(&db, unknown_email).await;
     let (unknown_status, unknown_body) = call(
         &app,
@@ -846,8 +847,14 @@ async fn staff_challenges_cannot_be_reused_after_role_becomes_privileged(db: PgP
     assert_eq!(existing, unknown);
     assert_eq!(existing.0, StatusCode::OK);
     wait_for_otp_delivery(&db, email).await;
+    let sent_to_privileged = delivery
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(dest, _)| dest == email);
     assert!(
-        !delivery.messages.lock().unwrap().iter().any(|(dest, _)| dest == email),
+        !sent_to_privileged,
         "Privileged central_admin email must never receive a public staff OTP"
     );
 
@@ -865,8 +872,14 @@ async fn staff_challenges_cannot_be_reused_after_role_becomes_privileged(db: PgP
     .await;
     assert_eq!(disabled, unknown);
     wait_for_otp_delivery(&db, email).await;
+    let sent_to_disabled = delivery
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(dest, _)| dest == email);
     assert!(
-        !delivery.messages.lock().unwrap().iter().any(|(dest, _)| dest == email),
+        !sent_to_disabled,
         "Disabled user must never receive a public staff OTP"
     );
     let remains_inactive: bool = sqlx::query_scalar("SELECT NOT is_active FROM users WHERE id=$1")
@@ -1221,11 +1234,18 @@ async fn registered_email_invitation_claim_lifecycle_and_rehire_are_atomic(db: P
         .0,
         StatusCode::OK
     );
-    wait_for_otp_delivery(&db, "unregistered@example.invalid").await;
-    assert!(
-        delivery.messages.lock().unwrap().is_empty(),
-        "Unknown addresses must not receive an OTP"
-    );
+    let unregistered_otp = delivery
+        .take_code(&db, "unregistered@example.invalid")
+        .await;
+    let (unreg_status, unreg_body) = call(
+        &app,
+        "/api/auth/otp/email/verify",
+        Some(json!({"email":"unregistered@example.invalid","otp":unregistered_otp})),
+        None,
+    )
+    .await;
+    assert_eq!(unreg_status, StatusCode::OK);
+    assert_eq!(unreg_body["status"], "ONBOARDING_REQUIRED");
     let challenge = email_challenge(&db, &app, &delivery, "new-dispatcher@example.invalid").await;
     assert_eq!(
         sqlx::query_scalar::<_, String>(
