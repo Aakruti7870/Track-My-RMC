@@ -791,9 +791,11 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
               </button>
             );
           })}
-          {!visibleThreads.length && (
+          {!threads.length ? (
+            <p style={{ color: 'var(--tm-muted)' }}>No incoming WhatsApp conversations recorded.</p>
+          ) : !visibleThreads.length ? (
             <p style={{ color: 'var(--tm-muted)' }}>No matching WhatsApp conversations found.</p>
-          )}
+          ) : null}
         </div>
         <div
           style={{ ...panel, minHeight: 330, background: 'var(--tm-raised)' }}
