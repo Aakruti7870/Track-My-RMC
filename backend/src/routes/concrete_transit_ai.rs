@@ -25,7 +25,10 @@ pub(crate) fn classify_transit_risk(elapsed_minutes: i64) -> (&'static str, &'st
             "Over 75 minutes since batching; coordinate site pump priority or retarder guidance",
         )
     } else if elapsed_minutes >= 60 {
-        ("WATCH", "Over 60 minutes in transit; monitor live mixer ETA closely")
+        (
+            "WATCH",
+            "Over 60 minutes in transit; monitor live mixer ETA closely",
+        )
     } else {
         ("NORMAL", "Within standard IS 4926 fresh concrete window")
     }
@@ -37,7 +40,10 @@ pub async fn plant_transit_risk(
     user: AuthUser,
     Path(plant_id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    check_role(&user, &["owner", "plant_owner", "dispatcher", "supervisor", "admin"])?;
+    check_role(
+        &user,
+        &["owner", "plant_owner", "dispatcher", "supervisor", "admin"],
+    )?;
     let authorized: bool = sqlx::query_scalar(
         "SELECT EXISTS(
              SELECT 1 FROM rmc_plants p
@@ -56,7 +62,9 @@ pub async fn plant_transit_risk(
     .fetch_one(&state.db)
     .await?;
     if !authorized {
-        return Err(AppError::Forbidden("Plant operations access required".into()));
+        return Err(AppError::Forbidden(
+            "Plant operations access required".into(),
+        ));
     }
     let rows = fetch_active_loads(&state, Some(plant_id)).await?;
     Ok(Json(build_response(rows)))
