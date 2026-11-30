@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useState } from "react";
 import { Pressable, RefreshControl, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useFocusEffect, useRouter, type Href } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -10,12 +10,15 @@ import { HomeCardRow } from "@/src/components/HomeCardRow";
 import { ErrorView } from "@/src/components/StateViews";
 import { type VectorSymbolName } from "@/src/components/VectorSymbol";
 import { IconTile } from "@/src/components/IconTile";
+import { VoiceCommandSheet, VoiceCommandTrigger } from "@/src/components/VoiceCommandSheet";
 import { fonts } from "@/src/theme/tokens";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { modulesForRole } from "@/src/navigation/moduleCatalog";
 import { DealerCards } from "@/src/owner/DealerCards";
 import { HOME_SHORTCUTS } from "@/src/owner/modules";
 import { OwnerFrame, OwnerGlass, ui, useOwnerBottomSpace, useOwnerPalette } from "@/src/owner/OwnerUI";
+import { triggerLightHaptic } from "@/src/utils/haptics";
+import type { ParsedVoiceCommand } from "@/src/utils/voiceCommandParser";
 
 import { LoadPipeline, WorkspaceTile, businessPath, pipelinePath, recordPath, usePlantWorkspace } from "@/src/owner/PlantOperations";
 
@@ -27,6 +30,7 @@ export default function OwnerHome() {
   const bottom = useOwnerBottomSpace();
   const { height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const horizontalPadding = Math.max(ui.content.paddingHorizontal, insets.left, insets.right);
   const compactHeight = (height - bottom) / fontScale < 395;
   const heroMinHeight = Math.ceil(152 * fontScale);
@@ -49,6 +53,35 @@ export default function OwnerHome() {
     }
   };
 
+  const handleVoiceCommand = (command: ParsedVoiceCommand) => {
+    switch (command.intent) {
+      case "pending_orders":
+        router.push({ pathname: "/owner/orders", params: { status: "pending", today: "" } });
+        return;
+      case "load_pipeline":
+        router.push(plant ? pipelinePath(plant.id) : { pathname: "/owner/orders", params: { status: "processing", today: "" } });
+        return;
+      case "dc_book":
+        if (plant) router.push(recordPath("challans", plant.id));
+        else router.push("/owner/orders");
+        return;
+      case "inventory":
+        router.push(plant ? businessPath("inventory", plant.id) : "/business/inventory");
+        return;
+      case "billing_ledger":
+        router.push("/owner/billing");
+        return;
+      case "attendance":
+        router.push(plant ? businessPath("attendance", plant.id) : "/workforce");
+        return;
+      case "whatsapp_dispatch":
+        router.push(operations("whatsapp"));
+        return;
+      default:
+        return;
+    }
+  };
+
   return <OwnerFrame matte>
     <HomeScroll testID="owner-home-scroll" paddingHorizontal={horizontalPadding} gap={10}
       style={compactHeight ? { marginBottom: bottom } : undefined}
@@ -60,11 +93,16 @@ export default function OwnerHome() {
           minHeight={heroMinHeight} maxHeight={compactHeight ? heroMinHeight : Math.max(heroMinHeight, 215)} />
       </View>
       <View style={styles.homeCards}>
+        <VoiceCommandTrigger
+          audience="owner"
+          testID="owner-voice-command-trigger"
+          onPress={() => setVoiceOpen(true)}
+        />
         <OwnerGlass testID="owner-quick-access" style={styles.quickAccess} highlighted={false}>
-          <HomeCardRow testID="owner-quick-access-row" label="Quick access" minCardWidth={100} gap={QUICK_GAP}>
+          <HomeCardRow testID="owner-quick-access-row" label="Quick access" minCardWidth={96} gap={QUICK_GAP} fadeColor={p.panel}>
             {modules.map(module => <Pressable testID={`owner-shortcut-${module.key}`} key={module.key}
               accessibilityRole="button" accessibilityLabel={module.label} accessibilityHint={module.description}
-              onPress={() => router.push(plantShortcut(module))}
+              onPress={() => { triggerLightHaptic(); router.push(plantShortcut(module)); }}
               style={({ pressed }) => [styles.shortcut, { opacity: pressed ? 0.74 : 1,
                 backgroundColor: colors.surface, borderColor: p.border }]}>
               {module.symbol ? <IconTile symbol={module.symbol} size={23} width={35} height={34} homeShortcut /> : <IconTile icon={module.icon} homeShortcut />}
@@ -103,13 +141,19 @@ export default function OwnerHome() {
         <DealerCards plantId={plant?.id} />
       </View>
     </HomeScroll>
+    <VoiceCommandSheet
+      visible={voiceOpen}
+      audience="owner"
+      onClose={() => setVoiceOpen(false)}
+      onExecute={handleVoiceCommand}
+    />
   </OwnerFrame>;
 }
 const styles = StyleSheet.create({
-  homeCards: { width: "100%", gap: 10 },
-  hero: { borderRadius: 10 },
-  quickAccess: { borderRadius: 10, padding: 5 },
-  banners: { padding: 4 },
-  shortcut: { flex: 1, borderWidth: 1, borderRadius: 8, minHeight: 65, paddingHorizontal: 4, paddingVertical: 5, alignItems: "center", justifyContent: "center", gap: 4 },
+  homeCards: { width: "100%", gap: 12 },
+  hero: { borderRadius: 14, overflow: "hidden" },
+  quickAccess: { borderRadius: 14, padding: 8 },
+  banners: { borderRadius: 14, padding: 6 },
+  shortcut: { flex: 1, borderWidth: 1, borderRadius: 12, minHeight: 70, paddingHorizontal: 6, paddingVertical: 8, alignItems: "center", justifyContent: "center", gap: 5 },
   quickLabel: { fontFamily: fonts.medium, fontSize: 12, lineHeight: 16, width: "100%" },
 });

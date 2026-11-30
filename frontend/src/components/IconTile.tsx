@@ -34,7 +34,20 @@ export function LightArtworkSurface({ children, style, cornerRadius = radius.sm,
   );
 }
 
-export function IconTile({ symbol, icon, homeShortcut = false, bulk = false, diagonalFill = false, size = homeShortcut ? 28 : 24, width = homeShortcut ? 52 : 44, height = homeShortcut ? Math.min(width, 48) : width }: Artwork & {
+/**
+ * Renders crisp PhonePe-style frameless vector symbols directly on the parent card surface
+ * (no redundant inner square box), using solid/active brand fills for primary home shortcuts.
+ */
+export function IconTile({
+  symbol,
+  icon,
+  homeShortcut = false,
+  bulk = false,
+  diagonalFill = false,
+  size = homeShortcut ? 30 : 24,
+  width = homeShortcut ? 44 : 38,
+  height = homeShortcut ? Math.min(width, 42) : width,
+}: Artwork & {
   size?: number;
   width?: number;
   height?: number;
@@ -43,38 +56,36 @@ export function IconTile({ symbol, icon, homeShortcut = false, bulk = false, dia
   diagonalFill?: boolean;
 }) {
   const { colors } = useTheme();
-  const lightArtwork = !colors.isDark && (homeShortcut || bulk);
-  const foreground = lightArtwork ? lightQuickAccessArtwork.iconInk
-    : bulk ? "#FFFFFF" : homeShortcut ? homeArtwork.iconInk : colors.onSurfaceSecondary;
+  const solidBrandColor = colors.isDark ? "#FF8A3D" : colors.brand;
+  const foreground = bulk
+    ? "#FFFFFF"
+    : homeShortcut
+      ? solidBrandColor
+      : colors.accentText;
+  const glyphSize = homeShortcut ? Math.max(size, 26) : size;
   const glyph = symbol
-    ? <VectorSymbol name={symbol} size={size} color={foreground} />
-    : <Ionicons name={icon} size={size} color={foreground} accessible={false} aria-hidden />;
-  if (lightArtwork) {
-    return <LightArtworkSurface style={{ width, height }} diagonalFill={diagonalFill}>{glyph}</LightArtworkSurface>;
-  }
-  if (homeShortcut && !bulk) {
+    ? <VectorSymbol name={symbol} size={glyphSize} color={foreground} active={homeShortcut || diagonalFill} />
+    : <Ionicons name={icon} size={glyphSize} color={foreground} accessible={false} aria-hidden />;
+
+  if (bulk) {
     return (
-      <LinearGradient {...horizontal} colors={homeArtwork.copperEdge}
-        style={[styles.tile, { width, height, padding: 1 }]}>
-        <LinearGradient {...(diagonalFill ? diagonal : horizontal)} colors={homeArtwork.quickFill} locations={standardStops} style={styles.inner}>
-          {glyph}
-        </LinearGradient>
-      </LinearGradient>
+      <View style={[styles.bulkPill, { width, height, backgroundColor: homeArtwork.bulkIconFill }]}>
+        {glyph}
+      </View>
     );
   }
+
   return (
-    <View style={[styles.tile, { width, height,
-      backgroundColor: bulk ? homeArtwork.bulkIconFill : colors.surfaceTertiary,
-      borderColor: bulk ? "transparent" : colors.divider,
-      borderWidth: 1,
-    }]}>{glyph}</View>
+    <View style={[styles.frameless, { width, height }]}>
+      {glyph}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  inner: { flex: 1, width: "100%", borderRadius: radius.sm - 1, alignItems: "center", justifyContent: "center" },
   lightRim: { padding: 1, flexShrink: 0 },
   lightEdge: { flex: 1, padding: 1 },
   lightFill: { flex: 1, alignItems: "center", justifyContent: "center", overflow: "hidden" },
-  tile: { borderRadius: radius.sm, alignItems: "center", justifyContent: "center", flexShrink: 0 },
+  frameless: { alignItems: "center", justifyContent: "center", flexShrink: 0, backgroundColor: "transparent" },
+  bulkPill: { borderRadius: radius.md, alignItems: "center", justifyContent: "center", flexShrink: 0 },
 });
