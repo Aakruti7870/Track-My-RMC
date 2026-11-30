@@ -50,6 +50,37 @@ pub(crate) fn detect_language(raw: &str) -> &'static str {
     "en"
 }
 
+fn parse_grade_token(token: &str) -> Option<String> {
+    let rest = token.strip_prefix('m')?;
+    let num = rest.parse::<u16>().ok()?;
+    if matches!(num, 10 | 15 | 20 | 25 | 30 | 35 | 40 | 45 | 50 | 55 | 60) {
+        Some(format!("M{num}"))
+    } else {
+        None
+    }
+}
+
+fn parse_inline_quantity(token: &str) -> Option<f64> {
+    let stripped = token
+        .trim_end_matches("m3")
+        .trim_end_matches("cum")
+        .trim_end_matches("cbm");
+    if stripped == token {
+        return None;
+    }
+    stripped
+        .parse::<f64>()
+        .ok()
+        .filter(|val| (1.0..=5000.0).contains(val))
+}
+
+fn is_quantity_unit(token: &str) -> bool {
+    matches!(
+        token,
+        "m3" | "cum" | "cbm" | "cubic" | "meter" | "meters" | "brass" | "tm"
+    )
+}
+
 pub(crate) fn parse_rmc_order_text(raw: &str) -> ExtractedRmcOrder {
     let cleaned = raw.trim();
     let lower = cleaned.to_ascii_lowercase();
@@ -59,42 +90,23 @@ pub(crate) fn parse_rmc_order_text(raw: &str) -> ExtractedRmcOrder {
         .map(str::to_string)
         .collect();
 
-    // Detect concrete grade (M10..M60, e.g. M20, M25, M30, M35, M40).
-    let mut grade: Option<String> = None;
-    for token in &tokens {
-        if let Some(rest) = token.strip_prefix('m') {
-            if let Ok(num) = rest.parse::<u16>() {
-                if (10..=60).contains(&num) && num % 5 == 0 {
-                    grade = Some(format!("M{num}"));
-                    break;
-                }
-            }
-        }
-    }
+    // Detect concrete grade (M10..M60 in 5 MPa steps, e.g. M20, M25, M30, M35, M40).
+    let grade = tokens.iter().find_map(|token| parse_grade_token(token));
 
     // Detect quantity in m3 / cum / cubic meter.
     let mut quantity_m3: Option<f64> = None;
     for (idx, token) in tokens.iter().enumerate() {
-        let stripped = token
-            .trim_end_matches("m3")
-            .trim_end_matches("cum")
-            .trim_end_matches("cbm");
-        if stripped != token {
-            if let Ok(val) = stripped.parse::<f64>() {
-                if (1.0..=5000.0).contains(&val) {
-                    quantity_m3 = Some(val);
-                    break;
-                }
-            }
+        if let Some(val) = parse_inline_quantity(token) {
+            quantity_m3 = Some(val);
+            break;
         }
-        if let Ok(val) = token.parse::<f64>() {
-            let next = tokens.get(idx + 1).map(String::as_str).unwrap_or("");
-            if (1.0..=5000.0).contains(&val)
-                && matches!(
-                    next,
-                    "m3" | "cum" | "cbm" | "cubic" | "meter" | "meters" | "brass" | "tm"
-                )
-            {
+        let next = tokens.get(idx + 1).map_or("", String::as_str);
+        if is_quantity_unit(next) {
+            let parsed = token
+                .parse::<f64>()
+                .ok()
+                .filter(|val| (1.0..=5000.0).contains(val));
+            if let Some(val) = parsed {
                 quantity_m3 = Some(val);
                 break;
             }
