@@ -530,6 +530,17 @@ pub async fn verify_meta_webhook(
 
 // Opt-out commands are intentionally narrow. A casual mention of "stop"
 // must not revoke consent; punctuation and casing do not affect explicit STOP.
+fn extract_inbound_command_text(inbound: &Value) -> &str {
+    inbound["text"]["body"]
+        .as_str()
+        .or_else(|| inbound["button"]["text"].as_str())
+        .or_else(|| inbound["button"]["payload"].as_str())
+        .or_else(|| inbound["interactive"]["button_reply"]["title"].as_str())
+        .or_else(|| inbound["interactive"]["button_reply"]["id"].as_str())
+        .or_else(|| inbound["interactive"]["list_reply"]["title"].as_str())
+        .unwrap_or("")
+}
+
 fn is_marketing_stop(raw: &str) -> bool {
     let cleaned = raw
         .trim()
@@ -556,7 +567,7 @@ async fn process_verified_inbound(
     {
         return Ok(());
     }
-    let text = inbound["text"]["body"].as_str().unwrap_or("");
+    let text = extract_inbound_command_text(inbound);
     let phone = inbound["from"]
         .as_str()
         .filter(|_| is_marketing_stop(text))
@@ -656,6 +667,28 @@ async fn process_verified_inbound(
     Ok(())
 }
 
+async fn fanout_provider_status(state: &AppState, id: &str, status: &str) {
+    if let Err(err) = dispatch_whatsapp::mark_provider_status(state, id, status).await {
+        tracing::warn!(error = ?err, "dispatch_whatsapp status update failed");
+    }
+    if let Err(err) =
+        crate::services::dispatch_marketing::mark_provider_status(state, id, status).await
+    {
+        tracing::warn!(error = ?err, "dispatch_marketing status update failed");
+    }
+    if let Err(err) =
+        crate::services::plant_owner_alert::mark_provider_status(state, id, status).await
+    {
+        tracing::warn!(error = ?err, "plant_owner_alert status update failed");
+    }
+    if let Err(err) = crate::routes::admin_whatsapp::mark_verified_status(state, id, status).await {
+        tracing::warn!(error = ?err, "admin_whatsapp status update failed");
+    }
+    if let Err(err) = crate::routes::admin_campaign::mark_provider_status(state, id, status).await {
+        tracing::warn!(error = ?err, "admin_campaign status update failed");
+    }
+}
+
 /// Verify Meta's signed payload; never trust a provider status from an open endpoint.
 pub async fn receive_meta_webhook(
     State(state): State<AppState>,
@@ -715,13 +748,7 @@ pub async fn receive_meta_webhook(
                 if let (Some(id), Some(status)) =
                     (notification["id"].as_str(), notification["status"].as_str())
                 {
-                    dispatch_whatsapp::mark_provider_status(&state, id, status).await?;
-                    crate::services::dispatch_marketing::mark_provider_status(&state, id, status)
-                        .await?;
-                    crate::services::plant_owner_alert::mark_provider_status(&state, id, status)
-                        .await?;
-                    crate::routes::admin_whatsapp::mark_verified_status(&state, id, status).await?;
-                    crate::routes::admin_campaign::mark_provider_status(&state, id, status).await?;
+                    fanout_provider_status(&state, id, status).await;
                 }
             }
         }
@@ -865,5 +892,23 @@ mod marketing_stop_tests {
         });
         let input: super::CustomerConsentInput = serde_json::from_value(positive).unwrap();
         assert!(input.marketing_consent_action);
+    }
+
+    #[test]
+    fn quick_reply_and_interactive_stop_buttons_trigger_opt_out() {
+        let button_payload = serde_json::json!({
+            "type": "button",
+            "button": {"text": "Stop Promotions", "payload": "STOP_PROMOTIONS"}
+        });
+        assert!(is_marketing_stop(super::extract_inbound_command_text(
+            &button_payload
+        )));
+        let interactive_payload = serde_json::json!({
+            "type": "interactive",
+            "interactive": {"button_reply": {"id": "opt_out", "title": "STOP"}}
+        });
+        assert!(is_marketing_stop(super::extract_inbound_command_text(
+            &interactive_payload
+        )));
     }
 }

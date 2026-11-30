@@ -8,6 +8,7 @@ import { AuthenticatorQr } from './AuthenticatorQr';
 import { TrackIcon } from './TrackIcon';
 import { PlantVisibility } from './PlantVisibility';
 import { WhatsAppChats } from './WhatsAppChats';
+import { MarketingVcfChannel } from './MarketingVcfChannel';
 import { AdminSecurity } from './AdminSecurity';
 import apiClient, { markCentralSignedOut, rememberCentralSession, restoreCentralSession, setAccessToken } from './api';
 
@@ -551,11 +552,52 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   async function parseMarketingCsv(file?:File) {
     setMarketingCsv([]);setMarketingError('');
     if(!file)return;
-    if(!file.name.toLowerCase().endsWith('.csv')||file.size>256000){
-      setMarketingError('Export a CSV file (maximum 250 KB) with phone,name columns.');return;
+    const lowerName=file.name.toLowerCase();
+    const isVcf=lowerName.endsWith('.vcf')||lowerName.endsWith('.vcard');
+    const isCsv=lowerName.endsWith('.csv');
+    if((!isVcf&&!isCsv)||(isCsv&&file.size>256000)||(isVcf&&file.size>5*1024*1024)){
+      setMarketingError('Choose a vCard (.vcf) file (max 5 MB) or CSV file (max 250 KB) with phone,name columns.');return;
     }
     try{
       const source=(await file.text()).replace(/^\uFEFF/,'');
+      if(isVcf){
+        const unfolded=source.replace(/\r\n[ \t]/g,'').replace(/\n[ \t]/g,'');
+        const blocks=unfolded.split(/BEGIN:VCARD/i).slice(1);
+        const seen=new Set<string>();
+        const parsed:ImportedContact[]=[];
+        for(const block of blocks){
+          let fn='';let org='';const phones:string[]=[];
+          for(const rawLine of block.split(/\r?\n/)){
+            const line=rawLine.trim();
+            if(!line||/^END:VCARD$/i.test(line))continue;
+            const colon=line.indexOf(':');
+            if(colon<0)continue;
+            const key=line.slice(0,colon).toUpperCase();
+            const val=line.slice(colon+1).trim();
+            if(!val)continue;
+            if(key==='FN'||key.startsWith('FN;'))fn=val;
+            else if(key==='ORG'||key.startsWith('ORG;'))org=val.replace(/;/g,' ').trim();
+            else if(key==='TEL'||key.startsWith('TEL;'))phones.push(val);
+          }
+          const displayName=(fn||org||'Contact').slice(0,120);
+          for(const rawPhone of phones){
+            let digits=rawPhone.replace(/[^\d]/g,'');
+            if(digits.startsWith('00'))digits=digits.slice(2);
+            if(digits.length===11&&digits.startsWith('0'))digits=digits.slice(1);
+            if(digits.length===10&&/^[6-9]/.test(digits))digits='91'+digits;
+            if(digits.length<8||digits.length>15||digits.startsWith('0'))continue;
+            const e164='+'+digits;
+            if(seen.has(e164))continue;
+            seen.add(e164);
+            parsed.push({phone:e164,name:displayName});
+            if(parsed.length>=1000)break;
+          }
+          if(parsed.length>=1000)break;
+        }
+        if(parsed.length===0)throw new Error('No valid phone numbers found in this vCard (.vcf) file.');
+        setMarketingCsv(parsed);
+        return;
+      }
       const records:string[][]=[];let record:string[]=[];let field='';let quoted=false;
       for(let i=0;i<source.length;i++){
         const char=source[i];
@@ -587,7 +629,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       setMarketingError('Create a channel and open it before uploading contacts or saving drafts.');return;
     }
     if(action==='contacts'&&!marketingCsv.length){
-      setMarketingError('Import a validated CSV file before submitting.');return;
+      setMarketingError('Import a validated vCard (.vcf) or CSV file before submitting.');return;
     }
     setMarketingBusy(true);setMarketingError('');
     try{
@@ -1954,10 +1996,19 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       </div>)}
                     </div>
                     <p style={{fontSize:12,color:'var(--tm-warning-text)',margin:'10px 0'}}>
-                      CSV imports never establish marketing consent. {marketing.send_enabled
+                      vCard (.vcf) and CSV imports never establish marketing consent. {marketing.send_enabled
                         ? 'Live campaign worker enabled; an operator must separately approve and launch each consent-reviewed campaign.'
                         : 'Live campaign sending disabled by release policy. Approvals can be prepared but launching is blocked.'}
                     </p>
+
+                    <div style={{marginTop:14}}>
+                      <MarketingVcfChannel
+                        onChannelCreated={(channelId)=>{
+                          setMarketingSegment(channelId);
+                          void loadMarketing();
+                        }}
+                      />
+                    </div>
 
                     <section aria-label="Create custom marketing channel"
                       style={{border:'1px solid var(--tm-border)',borderRadius:10,padding:13,marginTop:14,display:'grid',gap:10}}>
@@ -2018,12 +2069,11 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                           2. Upload Contact File — {marketing.segments.find(channel=>channel.id===marketingSegment)?.name}
                         </h3>
                         <p style={{fontSize:12,color:'var(--tm-muted)',margin:0}}>
-                          Upload your CSV after creating or opening this channel. Export Excel contacts as CSV with the
-                          exact headers <code>phone,name</code>. Maximum 1,000 rows per file; maximum 1,000 unique
-                          contacts per channel. Repeated numbers are deduplicated automatically.
+                          Upload a phone/Google Contacts vCard (<code>.vcf</code>) or CSV (<code>phone,name</code>) file
+                          into this channel. Maximum 1,000 unique contacts per channel; repeated numbers are deduplicated automatically.
                         </p>
-                        <label style={{fontSize:12}}>Choose contact file
-                          <input aria-label="Channel contact file" type="file" accept=".csv,text/csv" style={inputStyle}
+                        <label style={{fontSize:12}}>Choose contact file (.vcf or .csv)
+                          <input aria-label="Channel contact file" type="file" accept=".vcf,.vcard,text/vcard,text/x-vcard,.csv,text/csv" style={inputStyle}
                             disabled={marketingBusy}
                             onChange={e=>{
                               const selected=e.currentTarget.files?.[0];
