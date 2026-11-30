@@ -904,7 +904,9 @@ pub async fn reopen_template(
             .bytes()
             .all(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'-')
     {
-        return Err(AppError::BadRequest("Invalid template language code".into()));
+        return Err(AppError::BadRequest(
+            "Invalid template language code".into(),
+        ));
     }
     if body.body_params.len() > 10 {
         return Err(AppError::BadRequest(
