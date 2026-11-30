@@ -31,6 +31,7 @@ type Props = {
   center?: boolean;
   leftAdornment?: React.ReactNode;
   rightAdornment?: React.ReactNode;
+  compact?: boolean;
   testID?: string;
 };
 
@@ -54,6 +55,7 @@ export const Input = forwardRef<TextInput, Props>(function Input({
   center = false,
   leftAdornment,
   rightAdornment,
+  compact = false,
   testID,
 }, ref) {
   const { colors } = useTheme();
@@ -63,11 +65,12 @@ export const Input = forwardRef<TextInput, Props>(function Input({
   const supportingText = error || hint;
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, compact && styles.wrapCompact]}>
       {label ? (
         <Text
           style={[
             styles.label,
+            compact && styles.labelCompact,
             { color: error ? colors.error : colors.onSurfaceSecondary },
           ]}
         >
@@ -78,6 +81,7 @@ export const Input = forwardRef<TextInput, Props>(function Input({
       <View
         style={[
           styles.field,
+          compact && styles.fieldCompact,
           {
             backgroundColor: editable ? colors.surfaceSecondary : colors.disabledSurface,
             borderColor,
@@ -116,6 +120,7 @@ export const Input = forwardRef<TextInput, Props>(function Input({
           cursorColor={colors.brand}
           style={[
             styles.input,
+            compact && styles.inputCompact,
             {
               color: editable ? colors.onSurface : colors.disabledContent,
               textAlign: center ? "center" : "left",
@@ -141,6 +146,10 @@ export const Input = forwardRef<TextInput, Props>(function Input({
 
 const styles = StyleSheet.create({
   wrap: { gap: spacing.xs },
+  wrapCompact: { gap: 2 },
+  labelCompact: { fontSize: 11, lineHeight: 14 },
+  fieldCompact: { minHeight: 48 },
+  inputCompact: { minHeight: 46 },
   label: {
     paddingHorizontal: 2,
     fontFamily: fonts.semibold,

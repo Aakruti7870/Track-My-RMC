@@ -611,7 +611,7 @@ export default function LoginScreen() {
           </View>
           {sessionMessage ? <AppText testID="login-session-message" variant="caption" color={colors.error}>{sessionMessage}</AppText> : null}
           {error ? <AppText accessibilityLiveRegion="polite" variant="caption" color={colors.error}>{error}</AppText> : null}
-          {renderContinue("login-send-otp", "Continue Securely", Boolean(loginPhone(mobile)), handleSendUserOtp)}
+          {renderContinue("login-send-otp", "CONTINUE", Boolean(loginPhone(mobile)), handleSendUserOtp)}
           <AppText variant="caption" center color={colors.onSurfaceTertiary} style={styles.entryHint}>
             WhatsApp OTP sign-in for Customers &amp; Drivers.
           </AppText>
@@ -625,6 +625,7 @@ export default function LoginScreen() {
         <Input
           testID="login-plant-email-input"
           label="Work Email Address"
+          compact
           value={plantEmail}
           onChangeText={(text) => { setPlantEmail(text.trimStart().toLowerCase()); setError(null); }}
           placeholder="name@company.com"
