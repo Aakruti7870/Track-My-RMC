@@ -34,6 +34,15 @@ type ApprovedTemplate = {
   category: string;
 };
 
+type ExtractedOrderLead = {
+  grade: string | null;
+  quantity_m3: number | null;
+  pump_required: boolean | null;
+  urgency: string;
+  language: string;
+  confidence: string;
+};
+
 type InboxFilter = 'all' | 'unread' | 'expiring' | 'open' | 'expired';
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -309,6 +318,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [extractedOrder, setExtractedOrder] = useState<ExtractedOrderLead | null>(null);
 
   // Inbox priority filtering & search
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('all');
@@ -378,6 +388,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       setSelected(phone);
       setDraft('');
       setCode('');
+      setExtractedOrder(null);
       setShowConsentBox(false);
       try {
         const response = await apiClient.get(
@@ -476,6 +487,55 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     () => messages.some((m) => m.direction === 'IN'),
     [messages],
   );
+
+  async function extractRmcOrderLead() {
+    const inboundText = messages
+      .filter((m) => m.direction === 'IN' && m.body.trim())
+      .slice(-5)
+      .map((m) => m.body.trim())
+      .join(' ');
+    if (!inboundText) {
+      setError('No inbound customer text available in this thread to extract an RMC order.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const res = await apiClient.post('/api/control-center/whatsapp/ai/extract-order', {
+        text: inboundText.slice(0, 2000),
+      });
+      setExtractedOrder(res.data as ExtractedOrderLead);
+    } catch (e) {
+      setError(err(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generateSmartDraft() {
+    const inboundList = messages
+      .filter((m) => m.direction === 'IN' && m.body.trim())
+      .slice(-5)
+      .map((m) => m.body.trim());
+    setBusy(true);
+    setError('');
+    try {
+      const res = await apiClient.post('/api/control-center/whatsapp/ai/draft-reply', {
+        messages: inboundList,
+        customer_phone: selected || undefined,
+      });
+      if (typeof res.data?.draft === 'string') {
+        setDraft(res.data.draft);
+        setNotice(
+          `Drafted ${String(res.data?.intent || 'ASSIST')} reply (${String(res.data?.language || 'en').toUpperCase()}) — review and enter MFA to send.`,
+        );
+      }
+    } catch (e) {
+      setError(err(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function copyLeadBrief() {
     if (!selected) return;
@@ -637,8 +697,8 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     <section aria-label="WhatsApp Chats" style={{ ...panel, marginTop: 16 }} id="whatsapp-chats">
       <h2 style={{ fontSize: 19, margin: '0 0 6px' }}>WhatsApp Chats — Customer Inbox</h2>
       <p style={{ fontSize: 12, color: 'var(--tm-muted)' }}>
-        Live 24-hour countdown timers, rich media viewer, one-click consent recording, lead brief
-        export, and approved Meta template reopening.
+        Live 24-hour countdown timers, rich media viewer, one-click consent recording, EN/MR/HI
+        order extraction, AI reply drafting, and approved Meta template reopening.
       </p>
       <div
         style={{
@@ -853,11 +913,52 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                   >
                     Record Opt-In / Opt-Out
                   </button>
+                  <button
+                    type="button"
+                    style={chipButton}
+                    disabled={busy || !hasInboundMessage}
+                    onClick={() => void extractRmcOrderLead()}
+                  >
+                    Extract RMC Order
+                  </button>
                   <button type="button" style={chipButton} onClick={() => void copyLeadBrief()}>
                     Copy Lead Brief
                   </button>
                 </div>
               </div>
+
+              {extractedOrder && (
+                <div
+                  style={{
+                    marginBottom: 10,
+                    padding: 10,
+                    borderRadius: 10,
+                    border: '1px solid var(--tm-border)',
+                    background: 'var(--tm-panel)',
+                    fontSize: 12,
+                    display: 'flex',
+                    gap: 12,
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                  }}
+                >
+                  <strong>Extracted RMC Lead ({extractedOrder.confidence})</strong>
+                  <span>Grade: <strong>{extractedOrder.grade || 'Not detected'}</strong></span>
+                  <span>Qty: <strong>{extractedOrder.quantity_m3 ? `${extractedOrder.quantity_m3} m³` : 'Not detected'}</strong></span>
+                  <span>
+                    Pump:{' '}
+                    <strong>
+                      {extractedOrder.pump_required === true
+                        ? 'Required'
+                        : extractedOrder.pump_required === false
+                          ? 'No pump'
+                          : 'Unspecified'}
+                    </strong>
+                  </span>
+                  <span>Timing: <strong>{extractedOrder.urgency}</strong></span>
+                  <span>Lang: <strong>{extractedOrder.language.toUpperCase()}</strong></span>
+                </div>
+              )}
 
               {showConsentBox && (
                 <form
@@ -994,6 +1095,18 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
               {repliesEnabled && windowOpen ? (
                 <form onSubmit={(e) => void sendReply(e)} style={{ marginTop: 16, display: 'grid', gap: 8 }}>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      style={{
+                        ...chipButton,
+                        background: 'var(--tm-selected-surface)',
+                        color: 'var(--tm-selected-ink)',
+                      }}
+                      onClick={() => void generateSmartDraft()}
+                      disabled={busy}
+                    >
+                      Draft Smart Reply (EN/MR/HI)
+                    </button>
                     {QUICK_REPLIES.map((preset) => (
                       <button
                         key={preset.label}

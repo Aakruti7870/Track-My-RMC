@@ -10,6 +10,7 @@ pub mod automation_routes;
 pub mod business_routes;
 pub mod cashfree_rmc_prepaid;
 pub mod cashfree_sandbox;
+pub mod concrete_transit_ai;
 pub mod control_center_routes;
 pub mod customer_order_drafts;
 pub mod customer_routes;
@@ -55,6 +56,7 @@ pub mod staff_routes;
 pub mod storage_routes;
 pub mod supervisor_incidents;
 pub mod well_known;
+pub mod whatsapp_flows_ai;
 pub mod workforce_reports;
 pub mod workforce_routes;
 
@@ -107,6 +109,28 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/control-center/whatsapp/chats/:phone/reopen-template",
             post(admin_whatsapp::reopen_template),
+        )
+        // Wave 3: WhatsApp Flows v6.0 blueprints, EN/MR/HI order extraction, and AI draft assist.
+        .route(
+            "/api/control-center/whatsapp/flows/templates",
+            get(whatsapp_flows_ai::flow_templates),
+        )
+        .route(
+            "/api/control-center/whatsapp/ai/extract-order",
+            post(whatsapp_flows_ai::extract_order),
+        )
+        .route(
+            "/api/control-center/whatsapp/ai/draft-reply",
+            post(whatsapp_flows_ai::draft_reply),
+        )
+        // Wave 3: IS 4926:2003 2-hour concrete transit setting-time risk feed.
+        .route(
+            "/api/control-center/transit-risk",
+            get(concrete_transit_ai::admin_transit_risk),
+        )
+        .route(
+            "/api/owner/plants/:plant_id/transit-risk",
+            get(concrete_transit_ai::plant_transit_risk),
         )
         // Central Admin Plant Master is a distinct, permission-gated read model.
         .route(
