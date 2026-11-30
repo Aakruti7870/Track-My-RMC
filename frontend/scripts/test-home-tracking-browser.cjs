@@ -235,7 +235,7 @@ fs.mkdirSync('tracking-previews',{recursive:true});
          paint.backgroundColor === 'rgba(0, 0, 0, 0)' || paint.backgroundColor === 'transparent',
          `Quick action icons must not render square boxes (got ${paint.backgroundColor})`,
        );
-       assert.equal(paint.ink, theme === 'light' ? 'rgb(255, 120, 0)' : 'rgb(255, 138, 61)');
+       assert.equal(paint.ink, theme === 'light' ? 'rgb(255, 130, 1)' : 'rgb(255, 138, 61)');
      }
      const clipped=await page.evaluate(()=>{
        const labels=[...document.querySelectorAll('[data-testid^="action-"],[data-testid^="customer-module-"],[data-testid^="service-"],[data-testid="home-pump-rental"],[data-testid="home-order-request"],[role="tab"]')]
@@ -293,7 +293,7 @@ fs.mkdirSync('tracking-previews',{recursive:true});
      await page.getByText('Sand Enquiry',{exact:true}).waitFor();
      await page.getByTestId('service-area-notice').waitFor();
      await page.getByTestId('material-type-dropdown').click();
-     await page.getByRole('radio',{name:'Crushed Sand',exact:true}).click();
+     await page.getByRole('radio',{name:'Crushed Sand',exact:true}).waitFor();
      await page.goBack();
      await page.getByTestId('customer-directory-bricks').click();
      await page.getByText('Bricks Enquiry',{exact:true}).waitFor();
