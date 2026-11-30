@@ -613,7 +613,7 @@ export default function LoginScreen() {
           {error ? <AppText accessibilityLiveRegion="polite" variant="caption" color={colors.error}>{error}</AppText> : null}
           {renderContinue("login-send-otp", "Continue Securely", Boolean(loginPhone(mobile)), handleSendUserOtp)}
           <AppText variant="caption" center color={colors.onSurfaceTertiary} style={styles.entryHint}>
-            Customers &amp; Drivers sign in seamlessly with WhatsApp OTP.
+            WhatsApp OTP sign-in for Customers &amp; Drivers.
           </AppText>
         </View>
       );
@@ -638,7 +638,7 @@ export default function LoginScreen() {
         />
         {renderContinue("login-plant-send-otp", "Continue Securely", validEmail(plantEmail), handleStartPlantLogin)}
         <AppText testID="login-plant-onboarding-hint" variant="caption" center color={colors.onSurfaceTertiary} style={styles.entryHint}>
-          New plant owner? Enter your work email above—we&apos;ll guide you to onboarding after OTP.
+          New plant owner? Verify work email to onboard.
         </AppText>
       </View>
     );
@@ -800,8 +800,7 @@ export default function LoginScreen() {
               </View>
             ) : null}
 
-            <View style={[styles.footerDivider, { backgroundColor: look.fieldDivider }]} />
-            <View style={styles.loginFooter}>
+            <View style={[styles.loginFooter, { borderTopColor: look.fieldDivider }]}>
               <View style={styles.securityNote}>
                 <VectorSymbol name="restricted-access" size={14} color={look.securityLock} />
                 <AppText variant="caption" color={look.securityText} style={{ flexShrink: 1 }}>Secured with 6-digit OTP verification</AppText>
@@ -901,13 +900,12 @@ const styles = StyleSheet.create({
   segmentArtwork: { flex: 1 },
   segmentFill: { ...StyleSheet.absoluteFillObject, top: 1, right: 1, bottom: 1, left: 1, borderRadius: 13 },
   segmentLabel: { flexShrink: 1, textAlign: "center", fontFamily: fonts.semibold, fontSize: fontSize.sm, letterSpacing: 0.2 },
-  formGap: { gap: spacing.sm },
-  entryFormBox: { minHeight: 196, justifyContent: "space-between" },
-  fieldGroup: { gap: 4 },
-  fieldLabel: { fontSize: fontSize.xs, marginLeft: 2 },
-  entryHint: { lineHeight: 15 },
-  footerDivider: { height: StyleSheet.hairlineWidth, width: "100%", opacity: 0.65 },
-  headingBlock: { alignItems: "center", gap: 3, paddingVertical: 2 },
+  formGap: { gap: 6 },
+  entryFormBox: { minHeight: 164, justifyContent: "space-between" },
+  fieldGroup: { gap: 2 },
+  fieldLabel: { fontSize: 11, lineHeight: 14, marginLeft: 2 },
+  entryHint: { fontSize: 11, lineHeight: 14 },
+  headingBlock: { alignItems: "center", gap: 2, paddingVertical: 0 },
   stepAction: { minHeight: 44, justifyContent: "center", paddingHorizontal: 6 },
   setupKey: { alignSelf: "center", textAlign: "center" },
   recoveryCodes: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: spacing.md },
@@ -931,12 +929,12 @@ const styles = StyleSheet.create({
     backgroundColor: homeArtwork.quickFill[1],
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: spacing.xs,
+    marginBottom: 2,
   },
-  lightIconBubble: { width: 48, height: 48, marginBottom: spacing.xs },
+  lightIconBubble: { width: 48, height: 48, marginBottom: 2 },
   phoneInputWrap: {
-    height: 56,
-    maxHeight: 56,
+    height: 52,
+    maxHeight: 52,
     borderWidth: 1,
     borderRadius: 16,
     flexDirection: "row",
@@ -945,7 +943,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   prefix: {
-    height: 56,
+    height: 52,
     minWidth: 62,
     alignItems: "center",
     justifyContent: "center",
@@ -954,44 +952,18 @@ const styles = StyleSheet.create({
   prefixText: { fontFamily: fonts.semibold },
   phoneInput: {
     flex: 1,
-    height: 56,
+    height: 52,
     paddingHorizontal: spacing.md,
     fontFamily: fonts.regular,
     fontSize: fontSize.base,
   },
-  loginFooter: { gap: 6 },
+  loginFooter: { gap: 5, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 6 },
   poweredBy: { marginTop: 1 },
   securityNote: {
     flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",
     gap: 6,
-  },
-  onboardingLink: {
-    width: "100%",
-    minHeight: 54,
-    borderRadius: 16,
-    borderWidth: 1,
-    overflow: "hidden",
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.12,
-    shadowRadius: 12,
-    elevation: 2,
-  },
-  onboardingLinkContent: {
-    minHeight: 54,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  onboardingLinkLabel: {
-    flexShrink: 1,
-    fontFamily: fonts.bold,
-    fontSize: fontSize.base,
-    textAlign: "center",
   },
   altAuthRow: { flexDirection: "row", gap: spacing.sm },
   altAuthCard: {
@@ -1007,12 +979,10 @@ const styles = StyleSheet.create({
   },
   altAuthText: { flex: 1, gap: 1 },
   linkRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: spacing.md, flexWrap: "wrap" },
-  onboardingCard: { borderWidth: 1, borderRadius: radius.lg, padding: spacing.md, gap: spacing.sm, alignItems: "center" },
-  onboardingTitle: { fontFamily: fonts.bold, fontSize: fontSize.lg },
   demoBox: { borderWidth: 1, borderRadius: radius.lg, padding: spacing.md, gap: spacing.sm },
   demoRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, justifyContent: "center" },
   demoChip: { borderWidth: 1, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
-  legalArea: { gap: 6 },
+  legalArea: { gap: 5 },
   legalLink: { fontFamily: fonts.semibold, textDecorationLine: "underline" },
   deleteLink: { minHeight: 44, alignSelf: "center", paddingHorizontal: 10, flexDirection: "row",
     alignItems: "center", justifyContent: "center", gap: 5 },
