@@ -264,7 +264,7 @@ async function checkStaff(browser, enrollmentRequired) {
   await page.screenshot({ path: `${previewDir}/plant-staff-320.png`, fullPage: true });
   await page.getByTestId('login-plant-otp-input').fill('222222', { force: true });
   if (enrollmentRequired) {
-    await page.getByText('The service is temporarily unavailable. Please try again.').waitFor();
+    await page.getByText(/batching servers are pouring a fresh upgrade/i).waitFor();
     assert.equal(await page.getByTestId('login-plant-otp-input').count(), 0);
     await page.getByRole('button', { name: 'Retry setup' }).click();
     await page.getByText('TEST SETUP KEY', { exact: true }).waitFor();
@@ -289,16 +289,26 @@ async function checkStaff(browser, enrollmentRequired) {
 async function checkOnboarding(browser) {
   const email = 'owner@example.test';
   const page = await openLogin(browser, {}, {
-    '/auth/otp/email/send': (route) => route.fulfill({ json: { status: 'ONBOARDING_REQUIRED', email } }),
+    '/auth/otp/email/send': (route) => route.fulfill({ json: { status: 'OTP_SENT', channel: 'email' } }),
+    '/auth/otp/email/verify': (route) => {
+      assert.deepEqual(route.request().postDataJSON(), { email, otp: '654321' });
+      return route.fulfill({ json: { status: 'ONBOARDING_REQUIRED', email, challenge_token: '', mfa_setup_required: false } });
+    },
   });
+  const userCardHeight = (await page.getByTestId('login-card').boundingBox()).height;
   await page.getByTestId('login-plant-tab').click();
+  await page.getByTestId('login-plant-email-input').waitFor();
+  const staffCardHeight = (await page.getByTestId('login-card').boundingBox()).height;
+  assert(Math.abs(userCardHeight - staffCardHeight) <= 12,
+    `User Login (${userCardHeight}px) and Plant Staff (${staffCardHeight}px) cards must match height`);
   await page.getByTestId('login-plant-email-input').fill(email);
   await page.getByTestId('login-plant-send-otp').click();
-  await page.getByTestId('login-get-onboard').click();
+  await page.getByTestId('login-plant-otp-input').fill('654321', { force: true });
   await page.waitForURL((url) => url.pathname === '/plant-onboarding'
     && url.searchParams.get('mode') === 'owner_registration');
   await page.getByTestId('onboarding-register-official-email').waitFor();
-  assert.equal(await page.getByTestId('onboarding-email').inputValue(), '');
+  assert.equal(await page.getByTestId('onboarding-email').inputValue(), email,
+    'OTP-verified email should prefill onboarding via in-memory handoff');
   assert.deepEqual([...new URL(page.url()).searchParams], [['mode', 'owner_registration']],
     'Owner registration must open without putting the work email in the URL');
   await page.close();

@@ -1060,6 +1060,15 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
         otp: otp.trim(),
       });
       const result = response.data;
+      if (result?.status === 'ONBOARDING_REQUIRED') {
+        setOtp('');
+        setChallengeToken('');
+        setEnrollment(null);
+        setAuthorityEnrollment(false);
+        setStage('email');
+        setNotice('Your work email is verified, but it is not registered for Admin Console access yet. Complete Plant Owner onboarding in the TrackMyRMC app or contact Central Admin.');
+        return;
+      }
       if (!result?.challenge_token) throw new Error('The server did not return a valid MFA challenge.');
       setChallengeToken(result.challenge_token);
 

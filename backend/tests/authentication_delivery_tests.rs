@@ -13,7 +13,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use tokio::{
-    sync::Notify,
+    sync::{Notify, Semaphore},
     time::{sleep, timeout, Duration},
 };
 use tower::ServiceExt;
@@ -151,7 +151,7 @@ async fn signed_in_deletion_requires_fresh_purpose_and_account_bound_otp(db: PgP
 struct MemoryDelivery {
     messages: Mutex<Vec<(String, String, String)>>,
     reject: AtomicBool,
-    pause: Option<Arc<Notify>>,
+    pause: Option<Arc<Semaphore>>,
     started: Notify,
 }
 
@@ -194,7 +194,7 @@ impl OtpDelivery for MemoryDelivery {
     ) -> Result<(), AppError> {
         self.started.notify_one();
         if let Some(pause) = &self.pause {
-            pause.notified().await;
+            pause.acquire().await.unwrap().forget();
         }
         if self.reject.load(Ordering::SeqCst) {
             return Err(AppError::InternalError(
@@ -633,7 +633,7 @@ async fn missing_or_rejected_delivery_never_activates_email_and_preserves_previo
 #[sqlx::test]
 async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) {
     let mut state = state(db.clone());
-    let pause = Arc::new(Notify::new());
+    let pause = Arc::new(Semaphore::new(0));
     let delivery = Arc::new(MemoryDelivery {
         pause: Some(pause.clone()),
         ..MemoryDelivery::default()
@@ -657,10 +657,9 @@ async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) 
     timeout(Duration::from_secs(5), delivery.started.notified())
         .await
         .unwrap();
-    wait_for_otp_delivery(&db, unknown_email).await;
     assert!(delivery.messages.lock().unwrap().is_empty());
 
-    pause.notify_one();
+    pause.add_permits(2);
     let code = delivery.take_code(&db, email).await;
     assert_eq!(
         call(
@@ -673,13 +672,24 @@ async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) 
         .0,
         StatusCode::OK
     );
+    let unknown_code = delivery.take_code(&db, unknown_email).await;
+    let (unknown_status, unknown_body) = call(
+        &app,
+        "/api/auth/otp/email/verify",
+        Some(json!({"email":unknown_email,"otp":unknown_code})),
+        None,
+    )
+    .await;
+    assert_eq!(unknown_status, StatusCode::OK);
+    assert_eq!(unknown_body["status"], "ONBOARDING_REQUIRED");
+    assert_eq!(unknown_body["email"], unknown_email);
 }
 
 #[sqlx::test]
 async fn public_deletion_otp_response_is_independent_of_account_and_delivery(db: PgPool) {
     let mut state = state(db.clone());
     Arc::make_mut(&mut state.config).otp_cooldown_seconds = 60;
-    let pause = Arc::new(Notify::new());
+    let pause = Arc::new(Semaphore::new(0));
     let delivery = Arc::new(MemoryDelivery {
         pause: Some(pause.clone()),
         ..MemoryDelivery::default()
@@ -710,7 +720,7 @@ async fn public_deletion_otp_response_is_independent_of_account_and_delivery(db:
     wait_for_otp_delivery(&db, unknown_email).await;
     assert!(delivery.messages.lock().unwrap().is_empty());
 
-    pause.notify_one();
+    pause.add_permits(1);
     let code = delivery.take_code(&db, email).await;
     assert_eq!(
         call(
@@ -835,7 +845,17 @@ async fn staff_challenges_cannot_be_reused_after_role_becomes_privileged(db: PgP
     .await;
     assert_eq!(existing, unknown);
     assert_eq!(existing.0, StatusCode::OK);
-    assert!(delivery.messages.lock().unwrap().is_empty());
+    wait_for_otp_delivery(&db, email).await;
+    let sent_to_privileged = delivery
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, dest, _)| dest == email);
+    assert!(
+        !sent_to_privileged,
+        "Privileged central_admin email must never receive a public staff OTP"
+    );
 
     sqlx::query("UPDATE users SET is_active=FALSE,is_verified=FALSE WHERE id=$1")
         .bind(id)
@@ -850,7 +870,17 @@ async fn staff_challenges_cannot_be_reused_after_role_becomes_privileged(db: PgP
     )
     .await;
     assert_eq!(disabled, unknown);
-    assert!(delivery.messages.lock().unwrap().is_empty());
+    wait_for_otp_delivery(&db, email).await;
+    let sent_to_disabled = delivery
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, dest, _)| dest == email);
+    assert!(
+        !sent_to_disabled,
+        "Disabled user must never receive a public staff OTP"
+    );
     let remains_inactive: bool = sqlx::query_scalar("SELECT NOT is_active FROM users WHERE id=$1")
         .bind(id)
         .fetch_one(&db)
@@ -1203,11 +1233,18 @@ async fn registered_email_invitation_claim_lifecycle_and_rehire_are_atomic(db: P
         .0,
         StatusCode::OK
     );
-    wait_for_otp_delivery(&db, "unregistered@example.invalid").await;
-    assert!(
-        delivery.messages.lock().unwrap().is_empty(),
-        "Unknown addresses must not receive an OTP"
-    );
+    let unregistered_otp = delivery
+        .take_code(&db, "unregistered@example.invalid")
+        .await;
+    let (unreg_status, unreg_body) = call(
+        &app,
+        "/api/auth/otp/email/verify",
+        Some(json!({"email":"unregistered@example.invalid","otp":unregistered_otp})),
+        None,
+    )
+    .await;
+    assert_eq!(unreg_status, StatusCode::OK);
+    assert_eq!(unreg_body["status"], "ONBOARDING_REQUIRED");
     let challenge = email_challenge(&db, &app, &delivery, "new-dispatcher@example.invalid").await;
     assert_eq!(
         sqlx::query_scalar::<_, String>(

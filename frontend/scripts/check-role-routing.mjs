@@ -202,7 +202,7 @@ if (!mfaSetup.includes('testID="mfa-setup-code"') || !mfaSetup.includes('testID=
   failures.push("First-time Plant Staff login must include Authenticator enrollment confirmation");
 }
 
-if (!login.includes('testID="login-get-onboard"') || !onboarding.includes('testID="onboarding-submit"')) {
+if (!login.includes('challenge.status === "ONBOARDING_REQUIRED"') || !onboarding.includes('testID="onboarding-submit"')) {
   failures.push("Unknown Plant Staff email must have a working onboarding route");
 }
 

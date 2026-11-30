@@ -26,6 +26,7 @@ import { apiErrorDetail, type MfaEnrollmentStartResponse } from "@/src/api/clien
 import { useAuth, type Me } from "@/src/auth/AuthContext";
 import { roleRouteFor } from "@/src/auth/roleRoutes";
 import { loginPhone } from "@/src/auth/phone";
+import { setPendingOnboardingEmail } from "@/src/auth/onboardingEmailStore";
 import { shouldResumeKycAfterLogin } from "@/src/kyc/returnContext";
 import { OtpOrbitVerification, OtpVisualState } from "@/src/components/auth/OtpOrbitVerification";
 import { AppText } from "@/src/components/ui/AppText";
@@ -63,6 +64,29 @@ function signedInRoute(user: Me): Href {
 
 const validEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const SERVER_UPGRADE_COPY =
+  "Our batching servers are pouring a fresh upgrade right now—even concrete needs a minute to set. Try again shortly!";
+const SERVER_OFFLINE_COPY =
+  "Can't reach the plant right now—either our servers are getting a quick slump-test upgrade or your signal took a coffee break. Try again in a moment!";
+
+function friendlyLoginError(error: unknown, fallback: string): string {
+  if (error && typeof error === "object" && "status" in error && typeof error.status === "number") {
+    if (error.status >= 500) return SERVER_UPGRADE_COPY;
+    if (error.status === 0) return SERVER_OFFLINE_COPY;
+  }
+  const detail = apiErrorDetail(error, fallback);
+  if (
+    /temporarily unavailable|request failed \(\d+\)|unable to reach|timed out|network|econnrefused|\b50[0234]\b/i.test(
+      detail,
+    )
+  ) {
+    return /unable to reach|timed out|network|econnrefused/i.test(detail)
+      ? SERVER_OFFLINE_COPY
+      : SERVER_UPGRADE_COPY;
+  }
+  return detail;
+}
 
 export default function LoginScreen() {
   const { colors, reduceMotion } = useTheme();
@@ -105,7 +129,6 @@ export default function LoginScreen() {
   const [otpVisual, setOtpVisual] = useState<OtpVisualState>("idle");
   const [resendAt, setResendAt] = useState(0);
   const [countdown, setCountdown] = useState(0);
-  const [onboardingRequired, setOnboardingRequired] = useState(false);
   const requestInFlight = useRef(false);
 
   useEffect(() => {
@@ -150,7 +173,6 @@ export default function LoginScreen() {
     clearStaffChallenge();
     setIdentifier("");
     setMfaEnrollment(null);
-    setOnboardingRequired(false);
     clearCountdown();
     changePhase("enter");
   };
@@ -181,7 +203,7 @@ export default function LoginScreen() {
   };
 
   const failOtp = (error: unknown, fallback: string) => {
-    setError(apiErrorDetail(error, fallback));
+    setError(friendlyLoginError(error, fallback));
     setCode("");
     setOtpVisual("error");
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
@@ -198,7 +220,7 @@ export default function LoginScreen() {
         startCountdown();
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       } catch (error) {
-        setError(apiErrorDetail(error, "Could not send OTP. Try again."));
+        setError(friendlyLoginError(error, "Could not send OTP. Try again."));
       }
     });
   };
@@ -207,18 +229,16 @@ export default function LoginScreen() {
     const email = plantEmail.trim().toLowerCase();
     if (!validEmail(email) || hydrating) return;
     await runLoginAction(async () => {
-      setOnboardingRequired(false);
       try {
         const response = await requestStaffOtp(email);
         if (response.status === "ONBOARDING_REQUIRED") {
-          setPlantEmail(response.email || email);
-          changePhase("enter");
+          setPendingOnboardingEmail(response.email || email);
           clearCountdown();
-          setOnboardingRequired(true);
+          openOnboarding();
           return;
         }
         if (response.status !== "OTP_SENT" || response.channel !== "email") {
-          setError("Plant Staff secure login could not start");
+          setError(SERVER_UPGRADE_COPY);
           return;
         }
         setIdentifier(email);
@@ -226,7 +246,7 @@ export default function LoginScreen() {
         changePhase("staff_email_otp");
         startCountdown();
       } catch (error) {
-        setError(apiErrorDetail(error, "Could not start Plant Staff login. Try again."));
+        setError(friendlyLoginError(error, "Could not start Plant Staff login. Try again."));
       }
     });
   };
@@ -247,7 +267,7 @@ export default function LoginScreen() {
     try {
       setMfaEnrollment(await startStaffMfaEnrollment(challengeToken));
     } catch (error) {
-      setError(apiErrorDetail(error, "Could not load authenticator setup. Try again."));
+      setError(friendlyLoginError(error, "Could not load authenticator setup. Try again."));
     }
   };
 
@@ -258,6 +278,12 @@ export default function LoginScreen() {
       try {
         const challenge = await verifyStaff(identifier, otp);
         clearCountdown();
+        if (challenge.status === "ONBOARDING_REQUIRED") {
+          setPendingOnboardingEmail(challenge.email || identifier);
+          changePhase("enter");
+          openOnboarding();
+          return;
+        }
         if (challenge.mfa_setup_required || challenge.status === "MFA_ENROLLMENT_REQUIRED") {
           changePhase("staff_enroll");
           await loadEnrollment(challenge.challenge_token);
@@ -302,7 +328,7 @@ export default function LoginScreen() {
         const me = await verifyStaffRecovery(identifier, recoveryCode.trim());
         router.replace(signedInRoute(me));
       } catch (error) {
-        setError(apiErrorDetail(error, "Could not verify the recovery code. Try again."));
+        setError(friendlyLoginError(error, "Could not verify the recovery code. Try again."));
       }
     });
   };
@@ -351,11 +377,11 @@ export default function LoginScreen() {
     <View style={styles.headingBlock}>
       {colors.isDark ? (
         <View style={styles.iconBubble}>
-          <VectorSymbol name={icon} size={24} color={homeArtwork.iconInk} />
+          <VectorSymbol name={icon} size={20} color={homeArtwork.iconInk} />
         </View>
       ) : (
-        <LightArtworkSurface style={styles.lightIconBubble} cornerRadius={24}>
-          <VectorSymbol name={icon} size={24} color={lightQuickAccessArtwork.iconInk} />
+        <LightArtworkSurface style={styles.lightIconBubble} cornerRadius={20}>
+          <VectorSymbol name={icon} size={20} color={lightQuickAccessArtwork.iconInk} />
         </LightArtworkSurface>
       )}
       <AppText accessibilityRole="header" variant="heading" center>{title}</AppText>
@@ -551,48 +577,57 @@ export default function LoginScreen() {
 
     if (mode === "user") {
       return (
-        <View style={styles.formGap}>
+        <View style={[styles.formGap, styles.entryFormBox]}>
           {renderHeading("staff-phone", "Welcome back", "Secure access to Track My RMC")}
-          <View style={[
-            styles.phoneInputWrap,
-            { borderColor: error ? colors.error : phoneFocused ? colors.accentText : look.fieldOutline, backgroundColor: look.field },
-          ]}>
-            <View style={[styles.prefix, { borderRightColor: look.fieldDivider, backgroundColor: look.prefix }]}><AppText style={styles.prefixText} color={look.prefixText}>{mobile.startsWith("+") ? "INTL" : "+91"}</AppText></View>
-            <TextInput
-              testID="login-mobile-input"
-              value={mobile}
-              onChangeText={(text) => { setMobile((text.trimStart().startsWith("+") ? "+" : "") + text.replace(/\D/g, "").slice(0, 15)); setError(null); }}
-              accessibilityLabel="WhatsApp mobile number"
-              aria-invalid={Boolean(error)}
-              placeholder="10 Digit WhatsApp Number"
-              placeholderTextColor={look.placeholder}
-              keyboardType="phone-pad"
-              inputMode="tel"
-              autoComplete="tel"
-              editable={!loading}
-              onFocus={() => setPhoneFocused(true)}
-              onBlur={() => setPhoneFocused(false)}
-              selectionColor={look.link}
-              onSubmitEditing={handleSendUserOtp}
-              maxLength={24}
-              style={[styles.phoneInput, { color: colors.onSurface }]}
-            />
+          <View style={styles.fieldGroup}>
+            <AppText variant="label" color={colors.onSurfaceSecondary} style={styles.fieldLabel}>
+              WhatsApp Mobile Number
+            </AppText>
+            <View style={[
+              styles.phoneInputWrap,
+              { borderColor: error ? colors.error : phoneFocused ? colors.accentText : look.fieldOutline, backgroundColor: look.field },
+            ]}>
+              <View style={[styles.prefix, { borderRightColor: look.fieldDivider, backgroundColor: look.prefix }]}><AppText style={styles.prefixText} color={look.prefixText}>{mobile.startsWith("+") ? "INTL" : "+91"}</AppText></View>
+              <TextInput
+                testID="login-mobile-input"
+                value={mobile}
+                onChangeText={(text) => { setMobile((text.trimStart().startsWith("+") ? "+" : "") + text.replace(/\D/g, "").slice(0, 15)); setError(null); }}
+                accessibilityLabel="WhatsApp mobile number"
+                aria-invalid={Boolean(error)}
+                placeholder="10 Digit WhatsApp Number"
+                placeholderTextColor={look.placeholder}
+                keyboardType="phone-pad"
+                inputMode="tel"
+                autoComplete="tel"
+                editable={!loading}
+                onFocus={() => setPhoneFocused(true)}
+                onBlur={() => setPhoneFocused(false)}
+                selectionColor={look.link}
+                onSubmitEditing={handleSendUserOtp}
+                maxLength={24}
+                style={[styles.phoneInput, { color: colors.onSurface }]}
+              />
+            </View>
           </View>
           {sessionMessage ? <AppText testID="login-session-message" variant="caption" color={colors.error}>{sessionMessage}</AppText> : null}
           {error ? <AppText accessibilityLiveRegion="polite" variant="caption" color={colors.error}>{error}</AppText> : null}
           {renderContinue("login-send-otp", "CONTINUE", Boolean(loginPhone(mobile)), handleSendUserOtp)}
+          <AppText variant="caption" center color={colors.onSurfaceTertiary} style={styles.entryHint}>
+            WhatsApp OTP sign-in for Customers &amp; Drivers.
+          </AppText>
         </View>
       );
     }
 
     return (
-      <View style={styles.formGap}>
-        {renderHeading("plant-staff", "Plant Staff Secure Login", "Use your approved work email.")}
+      <View style={[styles.formGap, styles.entryFormBox]}>
+        {renderHeading("plant-staff", "Plant Staff Secure Login", "Use your work email to sign in or onboard.")}
         <Input
           testID="login-plant-email-input"
-          label="Enter Registered Work Email"
+          label="Work Email Address"
+          compact
           value={plantEmail}
-          onChangeText={(text) => { setPlantEmail(text.trimStart().toLowerCase()); setError(null); setOnboardingRequired(false); }}
+          onChangeText={(text) => { setPlantEmail(text.trimStart().toLowerCase()); setError(null); }}
           placeholder="name@company.com"
           keyboardType="email-address"
           autoCapitalize="none"
@@ -602,47 +637,10 @@ export default function LoginScreen() {
           onSubmitEditing={handleStartPlantLogin}
           error={error}
         />
-        <Pressable
-          testID="login-open-onboarding-form"
-          accessibilityRole="button"
-          accessibilityLabel="Register As Plant Owner"
-          accessibilityHint="Opens the Plant Owner registration request and prefills the email if entered"
-          onPress={openOnboarding}
-          disabled={loading}
-          style={({ pressed }) => [
-            styles.onboardingLink,
-            {
-              borderColor: colors.isDark ? "rgba(134,239,172,0.60)" : "rgba(22,163,74,0.48)",
-              backgroundColor: colors.isDark ? "rgba(21,128,61,0.28)" : "rgba(220,252,231,0.74)",
-              shadowColor: "#16A34A",
-              opacity: pressed ? 0.88 : 1,
-              transform: [{ scale: pressed ? 0.992 : 1 }],
-            },
-          ]}
-        >
-          <LinearGradient
-            colors={colors.isDark
-              ? ["rgba(187,247,208,0.21)", "rgba(21,128,61,0.08)"]
-              : ["rgba(255,255,255,0.82)", "rgba(134,239,172,0.30)"]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0.12, y: 1 }}
-            style={styles.onboardingLinkContent}
-          >
-            <Ionicons name="document-text-outline" size={21} color={colors.isDark ? "#BBF7D0" : "#166534"} />
-            <AppText style={[styles.onboardingLinkLabel, { color: colors.isDark ? "#BBF7D0" : "#166534" }]}>
-              Register As Plant Owner
-            </AppText>
-            <VectorSymbol name="arrow-right" size={18} color={colors.isDark ? "#BBF7D0" : "#166534"} />
-          </LinearGradient>
-        </Pressable>
         {renderContinue("login-plant-send-otp", "Continue Securely", validEmail(plantEmail), handleStartPlantLogin)}
-        {onboardingRequired ? (
-          <View style={[styles.onboardingCard, { borderColor: `${colors.brand}55`, backgroundColor: colors.brandSoft }]}>
-            <AppText style={styles.onboardingTitle}>Welcome to TrackMyRMC</AppText>
-            <AppText variant="caption" center>This email is not associated with an approved plant account. Submit onboarding details for Authority review.</AppText>
-            <Button testID="login-get-onboard" label="Get Onboard" onPress={openOnboarding} />
-          </View>
-        ) : null}
+        <AppText testID="login-plant-onboarding-hint" variant="caption" center color={colors.onSurfaceTertiary} style={styles.entryHint}>
+          New plant owner? Verify work email to onboard.
+        </AppText>
       </View>
     );
   };
@@ -791,7 +789,7 @@ export default function LoginScreen() {
                           const me = await demoLogin(item.role);
                           router.replace(roleRouteFor(me.role) as any);
                         } catch (e: any) {
-                          setError(e.detail || "Demo login is unavailable");
+                          setError(friendlyLoginError(e, "Demo login is unavailable"));
                         }
                       }}
                       style={[styles.demoChip, { borderColor: colors.border }]}
@@ -803,7 +801,7 @@ export default function LoginScreen() {
               </View>
             ) : null}
 
-            <View style={styles.loginFooter}>
+            <View style={[styles.loginFooter, { borderTopColor: look.fieldDivider }]}>
               <View style={styles.securityNote}>
                 <VectorSymbol name="restricted-access" size={14} color={look.securityLock} />
                 <AppText variant="caption" color={look.securityText} style={{ flexShrink: 1 }}>Secured with 6-digit OTP verification</AppText>
@@ -870,9 +868,9 @@ const styles = StyleSheet.create({
   loginShell: {
     borderRadius: 28,
     paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.md,
-    paddingTop: spacing.md,
-    gap: spacing.sm,
+    paddingBottom: 12,
+    paddingTop: 12,
+    gap: 6,
     shadowOffset: { width: 0, height: 12 },
     shadowOpacity: 0.14,
     shadowRadius: 28,
@@ -903,8 +901,12 @@ const styles = StyleSheet.create({
   segmentArtwork: { flex: 1 },
   segmentFill: { ...StyleSheet.absoluteFillObject, top: 1, right: 1, bottom: 1, left: 1, borderRadius: 13 },
   segmentLabel: { flexShrink: 1, textAlign: "center", fontFamily: fonts.semibold, fontSize: fontSize.sm, letterSpacing: 0.2 },
-  formGap: { gap: spacing.md },
-  headingBlock: { alignItems: "center", gap: spacing.xs, paddingVertical: spacing.xs },
+  formGap: { gap: 4 },
+  entryFormBox: { minHeight: 152, justifyContent: "space-between" },
+  fieldGroup: { gap: 2 },
+  fieldLabel: { fontSize: 11, lineHeight: 14, marginLeft: 2 },
+  entryHint: { fontSize: 11, lineHeight: 14 },
+  headingBlock: { alignItems: "center", gap: 2, paddingVertical: 0 },
   stepAction: { minHeight: 44, justifyContent: "center", paddingHorizontal: 6 },
   setupKey: { alignSelf: "center", textAlign: "center" },
   recoveryCodes: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: spacing.md },
@@ -921,19 +923,19 @@ const styles = StyleSheet.create({
   },
   continueLabel: { fontFamily: fonts.semibold, fontSize: fontSize.base },
   iconBubble: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     borderWidth: 1,
     backgroundColor: homeArtwork.quickFill[1],
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: spacing.xs,
+    marginBottom: 0,
   },
-  lightIconBubble: { width: 48, height: 48, marginBottom: spacing.xs },
+  lightIconBubble: { width: 40, height: 40, marginBottom: 0 },
   phoneInputWrap: {
-    height: 56,
-    maxHeight: 56,
+    height: 48,
+    maxHeight: 48,
     borderWidth: 1,
     borderRadius: 16,
     flexDirection: "row",
@@ -942,7 +944,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   prefix: {
-    height: 56,
+    height: 48,
     minWidth: 62,
     alignItems: "center",
     justifyContent: "center",
@@ -951,44 +953,18 @@ const styles = StyleSheet.create({
   prefixText: { fontFamily: fonts.semibold },
   phoneInput: {
     flex: 1,
-    height: 56,
+    height: 48,
     paddingHorizontal: spacing.md,
     fontFamily: fonts.regular,
     fontSize: fontSize.base,
   },
-  loginFooter: { gap: 6 },
+  loginFooter: { gap: 3, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 4 },
   poweredBy: { marginTop: 1 },
   securityNote: {
     flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",
     gap: 6,
-  },
-  onboardingLink: {
-    width: "100%",
-    minHeight: 54,
-    borderRadius: 16,
-    borderWidth: 1,
-    overflow: "hidden",
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.12,
-    shadowRadius: 12,
-    elevation: 2,
-  },
-  onboardingLinkContent: {
-    minHeight: 54,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  onboardingLinkLabel: {
-    flexShrink: 1,
-    fontFamily: fonts.bold,
-    fontSize: fontSize.base,
-    textAlign: "center",
   },
   altAuthRow: { flexDirection: "row", gap: spacing.sm },
   altAuthCard: {
@@ -1004,12 +980,10 @@ const styles = StyleSheet.create({
   },
   altAuthText: { flex: 1, gap: 1 },
   linkRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: spacing.md, flexWrap: "wrap" },
-  onboardingCard: { borderWidth: 1, borderRadius: radius.lg, padding: spacing.md, gap: spacing.sm, alignItems: "center" },
-  onboardingTitle: { fontFamily: fonts.bold, fontSize: fontSize.lg },
   demoBox: { borderWidth: 1, borderRadius: radius.lg, padding: spacing.md, gap: spacing.sm },
   demoRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, justifyContent: "center" },
   demoChip: { borderWidth: 1, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
-  legalArea: { gap: 6 },
+  legalArea: { gap: 2 },
   legalLink: { fontFamily: fonts.semibold, textDecorationLine: "underline" },
   deleteLink: { minHeight: 44, alignSelf: "center", paddingHorizontal: 10, flexDirection: "row",
     alignItems: "center", justifyContent: "center", gap: 5 },

@@ -44,24 +44,16 @@ describe("optimized login banner assets and non-cropping layout", () => {
     assert.match(screen, /key: "plant", testID: "login-plant-tab".*label: "PLANT STAFF"/);
     assert.ok(screen.includes('testID="login-review-access"'));
   });
-  it("opens Plant Owner registration without putting the work email in the URL", () => {
-    const label = screen.indexOf('label="Enter Registered Work Email"');
-    const link = screen.indexOf('testID="login-open-onboarding-form"');
-    const submit = screen.indexOf('renderContinue("login-plant-send-otp"');
-    assert.ok(label >= 0, "Plant Staff email label should be updated");
-    assert.ok(label < link && link < submit, "Onboarding link must appear directly after the email field and before login submit");
-    assert.ok(screen.includes('accessibilityRole="button"'));
-    assert.ok(screen.includes('accessibilityLabel="Register As Plant Owner"'));
-    assert.ok(screen.includes("onPress={openOnboarding}"));
+  it("routes unregistered work emails to Plant Owner onboarding only after OTP without putting email in the URL", () => {
+    assert.ok(screen.includes('label="Work Email Address"'), "Plant Staff email label should be clean and unified");
+    assert.ok(!screen.includes('testID="login-open-onboarding-form"'), "Standalone green Register As Plant Owner button must be removed");
+    assert.ok(screen.includes('testID="login-plant-onboarding-hint"'), "Subtle onboarding helper hint should appear under Continue Securely");
+    assert.ok(screen.includes('challenge.status === "ONBOARDING_REQUIRED"'), "OTP verify must route unregistered verified emails to onboarding");
     assert.ok(screen.includes('pathname: "/plant-onboarding"'));
     assert.ok(screen.includes('params: { mode: "owner_registration" }'));
     assert.ok(!screen.includes("email: plantEmail.trim().toLowerCase()"));
-    assert.ok(screen.includes("onboardingLinkContent: {"));
-    assert.ok(screen.includes("onboardingLinkLabel: {"));
-    assert.ok(screen.includes("fontFamily: fonts.bold"));
-    assert.ok(screen.includes("minHeight: 54"));
-    assert.ok(screen.includes("rgba(187,247,208,0.21)"), "Dark glass green treatment missing");
-    assert.ok(screen.includes("rgba(134,239,172,0.30)"), "Light glass green treatment missing");
+    assert.ok(screen.includes("entryFormBox: { minHeight: 152"), "User Login and Plant Staff cards must share a matched height");
+    assert.ok(screen.includes("friendlyLoginError"), "Login errors must mask raw HTTP codes with friendly upgrade copy");
   });
 
 });

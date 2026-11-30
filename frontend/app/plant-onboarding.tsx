@@ -8,6 +8,7 @@ import * as Location from "expo-location";
 import { requestPlantOnboardingLocationConsent } from "@/src/location/BackgroundLocationConsent";
 
 import { apiPublicGet, apiPublicPost } from "@/src/api/client";
+import { consumePendingOnboardingEmail } from "@/src/auth/onboardingEmailStore";
 import { AppText } from "@/src/components/ui/AppText";
 import { Button } from "@/src/components/ui/Button";
 import { Input } from "@/src/components/ui/Input";
@@ -66,7 +67,7 @@ export default function PlantOnboarding() {
 
   const compactRegistration = params.mode === "owner_registration";
   const [ownerName, setOwnerName] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(() => consumePendingOnboardingEmail());
   const [mobile, setMobile] = useState("");
   const [plantName, setPlantName] = useState("");
   const [address, setAddress] = useState("");
