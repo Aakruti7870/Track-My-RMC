@@ -129,14 +129,12 @@ try {
   await application.getByLabel('city',{exact:true}).fill('Test City');
   await application.getByLabel('state',{exact:true}).fill('Test Region');
   await application.getByLabel('pincode',{exact:true}).fill('400001');
-  await page.getByLabel('Fresh authenticator code',{exact:true}).fill(await freshCode());
   await page.getByLabel('Reason for privileged change',{exact:true}).fill('Approve synthetic Owner registration');
   const approved=page.waitForResponse(response=>response.url().endsWith('/approve') && response.request().method()==='POST');
   await application.getByRole('button',{name:'Approve Plant Owner and plant',exact:true}).click();
   const approval=await approved;assert.equal(approval.status(),200);const identity=await approval.json();
   await page.getByText('No pending full Plant Owner onboarding requests.',{exact:true}).waitFor();
   await page.getByLabel('Registered Plant Owner account ID',{exact:true}).fill(identity.owner_id);
-  await page.getByLabel('Fresh authenticator code',{exact:true}).fill(await freshCode());
   await page.getByLabel('Reason for privileged change',{exact:true}).fill('Suspend compromised synthetic Owner');
   const suspended=page.waitForResponse(response=>response.url().endsWith('/status') && response.request().method()==='POST');
   await page.getByRole('button',{name:'Suspend / revoke Owner access',exact:true}).click();
