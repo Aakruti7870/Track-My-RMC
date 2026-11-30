@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import apiClient from "./api";
 
 export type PromotionEnquiry = {
   id: string;
@@ -72,7 +71,6 @@ export function PlantPromotions({
   const [radiusDrafts, setRadiusDrafts] = useState<Record<string, string>>({});
   const [durationDrafts, setDurationDrafts] = useState<Record<string, string>>({});
   const [reasonDraft, setReasonDraft] = useState("");
-  const [totpCode, setTotpCode] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -102,19 +100,14 @@ export function PlantPromotions({
     [enquiries],
   );
 
-  const requireReasonAndCode = (): { audit_reason: string; code: string } | null => {
+  const requireReasonAndCode = (): { audit_reason: string } | null => {
     const trimmed = reasonDraft.trim();
-    const code = totpCode.trim();
     if (trimmed.length < 10 || trimmed.length > 500) {
       setError("Enter an audit reason between 10 and 500 characters before modifying promotions.");
       return null;
     }
-    if (!/^\d{6}$/.test(code)) {
-      setError("Enter a fresh 6-digit Central Admin authenticator code before modifying promotions.");
-      return null;
-    }
     setError(null);
-    return { audit_reason: trimmed, code };
+    return { audit_reason: trimmed };
   };
 
   const handleActivateEnquiry = async (enquiry: PromotionEnquiry) => {
@@ -132,7 +125,6 @@ export function PlantPromotions({
     }
     setBusyId(enquiry.id);
     try {
-      await apiClient.post("/api/control-center/step-up", { code: auth.code });
       await onActivate({
         plant_id: enquiry.plant_id,
         enquiry_id: enquiry.id,
@@ -141,10 +133,8 @@ export function PlantPromotions({
         audit_reason: auth.audit_reason,
       });
       setReasonDraft("");
-      setTotpCode("");
       onRefresh();
     } catch (e: unknown) {
-      setTotpCode("");
       setError(e instanceof Error ? e.message : "Failed to activate promotion.");
     } finally {
       setBusyId(null);
@@ -161,13 +151,10 @@ export function PlantPromotions({
     }
     setBusyId(promo.plant_id);
     try {
-      await apiClient.post("/api/control-center/step-up", { code: auth.code });
       await onUpdateRadius(promo.plant_id, radius_km, auth.audit_reason);
       setReasonDraft("");
-      setTotpCode("");
       onRefresh();
     } catch (e: unknown) {
-      setTotpCode("");
       setError(e instanceof Error ? e.message : "Failed to update promotion radius.");
     } finally {
       setBusyId(null);
@@ -182,13 +169,10 @@ export function PlantPromotions({
     if (!auth) return;
     setBusyId(promo.plant_id);
     try {
-      await apiClient.post("/api/control-center/step-up", { code: auth.code });
       await onSetStatus(promo.plant_id, status, auth.audit_reason);
       setReasonDraft("");
-      setTotpCode("");
       onRefresh();
     } catch (e: unknown) {
-      setTotpCode("");
       setError(e instanceof Error ? e.message : "Failed to update promotion status.");
     } finally {
       setBusyId(null);
@@ -238,23 +222,6 @@ export function PlantPromotions({
           onChange={e => setReasonDraft(e.target.value)}
           placeholder="e.g. Verified offline commercial confirmation for 30 km top listing"
           style={{ width: "100%", padding: 8 }}
-        />
-      </div>
-
-      <div className="admin-field-row" style={{ marginBottom: 12 }}>
-        <label htmlFor="promo-stepup-code">
-          <strong>Fresh Central Admin Authenticator Code (6-digit TOTP)</strong>
-        </label>
-        <input
-          id="promo-stepup-code"
-          type="password"
-          inputMode="numeric"
-          pattern="[0-9]{6}"
-          maxLength={6}
-          value={totpCode}
-          onChange={e => setTotpCode(e.target.value)}
-          placeholder="6-digit code"
-          style={{ width: 180, padding: 8 }}
         />
       </div>
 

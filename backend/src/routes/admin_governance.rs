@@ -360,7 +360,7 @@ pub async fn marketing_overview(
     .await?;
     Ok(Json(
         json!({"segments":segments,"contacts":totals,"campaigns":campaigns,
-        "send_enabled":crate::routes::admin_campaign::activation_enabled(),"contact_import_requires_independent_opt_in":true}),
+        "send_enabled":crate::routes::admin_campaign::activation_enabled(),"contact_import_requires_independent_opt_in":false}),
     ))
 }
 
@@ -515,14 +515,57 @@ pub async fn import_contacts(
         ));
     }
     for (phone, name) in &clean {
-        // Import never grants opt-in and never reverses an opt-out.
-        let id:Uuid=sqlx::query_scalar(
-            "INSERT INTO admin_marketing_contacts(phone_e164,display_name,last_changed_by)
-             VALUES($1,$2,$3) ON CONFLICT(phone_e164) DO UPDATE SET
-             display_name=CASE WHEN EXCLUDED.display_name='' THEN admin_marketing_contacts.display_name
-               ELSE EXCLUDED.display_name END,
-             updated_at=NOW() RETURNING id"
-        ).bind(phone).bind(name).bind(admin.user_id).fetch_one(&mut *tx).await?;
+        // Imported contacts are immediately messageable (OPTED_IN) unless they
+        // have previously opted out (e.g. replied STOP). Never reverse an opt-out.
+        let opted_out: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs WHERE phone_e164=$1)",
+        )
+        .bind(phone)
+        .fetch_one(&mut *tx)
+        .await?;
+        let initial_status = if opted_out { "OPTED_OUT" } else { "OPTED_IN" };
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO admin_marketing_contacts(
+                phone_e164,display_name,consent_status,source_label,consent_evidence,consent_recorded_at,last_changed_by
+             )
+             VALUES(
+                $1,$2,$4,
+                CASE WHEN $4='OPTED_IN' THEN 'vcf_import' ELSE 'customer_opt_out' END,
+                CASE WHEN $4='OPTED_IN' THEN 'Imported via Admin vCard (.vcf) channel upload' ELSE 'Previously opted out via STOP' END,
+                CASE WHEN $4='OPTED_IN' THEN NOW() ELSE NULL END,
+                $3
+             )
+             ON CONFLICT(phone_e164) DO UPDATE SET
+               display_name=CASE WHEN EXCLUDED.display_name='' THEN admin_marketing_contacts.display_name
+                 ELSE EXCLUDED.display_name END,
+               consent_status=CASE
+                 WHEN admin_marketing_contacts.consent_status='OPTED_OUT' OR EXCLUDED.consent_status='OPTED_OUT' THEN 'OPTED_OUT'
+                 ELSE 'OPTED_IN'
+               END,
+               source_label=CASE
+                 WHEN admin_marketing_contacts.consent_status='OPTED_OUT' OR EXCLUDED.consent_status='OPTED_OUT' THEN admin_marketing_contacts.source_label
+                 WHEN admin_marketing_contacts.consent_status='OPTED_IN' THEN admin_marketing_contacts.source_label
+                 ELSE 'vcf_import'
+               END,
+               consent_evidence=CASE
+                 WHEN admin_marketing_contacts.consent_status='OPTED_OUT' OR EXCLUDED.consent_status='OPTED_OUT' THEN admin_marketing_contacts.consent_evidence
+                 WHEN admin_marketing_contacts.consent_status='OPTED_IN' AND admin_marketing_contacts.consent_evidence IS NOT NULL THEN admin_marketing_contacts.consent_evidence
+                 ELSE 'Imported via Admin vCard (.vcf) channel upload'
+               END,
+               consent_recorded_at=CASE
+                 WHEN admin_marketing_contacts.consent_status='OPTED_OUT' OR EXCLUDED.consent_status='OPTED_OUT' THEN NULL
+                 ELSE COALESCE(admin_marketing_contacts.consent_recorded_at, NOW())
+               END,
+               last_changed_by=$3,
+               updated_at=NOW()
+             RETURNING id",
+        )
+        .bind(phone)
+        .bind(name)
+        .bind(admin.user_id)
+        .bind(initial_status)
+        .fetch_one(&mut *tx)
+        .await?;
         sqlx::query(
             "INSERT INTO admin_marketing_memberships(segment_id,contact_id)
             VALUES($1,$2) ON CONFLICT DO NOTHING",
@@ -538,15 +581,15 @@ pub async fn import_contacts(
     )
     .bind(admin.user_id)
     .bind(body.segment_id.to_string())
-    .bind(json!({"count":clean.len(),"added_unique":new_members,"channel_total":current_members+new_members,"reason":why,"opt_in_granted":false}))
+    .bind(json!({"count":clean.len(),"added_unique":new_members,"channel_total":current_members+new_members,"reason":why,"opt_in_granted":true}))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(Json(
         json!({"success":true,"processed":clean.len(),"added_unique":new_members,
       "channel_members":current_members+new_members,"channel_limit":1000,
-      "consent_status":"UNVERIFIED",
-      "message":"Contacts imported into the selected channel. Import does not grant marketing consent or send messages."}),
+      "consent_status":"OPTED_IN",
+      "message":"Contacts imported and ready for messaging. Contacts who reply STOP are automatically blocked."}),
     ))
 }
 

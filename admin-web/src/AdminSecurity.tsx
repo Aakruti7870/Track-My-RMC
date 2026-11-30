@@ -22,7 +22,6 @@ export function AdminSecurity({permissions,onRevokeAll,activeSection='all'}:{
   const [diagnostic,setDiagnostic]=useState('Check database connectivity');
   const [diagnosticResult,setDiagnosticResult]=useState('');
   const [reason,setReason]=useState('');
-  const [code,setCode]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -44,19 +43,17 @@ export function AdminSecurity({permissions,onRevokeAll,activeSection='all'}:{
   },[permissions,activeSection]);
   useEffect(()=>{void load();},[load]);
   async function privileged(action:()=>Promise<unknown>,description:string,clear=true){
-    if(!/^[0-9]{6}$/.test(code.trim())||reason.trim().length<10||reason.trim().length>500){
-      setError('Enter a current 6-digit authenticator code and an audit reason (10–500 characters).');return;
+    if(reason.trim().length<10||reason.trim().length>500){
+      setError('Enter an audit reason (10–500 characters).');return;
     }
     if(!window.confirm(description+'? This decision will be audited.'))return;
     setBusy(true);setError('');setNotice('');
     try{
-      await apiClient.post('/api/control-center/step-up',{code:code.trim()});
-      setCode('');
       await action();
       setNotice(description+' completed.');
       if(clear)await load();
       setReason('');
-    }catch(e){setCode('');setError(message(e));}
+    }catch(e){setError(message(e));}
     finally{setBusy(false);}
   }
   async function runDiagnostic(){
@@ -68,7 +65,7 @@ export function AdminSecurity({permissions,onRevokeAll,activeSection='all'}:{
   }
   return <section id="security-tools" aria-label="Central Admin Security and Access Controls" style={{...panel,marginTop:16}}>
     <h2 style={{fontSize:19,margin:'0 0 5px'}}>{({reviewer:'Reviewer Access','admin-access':'Admin Access',unowned:'Unowned Plants','assign-owner':'Assign Plant Owner',diagnostics:'AI Command · Database Diagnostics',capabilities:'Platform Capabilities',sessions:'Logout All Sessions'} as Record<string,string>)[activeSection]||'Platform Security & Administrative Access'}</h2>
-    <p style={{fontSize:12,color:'var(--tm-muted)'}}>Existing Rust privileges exposed without creating another Super Admin identity. All changes require explicit justification, permission and fresh MFA.</p>
+    <p style={{fontSize:12,color:'var(--tm-muted)'}}>Existing Rust privileges exposed without creating another Super Admin identity. All changes require explicit justification and permission.</p>
     <button type="button" style={secondary} onClick={()=>void load()} disabled={busy}>Load / Refresh Security Controls</button>
     {error&&<p role="alert" style={{color:'var(--tm-error-text)'}}>{error}</p>}
     {notice&&<p role="status" style={{color:'var(--tm-success-text)'}}>{notice}</p>}
@@ -76,10 +73,7 @@ export function AdminSecurity({permissions,onRevokeAll,activeSection='all'}:{
       <label>Audit reason (all privileged changes)
         <input aria-label="Platform security audit reason" maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} style={field} disabled={busy} placeholder="At least 10 characters"/>
       </label>
-      <label>Fresh Central Admin authenticator code
-        <input aria-label="Platform security authenticator code" maxLength={6} pattern="[0-9]{6}" inputMode="numeric" type="password"
-          value={code} onChange={e=>setCode(e.target.value)} style={field} disabled={busy} autoComplete="off"/>
-      </label>
+
     </div>
     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,270px),1fr))',gap:12,marginTop:12}}>
       {show('reviewer')&&can('reviewer_access.manage')&&<section aria-label="Reviewer Access" style={panel}>

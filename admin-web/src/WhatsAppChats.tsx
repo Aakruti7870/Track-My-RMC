@@ -313,7 +313,6 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   const [windowOpen, setWindowOpen] = useState(false);
   const [repliesEnabled, setRepliesEnabled] = useState(false);
   const [draft, setDraft] = useState('');
-  const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -337,7 +336,6 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   const [consentAction, setConsentAction] = useState<'OPTED_IN' | 'OPTED_OUT'>('OPTED_IN');
   const [consentEvidence, setConsentEvidence] = useState('');
   const [consentReason, setConsentReason] = useState('Verified from WhatsApp customer reply in Admin Inbox');
-  const [consentMfa, setConsentMfa] = useState('');
 
   useEffect(() => {
     const ticker = window.setInterval(() => setNowMs(Date.now()), 30000);
@@ -387,7 +385,6 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       setError('');
       setSelected(phone);
       setDraft('');
-      setCode('');
       setExtractedOrder(null);
       setShowConsentBox(false);
       try {
@@ -527,7 +524,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       if (typeof res.data?.draft === 'string') {
         setDraft(res.data.draft);
         setNotice(
-          `Drafted ${String(res.data?.intent || 'ASSIST')} reply (${String(res.data?.language || 'en').toUpperCase()}) — review and enter MFA to send.`,
+          `Drafted ${String(res.data?.intent || 'ASSIST')} reply (${String(res.data?.language || 'en').toUpperCase()}) — review and send.`,
         );
       }
     } catch (e) {
@@ -560,7 +557,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
 
   async function submitInlineConsent(e: React.FormEvent) {
     e.preventDefault();
-    if (!selected || !/^[0-9]{6}$/.test(consentMfa.trim())) return;
+    if (!selected) return;
     if (consentAction === 'OPTED_IN' && !hasInboundMessage) {
       setError('Explicit WhatsApp opt-in requires at least one verified inbound customer message.');
       return;
@@ -569,8 +566,6 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     setError('');
     setNotice('');
     try {
-      await apiClient.post('/api/control-center/step-up', { code: consentMfa.trim() });
-      setConsentMfa('');
       await apiClient.post('/api/control-center/marketing/consent', {
         phone: '+' + selected.replace(/^\+/, ''),
         status: consentAction,
@@ -586,7 +581,6 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       setShowConsentBox(false);
     } catch (e) {
       setError(err(e));
-      setConsentMfa('');
     } finally {
       setBusy(false);
     }
@@ -599,8 +593,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       !windowOpen ||
       !repliesEnabled ||
       draft.trim().length < 1 ||
-      draft.trim().length > 1000 ||
-      !/^[0-9]{6}$/.test(code.trim())
+      draft.trim().length > 1000
     ) {
       return;
     }
@@ -616,8 +609,6 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     setNotice('');
     const requestId = crypto.randomUUID();
     try {
-      await apiClient.post('/api/control-center/step-up', { code: code.trim() });
-      setCode('');
       const result = await apiClient.post(
         '/api/control-center/whatsapp/chats/' + encodeURIComponent(selected) + '/reply',
         { message: draft.trim(), request_id: requestId },
@@ -635,7 +626,6 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       await openChat(selected);
     } catch (e) {
       setError(err(e));
-      setCode('');
     } finally {
       setBusy(false);
     }
@@ -647,8 +637,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       !selected ||
       windowOpen ||
       !repliesEnabled ||
-      !reopenTemplateName.trim() ||
-      !/^[0-9]{6}$/.test(code.trim())
+      !reopenTemplateName.trim()
     ) {
       return;
     }
@@ -664,8 +653,6 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     setNotice('');
     const requestId = crypto.randomUUID();
     try {
-      await apiClient.post('/api/control-center/step-up', { code: code.trim() });
-      setCode('');
       const bodyParams = reopenParam1.trim() ? [reopenParam1.trim()] : [];
       const result = await apiClient.post(
         '/api/control-center/whatsapp/chats/' + encodeURIComponent(selected) + '/reopen-template',
@@ -687,7 +674,6 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       await openChat(selected);
     } catch (e) {
       setError(err(e));
-      setCode('');
     } finally {
       setBusy(false);
     }
@@ -1027,19 +1013,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                         disabled={busy}
                       />
                     </label>
-                    <label style={{ fontSize: 11 }}>
-                      6-Digit MFA
-                      <input
-                        style={{ ...field, marginTop: 3, fontSize: 12 }}
-                        value={consentMfa}
-                        onChange={(e) => setConsentMfa(e.target.value)}
-                        maxLength={6}
-                        pattern="[0-9]{6}"
-                        type="password"
-                        inputMode="numeric"
-                        disabled={busy}
-                      />
-                    </label>
+
                   </div>
                   {!hasInboundMessage && (
                     <p style={{ margin: 0, fontSize: 11, color: 'var(--tm-warning-text)' }}>
@@ -1054,8 +1028,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                       busy ||
                       (consentAction === 'OPTED_IN' && !hasInboundMessage) ||
                       consentEvidence.trim().length < 12 ||
-                      consentReason.trim().length < 10 ||
-                      consentMfa.length !== 6
+                      consentReason.trim().length < 10
                     }
                   >
                     Save {consentAction} Status
@@ -1130,22 +1103,10 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                     disabled={busy}
                     autoComplete="off"
                   />
-                  <label htmlFor="whatsapp-reply-mfa">Fresh authenticator code</label>
-                  <input
-                    id="whatsapp-reply-mfa"
-                    style={field}
-                    value={code}
-                    onChange={(e) => setCode(e.target.value)}
-                    maxLength={6}
-                    pattern="[0-9]{6}"
-                    type="password"
-                    inputMode="numeric"
-                    disabled={busy}
-                  />
                   <button
                     type="submit"
                     style={button}
-                    disabled={busy || !draft.trim() || code.length !== 6}
+                    disabled={busy || !draft.trim()}
                   >
                     Send WhatsApp reply
                   </button>
@@ -1256,24 +1217,10 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                     </div>
                   )}
 
-                  <label htmlFor="whatsapp-reopen-mfa" style={{ fontSize: 12 }}>
-                    Fresh authenticator code
-                  </label>
-                  <input
-                    id="whatsapp-reopen-mfa"
-                    style={field}
-                    value={code}
-                    onChange={(e) => setCode(e.target.value)}
-                    maxLength={6}
-                    pattern="[0-9]{6}"
-                    type="password"
-                    inputMode="numeric"
-                    disabled={busy}
-                  />
                   <button
                     type="submit"
                     style={button}
-                    disabled={busy || !reopenTemplateName.trim() || code.length !== 6}
+                    disabled={busy || !reopenTemplateName.trim()}
                   >
                     Send Template to Reopen
                   </button>

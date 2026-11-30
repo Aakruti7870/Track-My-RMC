@@ -28,11 +28,9 @@ export function PlantVisibility() {
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<Governance | null>(null);
   const [reason, setReason] = useState('');
-  const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [externalId, setExternalId] = useState('');
   const [externalReason, setExternalReason] = useState('');
-  const [externalCode, setExternalCode] = useState('');
   const [externalBusy, setExternalBusy] = useState(false);
   const [heldPlaces, setHeldPlaces] = useState<HeldPlace[]>([]);
   const [externalOpened, setExternalOpened] = useState(false);
@@ -74,7 +72,7 @@ export function PlantVisibility() {
   }
 
   async function select(id: string) {
-    setError(''); setNotice(''); setSelected(null); setReason(''); setCode('');
+    setError(''); setNotice(''); setSelected(null); setReason(''); 
     try {
       const response = await apiClient.get('/api/control-center/plants/' + encodeURIComponent(id) + '/governance');
       setSelected(response.data as Governance);
@@ -83,26 +81,25 @@ export function PlantVisibility() {
 
   async function changeVisibility(visible: boolean) {
     if (!selected || busy || selected.discovery_visible === visible) return;
-    if (reason.trim().length < 10 || reason.trim().length > 500 || !/^[0-9]{6}$/.test(code.trim())) {
-      setError('A 10–500 character audit reason and fresh six-digit authenticator code are required.');
+    if (reason.trim().length < 10 || reason.trim().length > 500) {
+      setError('A 10–500 character audit reason is required.');
       return;
     }
     const label = visible ? 'WHITELIST / RESTORE' : 'BLACKLIST / BLOCK';
     if (!window.confirm(label + ' customer app visibility for ' + selected.plant_name + '? Existing operations are unaffected.')) return;
     setBusy(true); setError(''); setNotice('');
     try {
-      await apiClient.post('/api/control-center/step-up', { code: code.trim() });
       await apiClient.post('/api/control-center/plants/' + encodeURIComponent(selected.plant_id) + '/governance', {
         kind: 'visibility', value: visible ? 'VISIBLE' : 'HOLD',
         valid_until: null, reason: reason.trim()
       });
       const id = selected.plant_id;
-      setCode(''); setReason('');
+      setReason('');
       await load(offset);
       const updated = await apiClient.get('/api/control-center/plants/' + encodeURIComponent(id) + '/governance');
       setSelected(updated.data as Governance);
       setNotice('Plant ' + (visible ? 'whitelisted and restored to customer discovery' : 'blacklisted and blocked from customer discovery') + '. Decision saved to the audit log.');
-    } catch (err) { setCode(''); setError(message(err)); }
+    } catch (err) { setError(message(err)); }
     finally { setBusy(false); }
   }
 
@@ -120,23 +117,22 @@ export function PlantVisibility() {
       setExternalError('Enter a valid exact Google Place ID. Search Google-listed plants in Plant Master to find the ID.');
       return;
     }
-    if (externalReason.trim().length < 10 || externalReason.trim().length > 500 || !/^[0-9]{6}$/.test(externalCode.trim())) {
-      setExternalError('A 10–500 character audit reason and fresh six-digit authenticator code are required.');
+    if (externalReason.trim().length < 10 || externalReason.trim().length > 500) {
+      setExternalError('A 10–500 character audit reason is required.');
       return;
     }
     const verb = value === 'HOLD' ? 'BLACKLIST / BLOCK' : 'WHITELIST / RESTORE';
     if (!window.confirm(verb + ' this Google Places listing inside TrackMyRMC: ' + id + '?')) return;
     setExternalBusy(true); setExternalError(''); setExternalNotice('');
     try {
-      await apiClient.post('/api/control-center/step-up', { code: externalCode.trim() });
       await apiClient.post('/api/control-center/plants/google-visibility', {
         place_id: id, value, reason: externalReason.trim()
       });
-      setExternalCode(''); setExternalReason('');
+      setExternalReason('');
       setExternalNotice('Google Places listing ' + (value === 'HOLD' ? 'blacklisted' : 'whitelisted') + ' in TrackMyRMC. Decision audited.');
       await loadExternalHolds();
       await load(offset);
-    } catch (err) { setExternalCode(''); setExternalError(message(err)); }
+    } catch (err) { setExternalError(message(err)); }
     finally { setExternalBusy(false); }
   }
 
@@ -210,9 +206,6 @@ export function PlantVisibility() {
         <label style={{ display: 'block', fontSize: 12, marginBottom: 9 }}>Required audit reason (10–500 characters)
           <input style={field} maxLength={500} minLength={10} value={reason} onChange={event => setReason(event.target.value)} placeholder="Reason and evidence for blocking or whitelisting" disabled={busy} />
         </label>
-        <label style={{ display: 'block', fontSize: 12, marginBottom: 12 }}>Fresh Central Admin authenticator code
-          <input style={field} type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={code} onChange={event => setCode(event.target.value)} disabled={busy} />
-        </label>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" disabled={busy || !selected.discovery_visible} style={{ ...button, background: 'var(--tm-danger-action)', color: 'var(--tm-on-status-action)' }} onClick={() => void changeVisibility(false)}>Blacklist / Block Visibility</button>
           <button type="button" disabled={busy || selected.discovery_visible} style={{ ...button, background: 'var(--tm-success-action)', color: 'var(--tm-on-status-action)' }} onClick={() => void changeVisibility(true)}>Whitelist / Restore Visibility</button>
@@ -233,10 +226,6 @@ export function PlantVisibility() {
         <label style={{ display: 'block', fontSize: 12, marginBottom: 10 }}>Audit reason (10–500 characters)
           <input maxLength={500} minLength={10} value={externalReason} onChange={event => setExternalReason(event.target.value)}
             style={field} disabled={externalBusy}/>
-        </label>
-        <label style={{ display: 'block', fontSize: 12, marginBottom: 10 }}>Fresh Central Admin authenticator code
-          <input type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6}
-            value={externalCode} onChange={event => setExternalCode(event.target.value)} style={field} disabled={externalBusy}/>
         </label>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" disabled={externalBusy} style={{ ...button, background: 'var(--tm-danger-action)', color: 'var(--tm-on-status-action)' }}

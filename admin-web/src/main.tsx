@@ -70,8 +70,6 @@ type MarketingStats = {
   campaigns:Array<{id:string;name:string;segment:string;template:string;status:string}>;
   send_enabled:boolean;
 };
-type ImportedContact = { phone:string;name:string };
-type MarketingContact = { id:string;phone:string;name:string|null;consent_status:string;source:string|null;consent_recorded_at:string|null };
 type PlantMasterItem = {
   id: string; name: string; code: string; city: string; state: string;
   address: string; owner_name: string; owner_email: string | null;
@@ -267,24 +265,14 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [govTrust,setGovTrust]=useState('REVOKED');
   const [govExpiry,setGovExpiry]=useState('');
   const [govReason,setGovReason]=useState('');
-  const [govCode,setGovCode]=useState('');
   const [govError,setGovError]=useState('');
   const [govBusy,setGovBusy]=useState(false);
   const [marketing,setMarketing]=useState<MarketingStats|null>(null);
   const [marketingError,setMarketingError]=useState('');
-  const [marketingReason,setMarketingReason]=useState('');
-  const [marketingCode,setMarketingCode]=useState('');
-  const [marketingGroup,setMarketingGroup]=useState('');
   const [marketingSegment,setMarketingSegment]=useState('');
-  const [marketingCsv,setMarketingCsv]=useState<ImportedContact[]>([]);
   const [marketingCampaign,setMarketingCampaign]=useState('');
   const [marketingTemplate,setMarketingTemplate]=useState('');
-  const [marketingContacts,setMarketingContacts]=useState<MarketingContact[]>([]);
-  const [marketingContactsLoading,setMarketingContactsLoading]=useState(false);
-  const [marketingConsentPhone,setMarketingConsentPhone]=useState('');
-  const [marketingConsentStatus,setMarketingConsentStatus]=useState<'OPTED_IN'|'OPTED_OUT'>('OPTED_OUT');
-  const [marketingConsentSource,setMarketingConsentSource]=useState('customer_opt_out');
-  const [marketingConsentEvidence,setMarketingConsentEvidence]=useState('');
+  const [marketingTemplates,setMarketingTemplates]=useState<Array<{name:string;language?:string;category?:string}>>([]);
   const [marketingBusy,setMarketingBusy]=useState(false);
   const [showMarketing,setShowMarketing]=useState(false);
   const [placesQuery,setPlacesQuery]=useState('');
@@ -312,11 +300,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState(initialNotice);
-  const [rfqOutreachCode, setRfqOutreachCode] = useState('');
   const [rfqOutreachNotes, setRfqOutreachNotes] = useState<Record<string,string>>({});
   const [ownerRequests,setOwnerRequests]=useState<Array<Record<string,any>>>([]);
   const [registrationRequests,setRegistrationRequests]=useState<Array<Record<string,any>>>([]);
-  const [ownerCode,setOwnerCode]=useState('');
   const [ownerReason,setOwnerReason]=useState('');
   const [ownerId,setOwnerId]=useState('');
   const [ownerFields,setOwnerFields]=useState<Record<string,{city:string;state:string;pincode:string}>>({});
@@ -326,13 +312,11 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [automationTemplates,setAutomationTemplates]=useState<NativeAutomationTemplate[]>([]);
   const [automationHealth,setAutomationHealth]=useState<NativeAutomationHealth | null>(null);
   const [automationJobs,setAutomationJobs]=useState<NativeAutomationJob[]>([]);
-  const [automationCode,setAutomationCode]=useState('');
   const [automationMin,setAutomationMin]=useState('');
   const [automationMax,setAutomationMax]=useState('');
   const [automationGrades,setAutomationGrades]=useState('');
   const [automationKey,setAutomationKey]=useState('');
   const [plantProfileQueue,setPlantProfileQueue]=useState<Array<Record<string,any>>>([]);
-  const [plantProfileCode,setPlantProfileCode]=useState('');
   const [plantProfileReason,setPlantProfileReason]=useState('');
   const [authorityAccounts,setAuthorityAccounts]=useState<AuthorityAccount[]>([]);
   const [showAuthorityAccounts,setShowAuthorityAccounts]=useState(false);
@@ -341,24 +325,18 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [authorityEnabled,setAuthorityEnabled]=useState(true);
   const [authorityGrants,setAuthorityGrants]=useState<string[]>(['support.view','kyc.view']);
   const [authorityReason,setAuthorityReason]=useState('');
-  const [authorityAdminCode,setAuthorityAdminCode]=useState('');
-  const [authorityReviewCode,setAuthorityReviewCode]=useState('');
   const [authorityReviewReason,setAuthorityReviewReason]=useState('');
   const [centralKycReason,setCentralKycReason]=useState('');
-  const [centralKycCode,setCentralKycCode]=useState('');
   const [supportCase,setSupportCase]=useState<Record<string,any>|null>(null);
   const [supportAlerts,setSupportAlerts]=useState<Array<Record<string,any>>>([]);
   const [supportAlertsLoaded,setSupportAlertsLoaded]=useState(false);
   const [supportReply,setSupportReply]=useState('');
   const [supportInternal,setSupportInternal]=useState(false);
-  const [supportStepUp,setSupportStepUp]=useState('');
   const [orderReviewNote,setOrderReviewNote]=useState('');
-  const [orderReviewCode,setOrderReviewCode]=useState('');
   const [orderReviewSelection,setOrderReviewSelection]=useState('');
   const [serviceAssignees,setServiceAssignees]=useState<{id:string;name:string}[]>([]);
   const [serviceAssignment,setServiceAssignment]=useState<Record<string,string>>({});
   const [serviceReason,setServiceReason]=useState('');
-  const [serviceStepUp,setServiceStepUp]=useState('');
 
 
   useEffect(() => {
@@ -522,208 +500,93 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     }catch(e){setGovError(errorMessage(e));}
   }
   async function savePlantGovernance(kind:'intake'|'trust') {
-    if(!governance||govReason.trim().length<10||!(/^[0-9]{6}$/).test(govCode.trim())){
-      setGovError('Provide a reason of 10 or more characters and a current six-digit authenticator code.');return;
+    if(!governance||govReason.trim().length<10){
+      setGovError('Provide a reason of 10 or more characters.');return;
     }
     const id=governance.plant_id;
     if(!window.confirm('Apply this audited decision to '+governance.plant_name+'?'))return;
     setGovBusy(true);setGovError('');
     try{
-      await apiClient.post('/api/control-center/step-up',{code:govCode.trim()});
       await apiClient.post('/api/control-center/plants/'+encodeURIComponent(id)+'/governance',{
         kind,value:kind==='intake'?govMode:govTrust,
         valid_until:kind==='trust'&&govTrust==='VERIFIED'?govExpiry:null,reason:govReason.trim()
       });
-      setGovCode('');setGovReason('');
+      setGovReason('');
       await openPlantGovernance(id);
       setNotice('Plant decision saved and audited.');
-    }catch(e){setGovCode('');setGovError(errorMessage(e));}
+    }catch(e){setGovError(errorMessage(e));}
     finally{setGovBusy(false);}
   }
   async function loadMarketing() {
     setShowMarketing(true);setMarketingBusy(true);setMarketingError('');
     try{
-      const response=await apiClient.get('/api/control-center/marketing/overview');
-      const value=response.data as MarketingStats;setMarketing(value);
-      setMarketingSegment(current=>value.segments.some(s=>s.id===current)?current:'');
+      const [overviewRes, tplRes] = await Promise.all([
+        apiClient.get('/api/control-center/marketing/overview'),
+        apiClient.get('/api/control-center/whatsapp/templates').catch(()=>({data:{templates:[]}})),
+      ]);
+      const data = overviewRes.data as MarketingStats;
+      setMarketing(data);
+      const tpls = Array.isArray(tplRes.data?.templates) ? tplRes.data.templates : [];
+      setMarketingTemplates(tpls);
+      if (!marketingTemplate && tpls.length > 0 && tpls[0]?.name) {
+        setMarketingTemplate(String(tpls[0].name));
+      }
+      setMarketingSegment(current => {
+        if (current && data.segments.some(s => s.id === current)) return current;
+        return data.segments[0]?.id || '';
+      });
     }catch(e){setMarketingError(errorMessage(e));}
     finally{setMarketingBusy(false);}
   }
-  async function parseMarketingCsv(file?:File) {
-    setMarketingCsv([]);setMarketingError('');
-    if(!file)return;
-    const lowerName=file.name.toLowerCase();
-    const isVcf=lowerName.endsWith('.vcf')||lowerName.endsWith('.vcard');
-    const isCsv=lowerName.endsWith('.csv');
-    if((!isVcf&&!isCsv)||(isCsv&&file.size>256000)||(isVcf&&file.size>5*1024*1024)){
-      setMarketingError('Choose a vCard (.vcf) file (max 5 MB) or CSV file (max 250 KB) with phone,name columns.');return;
+
+  async function startChannelMessaging() {
+    const channel = marketing?.segments.find(s => s.id === marketingSegment);
+    if (!channel) {
+      setMarketingError('Create or select a channel first.');
+      return;
     }
+    const tpl = marketingTemplate.trim();
+    if (!tpl) {
+      setMarketingError('Select or enter an approved Meta WhatsApp template identifier.');
+      return;
+    }
+    const title = (marketingCampaign.trim() || `${channel.name} Broadcast`).slice(0, 120);
+    const autoReason = `Start WhatsApp channel messaging for ${channel.name} using template ${tpl}`;
+    setMarketingBusy(true);setMarketingError('');setNotice('');
     try{
-      const source=(await file.text()).replace(/^\uFEFF/,'');
-      if(isVcf){
-        const unfolded=source.replace(/\r\n[ \t]/g,'').replace(/\n[ \t]/g,'');
-        const blocks=unfolded.split(/BEGIN:VCARD/i).slice(1);
-        const seen=new Set<string>();
-        const parsed:ImportedContact[]=[];
-        for(const block of blocks){
-          let fn='';let org='';const phones:string[]=[];
-          for(const rawLine of block.split(/\r?\n/)){
-            const line=rawLine.trim();
-            if(!line||/^END:VCARD$/i.test(line))continue;
-            const colon=line.indexOf(':');
-            if(colon<0)continue;
-            const key=line.slice(0,colon).toUpperCase();
-            const val=line.slice(colon+1).trim();
-            if(!val)continue;
-            if(key==='FN'||key.startsWith('FN;'))fn=val;
-            else if(key==='ORG'||key.startsWith('ORG;'))org=val.replace(/;/g,' ').trim();
-            else if(key==='TEL'||key.startsWith('TEL;'))phones.push(val);
-          }
-          const displayName=(fn||org||'Contact').slice(0,120);
-          for(const rawPhone of phones){
-            let digits=rawPhone.replace(/[^\d]/g,'');
-            if(digits.startsWith('00'))digits=digits.slice(2);
-            if(digits.length===11&&digits.startsWith('0'))digits=digits.slice(1);
-            if(digits.length===10&&/^[6-9]/.test(digits))digits='91'+digits;
-            if(digits.length<8||digits.length>15||digits.startsWith('0'))continue;
-            const e164='+'+digits;
-            if(seen.has(e164))continue;
-            seen.add(e164);
-            parsed.push({phone:e164,name:displayName});
-            if(parsed.length>=1000)break;
-          }
-          if(parsed.length>=1000)break;
-        }
-        if(parsed.length===0)throw new Error('No valid phone numbers found in this vCard (.vcf) file.');
-        setMarketingCsv(parsed);
-        return;
+      const created = await apiClient.post('/api/control-center/marketing/campaigns', {
+        segment_id: channel.id,
+        name: title,
+        template: tpl,
+        reason: autoReason,
+      });
+      const campaignId = String(created.data.id);
+      await apiClient.post('/api/control-center/marketing/campaigns/' + encodeURIComponent(campaignId) + '/approve', {
+        reason: autoReason,
+      });
+      if (marketing?.send_enabled) {
+        const launched = await apiClient.post('/api/control-center/marketing/campaigns/' + encodeURIComponent(campaignId) + '/launch', {
+          reason: autoReason,
+        });
+        setNotice(`Messaging started for "${channel.name}" (${launched.data?.queued ?? channel.members} contacts queued; STOP opt-outs auto-blocked).`);
+      } else {
+        setNotice(`Campaign "${title}" created & Meta template verified. Live sending is currently paused by backend release policy (ADMIN_MARKETING_SEND_ENABLED).`);
       }
-      const records:string[][]=[];let record:string[]=[];let field='';let quoted=false;
-      for(let i=0;i<source.length;i++){
-        const char=source[i];
-        if(char==='"'){
-          if(quoted&&source[i+1]==='"'){field+='"';i++;}else{quoted=!quoted;}
-        }else if(char===','&&!quoted){record.push(field);field='';}
-        else if((char==='\n'||char==='\r')&&!quoted){
-          record.push(field);field='';
-          if(record.some(v=>v.trim()))records.push(record);
-          record=[];if(char==='\r'&&source[i+1]==='\n')i++;
-        }else{field+=char;}
-      }
-      if(quoted)throw new Error('CSV contains an unclosed quoted field.');
-      record.push(field);if(record.some(v=>v.trim()))records.push(record);
-      const headers=records.shift()?.map(v=>v.trim().toLowerCase())||[];
-      if(headers.length!==2||headers[0]!=='phone'||headers[1]!=='name')
-        throw new Error('CSV headers must be exactly phone,name.');
-      if(records.length===0||records.length>1000)throw new Error('Use between 1 and 1,000 contact rows per file.');
-      if(records.some(r=>r.length!==2||!r[0].trim()||r[0].length>40||r[1].length>120))
-        throw new Error('Every row must contain a valid phone field and an optional name.');
-      setMarketingCsv(records.map(r=>({phone:r[0].trim(),name:r[1].trim()})));
+      setMarketingCampaign('');
+      await loadMarketing();
     }catch(e){setMarketingError(errorMessage(e));}
-  }
-  async function saveMarketing(action:'segment'|'contacts'|'draft') {
-    if(!(/^[0-9]{6}$/).test(marketingCode.trim())||marketingReason.trim().length<10){
-      setMarketingError('A six-digit authenticator code and 10-character audit reason are required.');return;
-    }
-    if(action!=='segment'&&!marketingSegment){
-      setMarketingError('Create a channel and open it before uploading contacts or saving drafts.');return;
-    }
-    if(action==='contacts'&&!marketingCsv.length){
-      setMarketingError('Import a validated vCard (.vcf) or CSV file before submitting.');return;
-    }
-    setMarketingBusy(true);setMarketingError('');
-    try{
-      await apiClient.post('/api/control-center/step-up',{code:marketingCode.trim()});
-      if(action==='segment'){
-        const created=await apiClient.post('/api/control-center/marketing/segments',{name:marketingGroup,reason:marketingReason});
-        setMarketingSegment(String(created.data.id));setMarketingCsv([]);setMarketingGroup('');
-      }else if(action==='contacts'){
-        await apiClient.post('/api/control-center/marketing/contacts/import',{
-          segment_id:marketingSegment,contacts:marketingCsv,reason:marketingReason
-        });
-        setMarketingCsv([]);
-      }else{
-        await apiClient.post('/api/control-center/marketing/campaigns',{
-          segment_id:marketingSegment,name:marketingCampaign,
-          template:marketingTemplate,reason:marketingReason
-        });
-        setMarketingCampaign('');setMarketingTemplate('');
-      }
-      setMarketingCode('');setMarketingReason('');
-      setNotice(action==='segment'
-        ? 'Channel created. You can now upload a contact file into this channel.'
-        : action==='contacts'
-          ? 'Contact file imported into your channel. No messages sent or consent granted.'
-          : 'Campaign draft saved. No messages sent.');
-      await loadMarketing();
-      if(action==='contacts')await refreshMarketingContacts();
-    }catch(e){setMarketingCode('');setMarketingError(errorMessage(e));}
     finally{setMarketingBusy(false);}
   }
 
-  // The contact list is private to the signed-in administrator and selected
-  // channel. Ignore old in-flight responses on role/session/channel changes.
-  useEffect(()=>{
-    let active=true;
-    setMarketingContacts([]);
-    setMarketingConsentPhone('');
-    if(stage!=='authenticated'||user?.role!=='central_admin'||!showMarketing||!marketingSegment)return ()=>{active=false;};
-    setMarketingContactsLoading(true);
-    apiClient.get('/api/control-center/marketing/contacts?segment_id='+encodeURIComponent(marketingSegment))
-      .then(response=>{if(active)setMarketingContacts(response.data?.contacts||[]);})
-      .catch(e=>{if(active)setMarketingError(errorMessage(e));})
-      .finally(()=>{if(active)setMarketingContactsLoading(false);});
-    return ()=>{active=false;};
-  },[stage,user?.role,showMarketing,marketingSegment]);
-
-  async function refreshMarketingContacts(){
-    if(!marketingSegment)return;
-    const response=await apiClient.get('/api/control-center/marketing/contacts?segment_id='+encodeURIComponent(marketingSegment));
-    setMarketingContacts(response.data?.contacts||[]);
-  }
-  async function recordMarketingConsent(){
-    if(!marketingConsentPhone||!marketingContacts.some(item=>item.phone===marketingConsentPhone)){
-      setMarketingError('Select a contact from this channel.');return;
-    }
-    if(!/^[0-9]{6}$/.test(marketingCode.trim())||marketingReason.trim().length<10||marketingConsentEvidence.trim().length<12){
-      setMarketingError('A fresh six-digit authenticator code, 10-character reason, and 12-character independent consent evidence are required.');return;
-    }
-    if(marketingConsentStatus==='OPTED_IN'&&marketingConsentSource==='customer_opt_out'){
-      setMarketingError('An opt-out source cannot establish consent.');return;
-    }
-    setMarketingBusy(true);setMarketingError('');
+  async function cancelMarketingCampaign(id:string) {
+    setMarketingBusy(true);setMarketingError('');setNotice('');
     try{
-      await apiClient.post('/api/control-center/step-up',{code:marketingCode.trim()});
-      await apiClient.post('/api/control-center/marketing/contacts/consent',{
-        phone:marketingConsentPhone,status:marketingConsentStatus,source:marketingConsentSource,
-        evidence:marketingConsentEvidence.trim(),reason:marketingReason.trim()
+      await apiClient.post('/api/control-center/marketing/campaigns/' + encodeURIComponent(id) + '/cancel', {
+        reason: 'Operator cancelled marketing campaign from Marketing CRM',
       });
-      setMarketingCode('');setMarketingReason('');setMarketingConsentEvidence('');
-      setNotice('Contact consent decision saved with audit evidence. No messages sent.');
-      await loadMarketing();await refreshMarketingContacts();
-    }catch(e){setMarketingCode('');setMarketingError(errorMessage(e));}
-    finally{setMarketingBusy(false);}
-  }
-  async function decideMarketingCampaign(id:string,action:'approve'|'launch'|'cancel'){
-    if(!/^[0-9]{6}$/.test(marketingCode.trim())||marketingReason.trim().length<10){
-      setMarketingError('Enter a fresh six-digit authenticator code and audit reason (at least 10 characters).');return;
-    }
-    if(action==='launch'){
-      if(!marketing?.send_enabled){setMarketingError('Production campaign sending is disabled on this backend.');return;}
-      if(!window.confirm('Send this approved campaign only to independently opted-in contacts? Queued messages cannot be recalled after Meta accepts them.'))return;
-    }
-    setMarketingBusy(true);setMarketingError('');
-    try{
-      await apiClient.post('/api/control-center/step-up',{code:marketingCode.trim()});
-      await apiClient.post('/api/control-center/marketing/campaigns/'+encodeURIComponent(id)+'/'+action,{
-        reason:marketingReason.trim()
-      });
-      setMarketingCode('');setMarketingReason('');
-      setNotice(action==='approve'?'Meta-approved template confirmed; no messages sent.'
-        :action==='launch'?'Campaign queued for independently consented contacts; delivery not yet confirmed.'
-        :'Campaign cancellation recorded. Messages already accepted by Meta cannot be recalled.');
+      setNotice('Campaign cancelled. Messages already accepted by Meta cannot be recalled.');
       await loadMarketing();
-    }catch(e){setMarketingCode('');setMarketingError(errorMessage(e));}
+    }catch(e){setMarketingError(errorMessage(e));}
     finally{setMarketingBusy(false);}
   }
 
@@ -748,15 +611,13 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   }
 
   async function updateAutomationPolicy(template:NativeAutomationTemplate,published:boolean,paused:boolean) {
-    if (!permissions.includes('automation.manage') || !automationCode.trim()) {
-      setError('Automation management permission and a fresh authenticator code are required.');
+    if (!permissions.includes('automation.manage')) {
+      setError('Automation management permission is required.');
       return;
     }
     if (!paused && !window.confirm('Resume this workflow for all opted-in plants?')) return;
     setBusy(true);setError('');setNotice('');
     try {
-      await apiClient.post('/api/control-center/step-up',{code:automationCode.trim()});
-      setAutomationCode('');
       await apiClient.post('/api/control-center/automation/templates/'+encodeURIComponent(template.key)+'/policy',
         {published,globally_paused:paused});
       setNotice('Automation policy updated and audited.');
@@ -766,8 +627,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   }
 
   async function updateAutomationConditions() {
-    if (!permissions.includes('automation.manage') || !automationCode.trim()) {
-      setError('Automation management permission and a fresh authenticator code are required.');
+    if (!permissions.includes('automation.manage')) {
+      setError('Automation management permission is required.');
       return;
     }
     const selected=automationTemplates.find(item=>item.key===automationKey);
@@ -789,8 +650,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     }
     setBusy(true);setError('');setNotice('');
     try {
-      await apiClient.post('/api/control-center/step-up',{code:automationCode.trim()});
-      setAutomationCode('');
       await apiClient.put('/api/control-center/automation/templates/'+encodeURIComponent(automationKey)+'/conditions',{
         conditions:{min_quantity_m3:min,max_quantity_m3:max,grade_in:grades}
       });
@@ -801,15 +660,13 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   }
 
   async function retryNativeAutomationJob(job:string) {
-    if (!permissions.includes('automation.manage') || !automationCode.trim()) {
-      setError('Automation management permission and a fresh authenticator code are required.');
+    if (!permissions.includes('automation.manage')) {
+      setError('Automation management permission is required.');
       return;
     }
     if (!window.confirm('Requeue this dead-letter job under current live security rules?')) return;
     setBusy(true);setError('');setNotice('');
     try {
-      await apiClient.post('/api/control-center/step-up',{code:automationCode.trim()});
-      setAutomationCode('');
       await apiClient.post('/api/control-center/automation/jobs/'+encodeURIComponent(job)+'/requeue');
       setNotice('Dead-letter job requeued for authorization checks.');
       await loadNativeAutomation();
@@ -827,10 +684,10 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
 
   async function loadWorkspace(kind:string,offset=0) {
     setBusy(true);setError('');setWorkspace(kind);setRecords([]);setWorkspaceOffset(offset);
-    setOrderReviewSelection('');setOrderReviewCode('');setOrderReviewNote('');
+    setOrderReviewSelection('');setOrderReviewNote('');
     setWorkspaceLoading(true);setWorkspaceError('');
     setSupportCase(null);setSupportAlerts([]);setSupportAlertsLoaded(false);
-    setSupportReply('');setSupportInternal(false);setSupportStepUp('');
+    setSupportReply('');setSupportInternal(false);
     setServiceAssignees([]);setServiceAssignment({});
     try {
       const prefix=user?.role==='authority'?'/api/authority/collections/':'/api/control-center/collections/';
@@ -864,14 +721,12 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     finally{setBusy(false);}
   }
   async function decidePlantProfile(plant:string,section:string,approve:boolean){
-    if(!plantProfileCode.trim()||(!approve && plantProfileReason.trim().length<10)){
-      setError('Enter a current authenticator code and a reason of at least 10 characters for rejection.');
+    if(!approve && plantProfileReason.trim().length<10){
+      setError('Enter a reason of at least 10 characters for rejection.');
       return;
     }
     setBusy(true);setError('');
     try{
-      await apiClient.post('/api/control-center/step-up',{code:plantProfileCode.trim()});
-      setPlantProfileCode('');
       await apiClient.post('/api/control-center/plants/'+encodeURIComponent(plant)+'/profile/'+encodeURIComponent(section)+'/decision',
         {approve,reason:plantProfileReason.trim()||'Certificate and plant details checked by administrator.'});
       setNotice(approve?'Published after admin review.':'Revision rejected with feedback.');
@@ -903,24 +758,17 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     catch(e){setError(errorMessage(e));}finally{setBusy(false);}
   }
   async function ownerAction(path:string,body:Record<string,unknown>){
-    if(ownerReason.trim().length<10 || !ownerCode.trim()){setError('Enter a reason and a fresh authenticator code.');return;}
+    if(ownerReason.trim().length<10){setError('Enter a reason (10+ characters).');return;}
     setBusy(true);setError('');
     try{
-      await apiClient.post('/api/control-center/step-up',{code:ownerCode.trim()});setOwnerCode('');
       await apiClient.post(path,{...body,reason:ownerReason.trim()});
       setNotice('Plant Owner action recorded and audited.');setOwnerReason('');await loadOwnerRequests();
     }catch(e){setError(errorMessage(e));}finally{setBusy(false);}
   }
 
   async function recordRfqOutreach(id:string, status:'INVITATION_SHARED'|'CONTACTED'|'DECLINED') {
-    if (!rfqOutreachCode.trim()) {
-      setError('Enter a fresh authenticator code before recording supplier outreach.');
-      return;
-    }
     setBusy(true); setError(''); setNotice('');
     try {
-      await apiClient.post('/api/control-center/step-up', { code:rfqOutreachCode.trim() });
-      setRfqOutreachCode('');
       await apiClient.patch('/api/control-center/rmc-rfq-leads/'+encodeURIComponent(id)+'/outreach',{
         outreach_status:status, notes:rfqOutreachNotes[id]||null
       });
@@ -943,7 +791,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   }
 
   async function openSupportCase(caseId:string,alertId?:string) {
-    setBusy(true);setError('');setSupportReply('');setSupportInternal(false);setSupportStepUp('');
+    setBusy(true);setError('');setSupportReply('');setSupportInternal(false);
     try {
       const response=await apiClient.get('/api/assistant/support/staff/cases/'+encodeURIComponent(caseId));
       setSupportCase(response.data?.case||null);
@@ -974,58 +822,53 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     if(!supportCase?.id||!permissions.includes('support.manage'))return;
     setBusy(true);setError('');
     try {
-      if(!/^[0-9]{6}$/.test(supportStepUp.trim()))throw new Error('Enter a current authenticator code.');
-      await apiClient.post('/api/control-center/step-up',{code:supportStepUp.trim()});
       await apiClient.post('/api/assistant/support/staff/cases/'+encodeURIComponent(String(supportCase.id))+'/status',{status});
-      setSupportStepUp('');setNotice('Support case status updated and audited.');
+      setNotice('Support case status updated and audited.');
       const response=await apiClient.get('/api/assistant/support/staff/cases/'+encodeURIComponent(String(supportCase.id)));
       setSupportCase(response.data?.case||null);
-    } catch(err){setError(errorMessage(err));setSupportStepUp('');}
+    } catch(err){setError(errorMessage(err));}
     finally {setBusy(false);}
   }
 
   async function decidePlantOrderRequest(outcome: 'await_plant' | 'approve_quotation' | 'decline') {
-    if (!orderReviewSelection || orderReviewNote.trim().length < 10 || !/^[0-9]{6}$/.test(orderReviewCode)) return;
+    if (!orderReviewSelection || orderReviewNote.trim().length < 10) return;
     setBusy(true);setError('');
     try {
-      await apiClient.post('/api/control-center/step-up',{code:orderReviewCode});
       await apiClient.post('/api/control-center/plant-order-requests/'+encodeURIComponent(orderReviewSelection)+'/decision',{
         outcome, note:orderReviewNote.trim(),
       });
       await loadWorkspace('plant_order_requests',workspaceOffset);
       setNotice('Plant order request updated.');
     } catch (err) {setError(errorMessage(err));}
-    finally {setOrderReviewCode('');setBusy(false);}
+    finally {setBusy(false);}
   }
 
   async function assignServiceEnquiry(id:string, assignee:string) {
-    if(serviceReason.trim().length<10||!/^[0-9]{6}$/.test(serviceStepUp.trim())) return;
+    if(serviceReason.trim().length<10) return;
     setBusy(true);setError('');
     try {
-      await apiClient.post('/api/control-center/step-up',{code:serviceStepUp.trim()});
       await apiClient.patch('/api/control-center/service-enquiries/'+encodeURIComponent(id)+'/assignment',{
         assignee:assignee||null, reason:serviceReason.trim(),
       });
       await loadWorkspace('service_enquiries',workspaceOffset);
       setServiceReason('');setNotice('Service enquiry assignment updated.');
     } catch(err){setError(errorMessage(err));}
-    finally {setServiceStepUp('');setBusy(false);}
+    finally {setBusy(false);}
   }
 
   async function updateServiceEnquiry(id:string,status:string) {
     if(!permissions.includes('support.manage'))return;
     setBusy(true);setError('');
     try {
-      if(serviceReason.trim().length<10||!/^[0-9]{6}$/.test(serviceStepUp.trim()))
-        throw new Error('Enter an audit reason (10+ characters) and a fresh authenticator code.');
-      await apiClient.post('/api/control-center/step-up',{code:serviceStepUp.trim()});
+      if(serviceReason.trim().length<10)
+        throw new Error('Enter an audit reason (10+ characters).');
       await apiClient.patch('/api/admin/service-enquiries/'+encodeURIComponent(id)+'/status',{
         status,reason:serviceReason.trim(),
       });
-      setServiceStepUp('');setServiceReason('');setNotice('Service enquiry status updated.');
+      setServiceReason('');setNotice('Service enquiry status updated.');
       const response=await apiClient.get('/api/control-center/collections/service_enquiries',{params:{limit:25,offset:workspaceOffset}});
       setRecords(response.data?.items||[]);
-    }catch(err){setError(errorMessage(err));setServiceStepUp('');}
+    }catch(err){setError(errorMessage(err));}
     finally{setBusy(false);}
   }
 
@@ -1041,53 +884,49 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   async function saveAuthorityAccount(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();setBusy(true);setError('');
     try {
-      if (!authorityEmail.trim() || !authorityName.trim() || authorityReason.trim().length<10
-        || !/^[0-9]{6}$/.test(authorityAdminCode.trim())) {
-        throw new Error('Provide approved email, full name, an audit reason (10+ characters), and a current six-digit authenticator code.');
+      if (!authorityEmail.trim() || !authorityName.trim() || authorityReason.trim().length<10) {
+        throw new Error('Provide approved email, full name, and an audit reason (10+ characters).');
       }
-      await apiClient.post('/api/control-center/step-up',{code:authorityAdminCode.trim()});
       await apiClient.post('/api/control-center/authority-access',{
         email:authorityEmail.trim().toLowerCase(), full_name:authorityName.trim(),
         enabled:authorityEnabled,permissions:authorityGrants,reason:authorityReason.trim(),
       });
-      setAuthorityAdminCode('');setAuthorityReason('');
+      setAuthorityReason('');
       setNotice('Authority access saved. Previous sessions were revoked.');
       const response=await apiClient.get('/api/control-center/authority-access');
       setAuthorityAccounts(response.data?.accounts||[]);
-    } catch(err) {setError(errorMessage(err));setAuthorityAdminCode('');}
+    } catch(err) {setError(errorMessage(err));}
     finally {setBusy(false);}
   }
 
   async function reviewCentralKyc(customerId:string, decision:'approve'|'reject'|'reset') {
     setBusy(true);setError('');
     try {
-      if (!/^[0-9]{6}$/.test(centralKycCode.trim()) || centralKycReason.trim().length<10) {
-        throw new Error('A current six-digit authenticator code and specific reason (10+ characters) are required.');
+      if (centralKycReason.trim().length<10) {
+        throw new Error('A specific reason (10+ characters) is required.');
       }
-      await apiClient.post('/api/control-center/step-up',{code:centralKycCode.trim()});
       await apiClient.post('/api/control-center/customers/'+encodeURIComponent(customerId)+'/kyc/'+decision,
         {reason:centralKycReason.trim()});
-      setCentralKycCode('');setCentralKycReason('');
+      setCentralKycReason('');
       setNotice('Central Admin KYC decision recorded in the audit log.');
       const response=await apiClient.get('/api/control-center/collections/kyc',{params:{limit:25,offset:0}});
       setRecords(response.data?.items||[]);setWorkspaceOffset(0);
-    } catch(err) {setError(errorMessage(err));setCentralKycCode('');}
+    } catch(err) {setError(errorMessage(err));}
     finally {setBusy(false);}
   }
 
   async function reviewAuthorityKyc(customerId:string, approve:boolean) {
     setBusy(true);setError('');
     try {
-      if (!/^[0-9]{6}$/.test(authorityReviewCode.trim()) || authorityReviewReason.trim().length<10 || authorityReviewReason.trim().length>500)
-        throw new Error('Enter a fresh six-digit authenticator code and a specific reason (10-500 characters).');
-      await apiClient.post('/api/authority/auth/step-up',{code:authorityReviewCode.trim()});
+      if (authorityReviewReason.trim().length<10 || authorityReviewReason.trim().length>500)
+        throw new Error('Enter a specific reason (10-500 characters).');
       await apiClient.post('/api/staff/customers/'+encodeURIComponent(customerId)+'/kyc/'+(approve?'approve':'reject'),
         {reason:authorityReviewReason.trim()});
-      setAuthorityReviewCode('');setAuthorityReviewReason('');
+      setAuthorityReviewReason('');
       setNotice('KYC decision recorded in the audit log.');
       const response=await apiClient.get('/api/authority/collections/kyc',{params:{limit:25,offset:0}});
       setRecords(response.data?.items||[]);setWorkspaceOffset(0);
-    } catch(err) {setError(errorMessage(err));setAuthorityReviewCode('');}
+    } catch(err) {setError(errorMessage(err));}
     finally {setBusy(false);}
   }
 
@@ -1436,11 +1275,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                           {supportInternal?'Save internal note':'Send support reply'}</button>
                       </>}
                       {permissions.includes('support.manage') && <>
-                        <label>Fresh authenticator code for status change<input type="password" inputMode="numeric" maxLength={6}
-                          value={supportStepUp} onChange={e=>setSupportStepUp(e.target.value)} style={inputStyle} disabled={busy}/></label>
                         <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
                           {['OPEN','IN_PROGRESS','RESOLVED','CLOSED'].filter(x=>x!==supportCase.status).map(status=>
-                            <button type="button" key={status} disabled={busy||supportStepUp.length!==6}
+                            <button type="button" key={status} disabled={busy}
                               style={{...buttonStyle,width:'auto',background:'var(--tm-raised)',color:'var(--tm-text)'}} onClick={()=>void updateSupportStatus(status)}>{status.replace('_',' ')}</button>)}
                         </div>
                       </>}
@@ -1906,10 +1743,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                           <input value={govReason} minLength={10} maxLength={500} onChange={e=>setGovReason(e.target.value)}
                             style={inputStyle} disabled={govBusy} placeholder="Explain the decision and evidence"/>
                         </label>
-                        <label style={{fontSize:12}}>Plant governance authenticator code
-                          <input type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6}
-                            value={govCode} onChange={e=>setGovCode(e.target.value)} style={inputStyle} disabled={govBusy}/>
-                        </label>
                         <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
                           <button type="button" disabled={govBusy||!permissions.includes('order.view')}
                             onClick={()=>void savePlantGovernance('intake')} style={{...buttonStyle,width:'auto',marginTop:0}}>
@@ -1970,8 +1803,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   <div>
                     <h2 style={{margin:0,fontSize:19}}>Marketing & Broadcast Center</h2>
                     <p style={{fontSize:12,color:'var(--tm-muted)',margin:'4px 0 0'}}>
-                      Create your own channels first, then upload contacts into the channel you choose.
-                      These are internal TrackMyRMC contact channels, not WhatsApp Channels or chat groups.
+                      2-step WhatsApp broadcast: Step 1 create a channel &amp; import your <code>.vcf</code> contacts, Step 2 start messaging immediately (<code>STOP</code> replies are auto-blocked).
                     </p>
                   </div>
                 </div>
@@ -1986,20 +1818,14 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,115px),1fr))',gap:8,marginTop:12}}>
                       {([
                         ['Stored contacts',marketing.contacts.all],
-                        ['Opted in (recorded)',marketing.contacts.opted_in],
-                        ['Consent unverified',marketing.contacts.unverified],
-                        ['Opted out',marketing.contacts.opted_out]
+                        ['Ready to message',marketing.contacts.opted_in],
+                        ['Opted out (STOP)',marketing.contacts.opted_out]
                       ] as const).map(([key,value])=><div key={key}
                         style={{border:'1px solid var(--tm-border)',borderRadius:9,padding:10,background:'var(--tm-raised)'}}>
                         <div style={{fontSize:11,color:'var(--tm-muted)'}}>{key}</div>
                         <strong style={{fontSize:20}}>{value}</strong>
                       </div>)}
                     </div>
-                    <p style={{fontSize:12,color:'var(--tm-warning-text)',margin:'10px 0'}}>
-                      vCard (.vcf) and CSV imports never establish marketing consent. {marketing.send_enabled
-                        ? 'Live campaign worker enabled; an operator must separately approve and launch each consent-reviewed campaign.'
-                        : 'Live campaign sending disabled by release policy. Approvals can be prepared but launching is blocked.'}
-                    </p>
 
                     <div style={{marginTop:14}}>
                       <MarketingVcfChannel
@@ -2010,41 +1836,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       />
                     </div>
 
-                    <section aria-label="Create custom marketing channel"
-                      style={{border:'1px solid var(--tm-border)',borderRadius:10,padding:13,marginTop:14,display:'grid',gap:10}}>
-                      <h3 style={{margin:0,fontSize:17}}>1. Create Channel</h3>
-                      <p style={{margin:0,fontSize:12,color:'var(--tm-muted)'}}>
-                        No preset groups. Enter the channel name you want; create as many named channels as required.
-                        Each channel supports at most 1,000 unique contacts.
-                      </p>
-                      <label style={{fontSize:12}}>Channel name
-                        <input aria-label="New channel name" value={marketingGroup} maxLength={100}
-                          onChange={e=>setMarketingGroup(e.target.value)} style={inputStyle}
-                          placeholder="Enter your preferred channel name"/>
-                      </label>
-                      <label style={{fontSize:12}}>Audit reason for this change
-                        <input aria-label="Marketing audit reason" value={marketingReason} maxLength={500}
-                          onChange={e=>setMarketingReason(e.target.value)} style={inputStyle}
-                          placeholder="Reason for creating or updating your channel"/>
-                      </label>
-                      <label style={{fontSize:12}}>Marketing CRM authenticator code
-                        <input aria-label="Marketing CRM authenticator code" type="password"
-                          inputMode="numeric" maxLength={6} pattern="[0-9]{6}"
-                          value={marketingCode} onChange={e=>setMarketingCode(e.target.value)} style={inputStyle}/>
-                      </label>
-                      <button type="button" disabled={marketingBusy||marketingGroup.trim().length<3}
-                        onClick={()=>void saveMarketing('segment')} style={{...buttonStyle,marginTop:0}}>
-                        Create Channel
-                      </button>
-                    </section>
-
                     <section aria-label="Your marketing channels" style={{marginTop:16}}>
                       <h3 style={{fontSize:17,margin:'0 0 8px'}}>Your Channels</h3>
-                      <p style={{fontSize:12,color:'var(--tm-muted)',margin:'0 0 10px'}}>
-                        To add contacts to a channel created earlier, select that channel below.
-                        No channel is selected automatically.
-                      </p>
-                      {!marketing.segments.length&&<p>No channels created yet. Start with Create Channel above.</p>}
+                      {!marketing.segments.length&&<p style={{fontSize:13,color:'var(--tm-muted)'}}>No channels created yet. Use Step 1 above to create your first channel and import a .vcf file.</p>}
                       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,200px),1fr))',gap:9}}>
                         {marketing.segments.map(channel=><article key={channel.id}
                           style={{padding:12,borderRadius:9,border:'1px solid '+(marketingSegment===channel.id?'var(--tm-orange-action)':'var(--tm-border)'),
@@ -2054,122 +1848,78 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                             {channel.members} / 1,000 contacts
                           </p>
                           <button type="button" disabled={marketingBusy} aria-label={'Open channel '+channel.name}
-                            onClick={()=>{setMarketingSegment(channel.id);setMarketingCsv([]);setMarketingError('');}}
+                            onClick={()=>{setMarketingSegment(channel.id);setMarketingError('');}}
                             style={{...buttonStyle,marginTop:4,padding:'9px 12px'}}>
-                            {marketingSegment===channel.id?'Channel selected':'Open Channel'}
+                            {marketingSegment===channel.id?'Channel selected':'Select Channel'}
                           </button>
                         </article>)}
                       </div>
                     </section>
 
-                    {marketingSegment&&marketing.segments.some(channel=>channel.id===marketingSegment)&&
-                      <section aria-label="Selected channel contact import"
-                        style={{borderTop:'1px solid var(--tm-border)',marginTop:16,paddingTop:14,display:'grid',gap:10}}>
-                        <h3 style={{fontSize:17,margin:0}}>
-                          2. Upload Contact File — {marketing.segments.find(channel=>channel.id===marketingSegment)?.name}
-                        </h3>
-                        <p style={{fontSize:12,color:'var(--tm-muted)',margin:0}}>
-                          Upload a phone/Google Contacts vCard (<code>.vcf</code>) or CSV (<code>phone,name</code>) file
-                          into this channel. Maximum 1,000 unique contacts per channel; repeated numbers are deduplicated automatically.
-                        </p>
-                        <label style={{fontSize:12}}>Choose contact file (.vcf or .csv)
-                          <input aria-label="Channel contact file" type="file" accept=".vcf,.vcard,text/vcard,text/x-vcard,.csv,text/csv" style={inputStyle}
-                            disabled={marketingBusy}
-                            onChange={e=>{
-                              const selected=e.currentTarget.files?.[0];
-                              e.currentTarget.value='';
-                              void parseMarketingCsv(selected);
-                            }}/>
-                        </label>
-                        <p style={{fontSize:12,color:'var(--tm-muted)',margin:0}}>
-                          {marketingCsv.length} validated contact rows ready to import into this channel.
-                          Uploads do not change marketing opt-in status.
-                        </p>
-                        <button type="button" disabled={marketingBusy||marketingCsv.length===0}
-                          onClick={()=>void saveMarketing('contacts')}
-                          style={{...buttonStyle,marginTop:0}}>
-                          Import Contact File into Channel
-                        </button>
-                        <h3 style={{fontSize:17,margin:'12px 0 0'}}>3. Prepare Campaign Draft (optional)</h3>
-                        <label style={{fontSize:12}}>Draft campaign title
-                          <input value={marketingCampaign} maxLength={120}
-                            onChange={e=>setMarketingCampaign(e.target.value)}
-                            style={inputStyle} placeholder="Enter campaign title"/>
-                        </label>
-                        <label style={{fontSize:12}}>Proposed WhatsApp template identifier
-                          <input value={marketingTemplate} maxLength={120}
-                            onChange={e=>setMarketingTemplate(e.target.value)}
-                            style={inputStyle} placeholder="example_update"/>
-                        </label>
-                        <button type="button" disabled={marketingBusy||!marketingCampaign.trim()||!marketingTemplate.trim()}
-                          onClick={()=>void saveMarketing('draft')} style={{...buttonStyle,marginTop:0}}>
-                          Save Campaign Draft — Do Not Send
-                        </button>
-                      </section>
-                    }
+                    {marketingSegment&&marketing.segments.some(channel=>channel.id===marketingSegment)&&(() => {
+                      const activeChannel = marketing.segments.find(channel=>channel.id===marketingSegment)!;
+                      return (
+                        <section aria-label="Start messaging channel"
+                          style={{marginTop:16,padding:14,border:'1px solid var(--tm-orange-action)',borderRadius:12,background:'var(--tm-raised)',display:'grid',gap:10}}>
+                          <div>
+                            <h3 style={{fontSize:17,margin:0}}>
+                              Step 2 — Channel Created: {activeChannel.name} → Start Messaging
+                            </h3>
+                            <p style={{fontSize:12,color:'var(--tm-muted)',margin:'4px 0 0'}}>
+                              {activeChannel.members} contacts ready to message. Any contact who replies <code>STOP</code> is automatically blocked.
+                            </p>
+                          </div>
+                          {marketingTemplates.length>0 && (
+                            <label style={{fontSize:12}}>Approved Meta WhatsApp template
+                              <select aria-label="Select approved WhatsApp template" value={marketingTemplate}
+                                onChange={e=>setMarketingTemplate(e.target.value)} style={inputStyle} disabled={marketingBusy}>
+                                <option value="">Choose an approved template</option>
+                                {marketingTemplates.map(t=><option key={t.name} value={t.name}>
+                                  {t.name}{t.language ? ` (${t.language})` : ''}
+                                </option>)}
+                              </select>
+                            </label>
+                          )}
+                          <label style={{fontSize:12}}>WhatsApp template identifier
+                            <input aria-label="WhatsApp template identifier" value={marketingTemplate} maxLength={120}
+                              onChange={e=>setMarketingTemplate(e.target.value)}
+                              style={inputStyle} placeholder="e.g. rmc_app_promo" disabled={marketingBusy}/>
+                          </label>
+                          <label style={{fontSize:12}}>Campaign title (optional)
+                            <input aria-label="Campaign title" value={marketingCampaign} maxLength={120}
+                              onChange={e=>setMarketingCampaign(e.target.value)}
+                              style={inputStyle} placeholder={`${activeChannel.name} Broadcast`} disabled={marketingBusy}/>
+                          </label>
+                          <button type="button" disabled={marketingBusy||!marketingTemplate.trim()||activeChannel.members===0}
+                            onClick={()=>void startChannelMessaging()} style={{...buttonStyle,marginTop:2}}>
+                            {marketingBusy ? 'Starting Messaging…' : 'Start Messaging'}
+                          </button>
+                          {!marketing.send_enabled && (
+                            <p style={{fontSize:12,color:'var(--tm-warning-text)',margin:0}}>
+                              Note: Live broadcast worker is currently paused by release policy (<code>ADMIN_MARKETING_SEND_ENABLED</code>); clicking Start Messaging will create and verify your template campaign.
+                            </p>
+                          )}
+                        </section>
+                      );
+                    })()}
 
-                    {marketingSegment&&<section aria-label="Selected channel marketing consent" style={{marginTop:16,padding:12,border:'1px solid var(--tm-border)',borderRadius:10}}>
-                      <h3 style={{fontSize:16,margin:'0 0 8px'}}>4. Record independently verified marketing consent</h3>
-                      <p style={{fontSize:12,color:'var(--tm-muted)'}}>Imported phone numbers have no permission to receive promotions. Record an actual customer request or opt-out; never infer consent from an import.</p>
-                      {marketingContactsLoading&&<p role="status">Loading channel contacts…</p>}
-                      <label style={{fontSize:12}}>Contact
-                        <select aria-label="Marketing consent contact" value={marketingConsentPhone} onChange={e=>setMarketingConsentPhone(e.target.value)} style={inputStyle}>
-                          <option value="">Select a channel contact</option>
-                          {marketingContacts.map(contact=><option key={contact.id} value={contact.phone}>
-                            {contact.name||contact.phone} · {contact.phone} · {contact.consent_status}
-                          </option>)}
-                        </select>
-                      </label>
-                      <label style={{fontSize:12}}>Customer decision
-                        <select aria-label="Marketing consent decision" value={marketingConsentStatus}
-                          onChange={e=>{const status=e.target.value as 'OPTED_IN'|'OPTED_OUT';setMarketingConsentStatus(status);setMarketingConsentSource(status==='OPTED_IN'?'signed_form':'customer_opt_out');}}
-                          style={inputStyle}>
-                          <option value="OPTED_OUT">Opted out / revoke</option>
-                          <option value="OPTED_IN">Explicitly opted in</option>
-                        </select>
-                      </label>
-                      <label style={{fontSize:12}}>Evidence source
-                        <select aria-label="Marketing consent source" value={marketingConsentSource} onChange={e=>setMarketingConsentSource(e.target.value)} style={inputStyle}>
-                          <option value="customer_checkbox">Customer checkbox</option>
-                          <option value="signed_form">Signed form</option>
-                          <option value="recorded_customer_request">Recorded customer request</option>
-                          <option value="whatsapp_explicit_opt_in">Explicit WhatsApp opt-in</option>
-                          {marketingConsentStatus==='OPTED_OUT'&&<option value="customer_opt_out">Customer opt-out</option>}
-                        </select>
-                      </label>
-                      <label style={{fontSize:12}}>Private consent / opt-out evidence (12–500 characters)
-                        <textarea aria-label="Marketing consent evidence" value={marketingConsentEvidence}
-                          maxLength={500} onChange={e=>setMarketingConsentEvidence(e.target.value)}
-                          style={inputStyle} rows={2} placeholder="Reference to the customer's recorded preference (no OTP, document contents or credentials)"/>
-                      </label>
-                      <p style={{fontSize:12,color:'var(--tm-muted)'}}>Use the authenticator code and audit reason in Create Channel above to record this decision.</p>
-                      <button type="button" disabled={marketingBusy||marketingContactsLoading||!marketingConsentPhone}
-                        onClick={()=>void recordMarketingConsent()} style={{...buttonStyle,marginTop:6}}>
-                        Save Audited Consent Decision — No Send
-                      </button>
-                    </section>}
-                    <h3 style={{fontSize:16,marginBottom:6}}>5. Campaign approval and launch</h3>
-                    <p style={{fontSize:12,color:'var(--tm-muted)'}}>Template approval checks Meta live status; campaign launch requires a separate operator confirmation, fresh MFA, consent records and a production release switch.</p>
-                    {marketing.campaigns.map(draft=><article key={draft.id}
-                      style={{borderTop:'1px solid var(--tm-border)',padding:'9px 0',fontSize:13}}>
-                      <strong>{draft.name}</strong> · {draft.segment}
-                      <div style={{color:'var(--tm-muted)',fontSize:12}}>Template {draft.template} · {draft.status}</div>
-                      <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
-                        {draft.status==='DRAFT'&&<button type="button" disabled={marketingBusy}
-                          onClick={()=>void decideMarketingCampaign(draft.id,'approve')}
-                          style={{...buttonStyle,width:'auto',marginTop:6}}>Approve Verified Meta Template</button>}
-                        {draft.status==='APPROVED'&&marketing.send_enabled&&<button type="button" disabled={marketingBusy}
-                          onClick={()=>void decideMarketingCampaign(draft.id,'launch')}
-                          style={{...buttonStyle,width:'auto',marginTop:6}}>Launch Campaign</button>}
-                        {draft.status==='APPROVED'&&!marketing.send_enabled&&<span style={{color:'var(--tm-warning-text)',fontSize:12}}>
-                          Launch blocked — release gate disabled
-                        </span>}
-                        {['DRAFT','APPROVED','SENDING'].includes(draft.status)&&<button type="button" disabled={marketingBusy}
-                          onClick={()=>void decideMarketingCampaign(draft.id,'cancel')}
-                          style={{...buttonStyle,width:'auto',marginTop:6}}>Cancel Campaign</button>}
-                      </div>
-                    </article>)}
-                    {!marketing.campaigns.length&&<p>No campaigns drafted.</p>}
+                    {marketing.campaigns.length>0 && (
+                      <section aria-label="Recent channel campaigns" style={{marginTop:16}}>
+                        <h3 style={{fontSize:15,margin:'0 0 8px'}}>Recent Campaigns</h3>
+                        {marketing.campaigns.map(draft=><article key={draft.id}
+                          style={{borderTop:'1px solid var(--tm-border)',padding:'9px 0',fontSize:13,display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                          <div>
+                            <strong>{draft.name}</strong> · {draft.segment}
+                            <div style={{color:'var(--tm-muted)',fontSize:12}}>Template {draft.template} · {draft.status}</div>
+                          </div>
+                          {['DRAFT','APPROVED','SENDING'].includes(draft.status)&&<button type="button" disabled={marketingBusy}
+                            onClick={()=>void cancelMarketingCampaign(draft.id)}
+                            style={{...buttonStyle,width:'auto',marginTop:0,padding:'7px 12px',background:'var(--tm-raised)',color:'var(--tm-text)',border:'1px solid var(--tm-border)'}}>
+                            Cancel
+                          </button>}
+                        </article>)}
+                      </section>
+                    )}
                   </>}
                 </>}
               </section>
@@ -2189,11 +1939,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   {!permissions.includes('automation.manage') && <p style={{color:'var(--tm-warning-text)',fontSize:12}}>
                     Read-only access. Automation policy changes require separately approved automation.manage access.
                   </p>}
-                  {permissions.includes('automation.manage') && <>
-                    <label htmlFor="automation-mfa">Fresh authenticator code (required before each change)</label>
-                    <input id="automation-mfa" autoComplete="off" type="password" value={automationCode}
-                      onChange={e=>setAutomationCode(e.target.value)} style={inputStyle}/>
-                  </>}
                   <div style={{display:'grid',gap:10,marginTop:14}}>
                     {automationTemplates.map(template=><div key={template.key} style={{border:'1px solid var(--tm-border)',borderRadius:9,padding:12}}>
                       <strong>{template.label}</strong>
@@ -2265,7 +2010,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       <button type="button" disabled={busy} onClick={()=>{
                         setAuthorityEmail(account.email||'');setAuthorityName(account.full_name||'');
                         setAuthorityEnabled(account.enabled);setAuthorityGrants(account.permissions);
-                        setAuthorityReason('');setAuthorityAdminCode('');
+                        setAuthorityReason('');
                       }} style={{...buttonStyle,width:'auto',background:'var(--tm-raised)',color:'var(--tm-text)'}}>Edit delegation</button>
                     </article>)}
                     {!authorityAccounts.length && <p>No Authority accounts provisioned. Create an approved identity below.</p>}
@@ -2290,9 +2035,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     </fieldset>
                     <label>Reason for access change<input required minLength={10} maxLength={500} value={authorityReason}
                       onChange={e=>setAuthorityReason(e.target.value)} style={inputStyle} disabled={busy}/></label>
-                    <label>Fresh Central Admin authenticator code<input required inputMode="numeric" pattern="[0-9]{6}"
-                      maxLength={6} type="password" value={authorityAdminCode} onChange={e=>setAuthorityAdminCode(e.target.value)}
-                      style={inputStyle} autoComplete="off" disabled={busy}/></label>
                     <button type="submit" disabled={busy} style={buttonStyle}>Save grants and revoke previous sessions</button>
                   </form>
                   <p style={{fontSize:12,color:'var(--tm-muted)'}}>
@@ -2309,8 +2051,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 <button onClick={()=>void loadPlantProfileQueue()} disabled={busy} style={buttonStyle}>Plant Profile · Verification Queue</button>
                 {showPlantProfiles && <section aria-label="Plant profile verification" style={{display:'grid',gap:12,marginTop:12,marginBottom:18}}>
                   <p style={{color:'var(--tm-muted)'}}>Review owner-submitted data and uploaded certificates before publishing. Unapproved information is never exposed to customers.</p>
-                  <label>Fresh authenticator code<input type="password" autoComplete="off" value={plantProfileCode}
-                    onChange={e=>setPlantProfileCode(e.target.value)} style={inputStyle}/></label>
                   <label>Review note / rejection reason<input maxLength={500} value={plantProfileReason}
                     onChange={e=>setPlantProfileReason(e.target.value)} style={inputStyle}/></label>
                   {plantProfileQueue.map(item=>{
@@ -2345,7 +2085,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
               {permissions.includes('plant_owners.manage') && <>
                 <button onClick={()=>void loadOwnerRequests()} disabled={busy} style={buttonStyle}>Plant Owner approvals and access</button>
                 {showOwners && <section aria-label="Plant Owner access controls" style={{display:'grid',gap:12,marginTop:12}}>
-                  <label>Fresh authenticator code<input type="password" autoComplete="off" value={ownerCode} onChange={e=>setOwnerCode(e.target.value)} style={inputStyle}/></label>
                   <label>Reason for privileged change<input maxLength={500} value={ownerReason} onChange={e=>setOwnerReason(e.target.value)} style={inputStyle}/></label>
                   {ownerRequests.map(row=>{
                     const id=String(row.id);const fields=ownerFields[id]||{city:String(row.city||''),state:String(row.state||''),pincode:''};
@@ -2402,7 +2141,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   <section aria-label="Review plant order request" style={{display:'grid',gap:10,marginTop:14}}>
                     <label>Request to review
                       <select value={orderReviewSelection} disabled={busy} style={inputStyle} onChange={event=>{
-                        setOrderReviewSelection(event.target.value);setOrderReviewNote('');setOrderReviewCode('');
+                        setOrderReviewSelection(event.target.value);setOrderReviewNote('');
                       }}>
                         <option value="">Select a pending request</option>
                         {records.filter(row=>['PENDING_ADMIN_REVIEW','AWAITING_PLANT'].includes(String(row.status))).map(row=>
@@ -2412,13 +2151,10 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     {orderReviewSelection && <>
                       <label>Customer-visible note<input value={orderReviewNote} minLength={10} maxLength={500}
                         disabled={busy} onChange={event=>setOrderReviewNote(event.target.value)} style={inputStyle}/></label>
-                      <label>Fresh authenticator code<input value={orderReviewCode} maxLength={6}
-                        type="password" autoComplete="off" inputMode="numeric" disabled={busy}
-                        onChange={event=>setOrderReviewCode(event.target.value.replace(/[^0-9]/g,''))} style={inputStyle}/></label>
                       <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
                         {([['await_plant','Await plant onboarding'],['approve_quotation','Allow customer to request quotation'],['decline','Decline request']] as const).map(([outcome,label])=>
                           <button key={outcome} type="button" style={{...buttonStyle,width:'auto'}}
-                            disabled={busy||orderReviewNote.trim().length<10||orderReviewCode.length!==6}
+                            disabled={busy||orderReviewNote.trim().length<10}
                             onClick={()=>void decidePlantOrderRequest(outcome)}>{label}</button>)}
                       </div>
                     </>}
@@ -2429,7 +2165,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   <section aria-label="Service enquiry approvals" style={{border:'1px solid var(--tm-border)',borderRadius:12,padding:14,marginTop:14,display:'grid',gap:10}}>
                     <h3 style={{fontSize:16}}>Service Enquiry Follow-up</h3>
                     <label>Required audit reason<input maxLength={500} minLength={10} value={serviceReason} onChange={e=>setServiceReason(e.target.value)} style={inputStyle} disabled={busy}/></label>
-                    <label>Fresh authenticator code<input type="password" maxLength={6} value={serviceStepUp} onChange={e=>setServiceStepUp(e.target.value)} style={inputStyle} disabled={busy}/></label>
                     {records.map(row=><div key={String(row.id)} style={{padding:10,border:'1px solid var(--tm-border)',borderRadius:8}}>
                       <strong>{PLANT_ENQUIRY_LABELS[String(row.service_type)] || String(row.service_type||'Service')} · {String(row.status||'NEW')}</strong>
                       <p>{String(row.contact_name||'Contact')} · {String(row.location||'')} · {String(row.id)}</p>
@@ -2447,13 +2182,13 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                           {serviceAssignees.map(person=><option value={person.id} key={person.id}>{person.name}</option>)}
                         </select>
                       </label>
-                      <button type="button" disabled={busy||serviceReason.trim().length<10||serviceStepUp.length!==6
+                      <button type="button" disabled={busy||serviceReason.trim().length<10
                         || (serviceAssignment[String(row.id)] ?? String(row.assigned_to ?? ''))===String(row.assigned_to ?? '')}
                         onClick={()=>void assignServiceEnquiry(String(row.id),serviceAssignment[String(row.id)] ?? '')}
                         style={{...buttonStyle,width:'auto'}}>Save assignment</button>
                       <div style={{display:'flex',gap:7,flexWrap:'wrap'}}>
                         {['CONTACTED','QUOTED','CLOSED'].filter(x=>x!==row.status).map(status=>
-                          <button key={status} type="button" disabled={busy||serviceReason.trim().length<10||serviceStepUp.length!==6}
+                          <button key={status} type="button" disabled={busy||serviceReason.trim().length<10}
                             onClick={()=>void updateServiceEnquiry(String(row.id),status)}
                             style={{...buttonStyle,width:'auto',background:'var(--tm-raised)',color:'var(--tm-text)'}}>{status}</button>)}
                       </div>
@@ -2465,17 +2200,14 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   <p style={{fontSize:12,color:'var(--tm-muted)'}}>Approve only where the backend confirms provider consent and a verified name. Rejection and reset require an audit reason.</p>
                   <label>Reason for review<input required minLength={10} maxLength={500} value={centralKycReason}
                     onChange={e=>setCentralKycReason(e.target.value)} style={inputStyle} disabled={busy}/></label>
-                  <label>Fresh Central Admin authenticator code<input type="password" autoComplete="off" inputMode="numeric"
-                    pattern="[0-9]{6}" maxLength={6} value={centralKycCode} onChange={e=>setCentralKycCode(e.target.value)}
-                    style={inputStyle} disabled={busy}/></label>
                   {records.map(row=><article key={String(row.customer_id)} style={{borderTop:'1px solid var(--tm-border)',padding:12}}>
                     <strong>{String(row.customer||'Customer')}</strong>
                     <p style={{fontSize:12,color:'var(--tm-muted)'}}>Provider-verified name: {String(row.verified_name||'Not confirmed')} · Consent evidence: {row.evidence_verified?'Recorded':'Missing'}</p>
                     <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
-                      <button type="button" disabled={busy||!row.evidence_verified||!row.verified_name||centralKycReason.length<10||centralKycCode.length!==6}
+                      <button type="button" disabled={busy||!row.evidence_verified||!row.verified_name||centralKycReason.length<10}
                         onClick={()=>void reviewCentralKyc(String(row.customer_id),'approve')}
                         style={{...buttonStyle,width:'auto',background:'var(--tm-success-action)',color:'var(--tm-on-status-action)'}}>Approve verified identity</button>
-                      <button type="button" disabled={busy||centralKycReason.length<10||centralKycCode.length!==6}
+                      <button type="button" disabled={busy||centralKycReason.length<10}
                         onClick={()=>void reviewCentralKyc(String(row.customer_id),'reject')}
                         style={{...buttonStyle,width:'auto',background:'var(--tm-danger-action)',color:'var(--tm-on-status-action)'}}>Reject</button>
                     </div>
@@ -2486,9 +2218,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     Unregistered suppliers have not received these enquiries. Use approved, permission-based outreach.
                     Customer details remain private until plant approval and customer reconfirmation.
                   </p>
-                  <label htmlFor="rfq-step-up">Fresh authenticator code to record outreach</label>
-                  <input id="rfq-step-up" value={rfqOutreachCode} onChange={e=>setRfqOutreachCode(e.target.value)}
-                    autoComplete="off" type="password" style={inputStyle} disabled={busy} />
                   <button type="button" disabled={busy} onClick={()=>void shareRmcOnboardingLink()}
                     style={{...buttonStyle,background:'var(--tm-success-action)',color:'var(--tm-on-status-action)'}}>Share or Copy Generic Onboarding Link</button>
                   {records.filter(row=>row.status === 'PENDING_SUPPLIER').map(row=>{
@@ -2604,10 +2333,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   {workspace==='kyc' && permissions.includes('kyc.review') && records.length>0 && (
                     <div style={{marginTop:12,padding:12,border:'1px solid var(--tm-border)',borderRadius:10}}>
                       <h3 style={{fontSize:15}}>Customer verification decisions</h3>
-                      <p style={{fontSize:12,color:'var(--tm-muted)'}}>Review trusted evidence under the approved KYC process before making a decision. Each change requires recent authenticator verification.</p>
-                      <label>Fresh Authority authenticator code<input type="password" autoComplete="off"
-                        inputMode="numeric" maxLength={6} pattern="[0-9]{6}" value={authorityReviewCode}
-                        onChange={e=>setAuthorityReviewCode(e.target.value)} style={inputStyle} disabled={busy}/></label>
+                      <p style={{fontSize:12,color:'var(--tm-muted)'}}>Review trusted evidence under the approved KYC process before making a decision.</p>
                       <label>Decision reason for the audit log (10-500 characters)
                         <textarea maxLength={500} rows={2} value={authorityReviewReason}
                           onChange={e=>setAuthorityReviewReason(e.target.value)} style={inputStyle} disabled={busy}/>
@@ -2616,10 +2342,10 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                         <strong>{String(row.customer||'Customer')}</strong>
                         <p style={{fontSize:12}}>Verified name: {String(row.verified_name||'Missing')} · Provider evidence: {row.evidence_verified?'Confirmed':'Not confirmed'}</p>
                         <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-                          <button type="button" disabled={busy||authorityReviewCode.length!==6||authorityReviewReason.trim().length<10||!row.evidence_verified||!row.verified_name}
+                          <button type="button" disabled={busy||authorityReviewReason.trim().length<10||!row.evidence_verified||!row.verified_name}
                             onClick={()=>void reviewAuthorityKyc(String(row.customer_id),true)}
                             style={{...buttonStyle,width:'auto',background:'var(--tm-success-action)',color:'var(--tm-on-status-action)'}}>Approve KYC</button>
-                          <button type="button" disabled={busy||authorityReviewCode.length!==6||authorityReviewReason.trim().length<10}
+                          <button type="button" disabled={busy||authorityReviewReason.trim().length<10}
                             onClick={()=>void reviewAuthorityKyc(String(row.customer_id),false)}
                             style={{...buttonStyle,width:'auto',background:'var(--tm-danger-action)',color:'var(--tm-on-status-action)'}}>Reject KYC</button>
                         </div>

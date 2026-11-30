@@ -202,8 +202,7 @@ export function MarketingVcfChannel({
   onChannelCreated?: (channelId: string) => void;
 }) {
   const [channelName, setChannelName] = useState('');
-  const [reason, setReason] = useState('RMC owner outreach channel created from phone vCard export');
-  const [mfaCode, setMfaCode] = useState('');
+  const defaultReason = 'RMC owner outreach channel created from phone vCard export';
   const [summary, setSummary] = useState<VcfParseSummary | null>(null);
   const [segmentFilter, setSegmentFilter] = useState<SegmentImportFilter>('all');
   const [fileName, setFileName] = useState('');
@@ -232,12 +231,35 @@ export function MarketingVcfChannel({
       setFileName('');
       return;
     }
-    if (!file.name.toLowerCase().endsWith('.vcf')) {
-      setError('Please select a valid vCard (.vcf) file exported from Google Contacts or your phone.');
+    const lower = file.name.toLowerCase();
+    const text = await file.text();
+    let parsed: VcfParseSummary;
+    if (lower.endsWith('.vcf') || lower.endsWith('.vcard')) {
+      parsed = parseVcardFile(text);
+    } else if (lower.endsWith('.csv')) {
+      const lines = text.replace(/\r\n/g, '\n').split('\n').filter((l) => l.trim());
+      const contacts: ParsedVcfLead[] = [];
+      const seen = new Set<string>();
+      let duplicatesSkipped = 0;
+      let invalidSkipped = 0;
+      let rmcMatches = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const parts = lines[i].split(',').map((s) => s.replace(/^"|"$/g, '').trim());
+        if (i === 0 && parts[0]?.toLowerCase() === 'phone') continue;
+        const e164 = normalizeIndianPhone(parts[0] || '');
+        if (!e164) { invalidSkipped += 1; continue; }
+        if (seen.has(e164)) { duplicatesSkipped += 1; continue; }
+        seen.add(e164);
+        const resolvedName = (parts[1] || 'RMC Contact').slice(0, 120);
+        const segment = classifyRmcLead(resolvedName);
+        if (segment === 'rmc_plant') rmcMatches += 1;
+        contacts.push({ phone: e164, name: resolvedName, segment });
+      }
+      parsed = { contacts: contacts.slice(0, 1000), totalCards: Math.max(0, lines.length - 1), duplicatesSkipped, invalidSkipped, rmcMatches };
+    } else {
+      setError('Please select a valid vCard (.vcf) or CSV (.csv) file.');
       return;
     }
-    const text = await file.text();
-    const parsed = parseVcardFile(text);
     setFileName(file.name);
     setSummary(parsed);
     if (parsed.contacts.length === 0) {
@@ -255,28 +277,22 @@ export function MarketingVcfChannel({
       setError('Choose a .vcf file (or filter) containing at least one valid contact.');
       return;
     }
-    if (!/^[0-9]{6}$/.test(mfaCode.trim())) {
-      setError('Enter a fresh 6-digit authenticator code.');
-      return;
-    }
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      await apiClient.post('/api/control-center/step-up', { code: mfaCode.trim() });
-      setMfaCode('');
       const created = await apiClient.post('/api/control-center/marketing/segments', {
         name: channelName.trim(),
-        reason: reason.trim(),
+        reason: defaultReason,
       });
       const segmentId = String(created.data.id);
       await apiClient.post('/api/control-center/marketing/contacts/import', {
         segment_id: segmentId,
         contacts: selectedContacts.map((c) => ({ phone: c.phone, name: c.name })),
-        reason: reason.trim(),
+        reason: defaultReason,
       });
       setNotice(
-        `Created channel "${channelName.trim()}" and imported ${selectedContacts.length} unique contacts (${summary?.duplicatesSkipped || 0} duplicates removed).`,
+        `Channel "${channelName.trim()}" created with ${selectedContacts.length} contacts ready to message (${summary?.duplicatesSkipped || 0} duplicates removed).`,
       );
       setChannelName('');
       setSummary(null);
@@ -289,7 +305,6 @@ export function MarketingVcfChannel({
           ? e.message
           : 'Unable to create channel and import vCard contacts.';
       setError(msg);
-      setMfaCode('');
     } finally {
       setBusy(false);
     }
@@ -299,10 +314,10 @@ export function MarketingVcfChannel({
     <section aria-label="One-Step Create Channel and vCard Import" style={panel}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <div>
-          <h3 style={{ margin: 0, fontSize: 17 }}>Create Channel + Import vCard (.vcf)</h3>
+          <h3 style={{ margin: 0, fontSize: 17 }}>Step 1 — Create Channel + Import vCard (.vcf)</h3>
           <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--tm-muted)' }}>
-            One-step WhatsApp-style channel creation: enter a name, drop your phone/Google Contacts{' '}
-            <code>.vcf</code> file, filter by segment, and import deduplicated <code>+91</code> contacts.
+            Enter a channel name and upload your phone/Google Contacts <code>.vcf</code> file.
+            Imported contacts are ready to message immediately; anyone replying <code>STOP</code> is auto-blocked.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -366,8 +381,9 @@ export function MarketingVcfChannel({
         <label style={{ fontSize: 12 }}>
           Upload vCard Contacts (.vcf — max 1,000 unique contacts)
           <input
+            aria-label="Channel contact file"
             type="file"
-            accept=".vcf,text/vcard,text/x-vcard"
+            accept=".vcf,.vcard,text/vcard,text/x-vcard,.csv,text/csv"
             style={{ ...field, marginTop: 4 }}
             onChange={(e) => void handleVcfPick(e.target.files?.[0] || null)}
             disabled={busy}
@@ -461,37 +477,10 @@ export function MarketingVcfChannel({
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
-          <label style={{ fontSize: 12 }}>
-            Audit Reason
-            <input
-              style={{ ...field, marginTop: 4 }}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              minLength={10}
-              maxLength={500}
-              disabled={busy}
-            />
-          </label>
-          <label style={{ fontSize: 12 }}>
-            Fresh 6-Digit MFA Code
-            <input
-              style={{ ...field, marginTop: 4 }}
-              value={mfaCode}
-              onChange={(e) => setMfaCode(e.target.value)}
-              maxLength={6}
-              pattern="[0-9]{6}"
-              type="password"
-              inputMode="numeric"
-              disabled={busy}
-            />
-          </label>
-        </div>
-
         <button
           type="submit"
           style={button}
-          disabled={busy || !channelName.trim() || selectedContacts.length === 0 || mfaCode.length !== 6}
+          disabled={busy || !channelName.trim() || selectedContacts.length === 0}
         >
           {busy
             ? 'Creating Channel & Importing…'

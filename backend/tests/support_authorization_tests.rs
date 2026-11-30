@@ -907,7 +907,7 @@ async fn support_status_uses_one_connection_and_expires_step_up_after_lock_wait(
     wait_on_case(&db, "SELECT status,priority FROM support_cases%").await;
     // Set expiry between the transaction's start and its post-lock check.
     // NOW() would still treat this grant as fresh; clock_timestamp() must deny it.
-    sqlx::query("UPDATE control_center_step_ups SET expires_at=clock_timestamp() WHERE user_id=$1")
+    sqlx::query("UPDATE control_center_sessions SET expires_at=clock_timestamp() WHERE user_id=$1")
         .bind(id)
         .execute(&db)
         .await
