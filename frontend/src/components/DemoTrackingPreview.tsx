@@ -1,11 +1,14 @@
 import React from "react";
-import { View } from "react-native";
+import { View, useWindowDimensions } from "react-native";
+import { computeBoundedMediaHeight } from "@/src/hooks/useResponsiveLayout";
 import Svg, { Rect, Path, Circle, G } from "react-native-svg";
 import { AppText } from "./ui/AppText";
 import { trackingCardStrings as t } from "@/src/tracking/homeTracking";
 /** Original schematic artwork; no Google tiles or real GPS coordinates. */
 export function DemoTrackingPreview() {
-  return <View testID="demo-tracking-map" accessibilityLabel="Demonstration route and Transit Mixer illustration" style={{ width: "100%", aspectRatio: 2, backgroundColor: "#EEF1F0", overflow: "hidden" }}>
+  const { width } = useWindowDimensions();
+  const mapHeight = computeBoundedMediaHeight(Math.min(width - 32, 620), 2, 150, 240);
+  return <View testID="demo-tracking-map" accessibilityLabel="Demonstration route and Transit Mixer illustration" style={{ width: "100%", height: mapHeight, backgroundColor: "#EEF1F0", overflow: "hidden" }}>
     <Svg width="100%" height="100%" viewBox="0 0 800 400" preserveAspectRatio="xMidYMid meet">
       <Rect width="800" height="400" fill="#EEF1F0" />
       <Rect x="678" y="270" width="110" height="85" rx="8" fill="#C6E5CD" />

@@ -92,7 +92,8 @@ fs.mkdirSync('tracking-previews',{recursive:true});
    assert(next.y >= previous.y + previous.height, 'Home sections must follow the agreed order');
    assert(next.x >= 0 && next.x + next.width <= width + 1, 'Home section exceeds viewport');
  }
- assert(Math.abs(sections[0].width / sections[0].height - 16 / 9) < 0.03, 'Carousel preserves artwork ratio');
+ const firstSlide = await scroll.getByTestId('carousel-action-new').boundingBox();
+ assert(Math.abs(firstSlide.width / firstSlide.height - 16 / 9) < 0.03, 'Carousel slide preserves 16:9 artwork ratio');
  if ([390, 768, 1440].includes(width)) {
    await page.emulateMedia({ reducedMotion: 'reduce' });
    const slides = page.getByTestId('home-promotional-slides');
@@ -220,30 +221,21 @@ fs.mkdirSync('tracking-previews',{recursive:true});
      await page.getByTestId('home-quick-actions').waitFor();
      const quickIcons = page.getByTestId('home-quick-actions').locator('[data-testid^="action-"] svg');
      const quickPaints = await quickIcons.evaluateAll(icons => icons.map(icon => {
-       const fill = icon.parentElement;
-       const copper = fill.parentElement;
+       const container = icon.parentElement;
        return {
-         fill: getComputedStyle(fill).backgroundImage,
-         copper: getComputedStyle(copper).backgroundImage,
-         rim: getComputedStyle(copper.parentElement).backgroundColor,
-         glow: getComputedStyle(fill.firstElementChild).backgroundImage,
+         backgroundColor: getComputedStyle(container).backgroundColor,
+         backgroundImage: getComputedStyle(container).backgroundImage,
          ink: getComputedStyle(icon).color,
        };
      }));
      assert.equal(quickPaints.length, 5);
      for (const paint of quickPaints) {
-       if (theme === 'light') {
-         assert.match(paint.fill, /rgb\(232, 151, 10\).*rgb\(198, 121, 13\) 50%.*rgb\(179, 101, 14\) 100%/);
-         assert.match(paint.copper, /rgb\(173, 108, 36\).*rgb\(204, 121, 38\).*rgb\(246, 142, 45\)/);
-         assert.equal(paint.rim, 'rgb(42, 42, 44)');
-         assert.match(paint.glow, /rgba\(249, 143, 45, .*\) 97%.*rgba\(255, 152, 51, 0.4\) 100%/);
-         assert.equal(paint.ink, 'rgb(254, 248, 239)');
-       } else {
-         assert.match(paint.fill, /rgb\(96, 56, 19\).*rgb\(71, 45, 19\).*rgb\(58, 38, 17\)/);
-         assert.match(paint.copper, /rgb\(157, 105, 48\).*rgb\(129, 85, 48\)/);
-         assert.equal(paint.glow, 'none');
-         assert.equal(paint.ink, 'rgb(255, 240, 226)');
-       }
+       assert.equal(paint.backgroundImage, 'none', 'Quick action icons must remain frameless');
+       assert(
+         paint.backgroundColor === 'rgba(0, 0, 0, 0)' || paint.backgroundColor === 'transparent',
+         `Quick action icons must not render square boxes (got ${paint.backgroundColor})`,
+       );
+       assert.equal(paint.ink, theme === 'light' ? 'rgb(255, 130, 1)' : 'rgb(255, 138, 61)');
      }
      const clipped=await page.evaluate(()=>{
        const labels=[...document.querySelectorAll('[data-testid^="action-"],[data-testid^="customer-module-"],[data-testid^="service-"],[data-testid="home-pump-rental"],[data-testid="home-order-request"],[role="tab"]')]
