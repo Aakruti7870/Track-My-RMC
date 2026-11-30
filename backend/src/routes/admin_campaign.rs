@@ -10,6 +10,18 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+const QUALITY_GUARDRAIL_MIN_ATTEMPTS: i64 = 10;
+const QUALITY_GUARDRAIL_MAX_FAIL_PERCENT: i64 = 25;
+
+pub(crate) fn should_auto_pause_for_failures(attempted: i64, failed: i64) -> bool {
+    if attempted < QUALITY_GUARDRAIL_MIN_ATTEMPTS || failed <= 0 {
+        return false;
+    }
+    let lhs = failed.saturating_mul(100);
+    let rhs = attempted.saturating_mul(QUALITY_GUARDRAIL_MAX_FAIL_PERCENT);
+    lhs > rhs
+}
+
 pub(crate) fn activation_enabled() -> bool {
     std::env::var("ADMIN_MARKETING_SEND_ENABLED")
         .ok()
@@ -568,6 +580,51 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         .execute(&state.db)
         .await?;
         processed += 1;
+        let (attempted, failed): (i64, i64) = sqlx::query_as(
+            "SELECT
+               COUNT(*) FILTER (WHERE status IN ('accepted','sent','delivered','read','failed')),
+               COUNT(*) FILTER (WHERE status='failed')
+             FROM admin_marketing_deliveries
+             WHERE campaign_id=$1",
+        )
+        .bind(campaign_id)
+        .fetch_one(&state.db)
+        .await?;
+        if should_auto_pause_for_failures(attempted, failed) {
+            sqlx::query(
+                "UPDATE admin_marketing_campaign_drafts
+                 SET status='CANCELLED',cancelled_at=NOW()
+                 WHERE id=$1 AND status='SENDING'",
+            )
+            .bind(campaign_id)
+            .execute(&state.db)
+            .await?;
+            sqlx::query(
+                "UPDATE admin_marketing_deliveries
+                 SET status='cancelled',updated_at=NOW()
+                 WHERE campaign_id=$1 AND status='pending'",
+            )
+            .bind(campaign_id)
+            .execute(&state.db)
+            .await?;
+            sqlx::query(
+                "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+                 SELECT approved_by,'marketing.campaign.auto_paused_quality',
+                        'marketing_campaign',$2,$3
+                 FROM admin_marketing_campaign_drafts WHERE id=$1",
+            )
+            .bind(campaign_id)
+            .bind(campaign_id.to_string())
+            .bind(json!({
+                "attempted": attempted,
+                "failed": failed,
+                "threshold_percent": QUALITY_GUARDRAIL_MAX_FAIL_PERCENT,
+                "reason": "Auto-paused remaining sends due to high failure rate"
+            }))
+            .execute(&state.db)
+            .await?;
+            continue;
+        }
         // If all queued rows were reserved, campaign moves to finished; unknown
         // provider outcomes remain explicitly visible per delivery.
         sqlx::query(
@@ -602,5 +659,13 @@ mod tests {
                 .is_empty()
                 || !activation_enabled()
         );
+    }
+    #[test]
+    fn quality_guardrail_halts_high_failure_campaigns() {
+        assert!(!should_auto_pause_for_failures(9, 9));
+        assert!(!should_auto_pause_for_failures(10, 2));
+        assert!(!should_auto_pause_for_failures(20, 5));
+        assert!(should_auto_pause_for_failures(10, 3));
+        assert!(should_auto_pause_for_failures(20, 6));
     }
 }
