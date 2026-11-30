@@ -13,7 +13,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use tokio::{
-    sync::Notify,
+    sync::{Notify, Semaphore},
     time::{sleep, timeout, Duration},
 };
 use tower::ServiceExt;
@@ -151,7 +151,7 @@ async fn signed_in_deletion_requires_fresh_purpose_and_account_bound_otp(db: PgP
 struct MemoryDelivery {
     messages: Mutex<Vec<(String, String, String)>>,
     reject: AtomicBool,
-    pause: Option<Arc<Notify>>,
+    pause: Option<Arc<Semaphore>>,
     started: Notify,
 }
 
@@ -194,7 +194,7 @@ impl OtpDelivery for MemoryDelivery {
     ) -> Result<(), AppError> {
         self.started.notify_one();
         if let Some(pause) = &self.pause {
-            pause.notified().await;
+            pause.acquire().await.unwrap().forget();
         }
         if self.reject.load(Ordering::SeqCst) {
             return Err(AppError::InternalError(
@@ -633,7 +633,7 @@ async fn missing_or_rejected_delivery_never_activates_email_and_preserves_previo
 #[sqlx::test]
 async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) {
     let mut state = state(db.clone());
-    let pause = Arc::new(Notify::new());
+    let pause = Arc::new(Semaphore::new(0));
     let delivery = Arc::new(MemoryDelivery {
         pause: Some(pause.clone()),
         ..MemoryDelivery::default()
@@ -659,7 +659,7 @@ async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) 
         .unwrap();
     assert!(delivery.messages.lock().unwrap().is_empty());
 
-    pause.notify_one();
+    pause.add_permits(2);
     let code = delivery.take_code(&db, email).await;
     assert_eq!(
         call(
@@ -672,7 +672,6 @@ async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) 
         .0,
         StatusCode::OK
     );
-    pause.notify_one();
     let unknown_code = delivery.take_code(&db, unknown_email).await;
     let (unknown_status, unknown_body) = call(
         &app,
@@ -690,7 +689,7 @@ async fn public_otp_responses_do_not_wait_for_the_delivery_provider(db: PgPool) 
 async fn public_deletion_otp_response_is_independent_of_account_and_delivery(db: PgPool) {
     let mut state = state(db.clone());
     Arc::make_mut(&mut state.config).otp_cooldown_seconds = 60;
-    let pause = Arc::new(Notify::new());
+    let pause = Arc::new(Semaphore::new(0));
     let delivery = Arc::new(MemoryDelivery {
         pause: Some(pause.clone()),
         ..MemoryDelivery::default()
@@ -721,7 +720,7 @@ async fn public_deletion_otp_response_is_independent_of_account_and_delivery(db:
     wait_for_otp_delivery(&db, unknown_email).await;
     assert!(delivery.messages.lock().unwrap().is_empty());
 
-    pause.notify_one();
+    pause.add_permits(1);
     let code = delivery.take_code(&db, email).await;
     assert_eq!(
         call(
@@ -852,7 +851,7 @@ async fn staff_challenges_cannot_be_reused_after_role_becomes_privileged(db: PgP
         .lock()
         .unwrap()
         .iter()
-        .any(|(dest, _)| dest == email);
+        .any(|(_, dest, _)| dest == email);
     assert!(
         !sent_to_privileged,
         "Privileged central_admin email must never receive a public staff OTP"
@@ -877,7 +876,7 @@ async fn staff_challenges_cannot_be_reused_after_role_becomes_privileged(db: PgP
         .lock()
         .unwrap()
         .iter()
-        .any(|(dest, _)| dest == email);
+        .any(|(_, dest, _)| dest == email);
     assert!(
         !sent_to_disabled,
         "Disabled user must never receive a public staff OTP"
