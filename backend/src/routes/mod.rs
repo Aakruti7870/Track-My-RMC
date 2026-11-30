@@ -96,6 +96,18 @@ pub fn build_app_router(state: AppState) -> Router {
             "/api/control-center/whatsapp/chats/:phone/reply",
             post(admin_whatsapp::reply),
         )
+        .route(
+            "/api/control-center/whatsapp/media/:media_id",
+            get(admin_whatsapp::media_proxy),
+        )
+        .route(
+            "/api/control-center/whatsapp/templates",
+            get(admin_whatsapp::list_approved_templates),
+        )
+        .route(
+            "/api/control-center/whatsapp/chats/:phone/reopen-template",
+            post(admin_whatsapp::reopen_template),
+        )
         // Central Admin Plant Master is a distinct, permission-gated read model.
         .route(
             "/api/control-center/plants/master",

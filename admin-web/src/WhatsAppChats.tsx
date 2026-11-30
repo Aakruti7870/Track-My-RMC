@@ -388,10 +388,11 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
           : [];
         setMessages(loaded);
         const lastInboundMsg = [...loaded].reverse().find((m) => m.direction === 'IN');
+        setConsentAction(lastInboundMsg ? 'OPTED_IN' : 'OPTED_OUT');
         setConsentEvidence(
           lastInboundMsg
             ? `WhatsApp reply at ${lastInboundMsg.at}: "${lastInboundMsg.body.slice(0, 120)}"`
-            : `WhatsApp thread +${phone} consent recorded from Admin Inbox`,
+            : '',
         );
         const isOpen = response.data?.within_customer_service_window === true;
         setWindowOpen(isOpen);
@@ -471,6 +472,10 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     () => templates.find((t) => t.name === reopenTemplateName) || null,
     [templates, reopenTemplateName],
   );
+  const hasInboundMessage = useMemo(
+    () => messages.some((m) => m.direction === 'IN'),
+    [messages],
+  );
 
   async function copyLeadBrief() {
     if (!selected) return;
@@ -496,6 +501,10 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   async function submitInlineConsent(e: React.FormEvent) {
     e.preventDefault();
     if (!selected || !/^[0-9]{6}$/.test(consentMfa.trim())) return;
+    if (consentAction === 'OPTED_IN' && !hasInboundMessage) {
+      setError('Explicit WhatsApp opt-in requires at least one verified inbound customer message.');
+      return;
+    }
     setBusy(true);
     setError('');
     setNotice('');
@@ -838,7 +847,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                     type="button"
                     style={chipButton}
                     onClick={() => {
-                      setConsentAction('OPTED_IN');
+                      setConsentAction(hasInboundMessage ? 'OPTED_IN' : 'OPTED_OUT');
                       setShowConsentBox((v) => !v);
                     }}
                   >
@@ -866,9 +875,12 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button
                       type="button"
+                      disabled={!hasInboundMessage}
                       onClick={() => setConsentAction('OPTED_IN')}
                       style={{
                         ...chipButton,
+                        opacity: hasInboundMessage ? 1 : 0.5,
+                        cursor: hasInboundMessage ? 'pointer' : 'not-allowed',
                         background:
                           consentAction === 'OPTED_IN'
                             ? 'var(--tm-selected-surface)'
@@ -928,11 +940,18 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                       />
                     </label>
                   </div>
+                  {!hasInboundMessage && (
+                    <p style={{ margin: 0, fontSize: 11, color: 'var(--tm-warning-text)' }}>
+                      No inbound customer message in this thread yet. Explicit WhatsApp OPTED_IN is
+                      disabled; you may still record OPTED_OUT with manual evidence.
+                    </p>
+                  )}
                   <button
                     type="submit"
                     style={button}
                     disabled={
                       busy ||
+                      (consentAction === 'OPTED_IN' && !hasInboundMessage) ||
                       consentEvidence.trim().length < 12 ||
                       consentReason.trim().length < 10 ||
                       consentMfa.length !== 6
