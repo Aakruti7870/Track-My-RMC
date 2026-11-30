@@ -13,21 +13,6 @@ use uuid::Uuid;
 const QUALITY_GUARDRAIL_MIN_ATTEMPTS: i64 = 10;
 const QUALITY_GUARDRAIL_MAX_FAIL_PERCENT: i64 = 25;
 
-pub(crate) fn allows_provider_status_transition(current: &str, next: &str) -> bool {
-    let rank = |s: &str| match s {
-        "read" => 4,
-        "delivered" => 3,
-        "sent" => 2,
-        "accepted" => 1,
-        _ => 0,
-    };
-    if matches!(current, "delivered" | "read") && next == "failed" {
-        return false;
-    }
-    rank(current) < rank(next)
-        || (next == "failed" && matches!(current, "accepted" | "sent" | "uncertain"))
-}
-
 pub(crate) fn should_auto_pause_for_failures(attempted: i64, failed: i64) -> bool {
     if attempted < QUALITY_GUARDRAIL_MIN_ATTEMPTS || failed <= 0 {
         return false;
@@ -660,6 +645,22 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn allows_provider_status_transition(current: &str, next: &str) -> bool {
+        let rank = |s: &str| match s {
+            "read" => 4,
+            "delivered" => 3,
+            "sent" => 2,
+            "accepted" => 1,
+            _ => 0,
+        };
+        if matches!(current, "delivered" | "read") && next == "failed" {
+            return false;
+        }
+        rank(current) < rank(next)
+            || (next == "failed" && matches!(current, "accepted" | "sent" | "uncertain"))
+    }
+
     #[test]
     fn phone_requires_explicit_e164_country() {
         assert_eq!(normalized("+919876543210").unwrap(), "+919876543210");
