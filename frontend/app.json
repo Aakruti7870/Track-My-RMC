@@ -2,7 +2,7 @@
   "expo": {
     "name": "TrackMyRMC",
     "slug": "trackmyrmc",
-    "version": "2.0.38",
+    "version": "2.0.39",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "trackmyrmc",
@@ -22,7 +22,7 @@
       "icon": "./assets/images/icon.png",
       "edgeToEdgeEnabled": true,
       "package": "com.trackmyrmc.concreteking",
-      "versionCode": 98,
+      "versionCode": 99,
       "googleServicesFile": "./google-services.json",
       "permissions": [
         "CAMERA",
