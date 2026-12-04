@@ -2008,7 +2008,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       <h4 style={{margin:'0 0 8px'}}>Add Plant Staff</h4>
                       {permissions.includes('plant_owners.manage')&&masterDetail.plant.active&&masterDetail.plant.onboarding_approved&&masterDetail.plant.owner_active?
                         <form onSubmit={inviteSelectedStaff} style={{display:'grid',gap:9}}>
-                          <label>Staff role<select required value={staffForm.role} onChange={e=>setStaffForm(old=>({...old,role:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}>
+                          <label>Staff role<select aria-label="Staff role" required value={staffForm.role} onChange={e=>setStaffForm(old=>({...old,role:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}>
                             <option value="">Select available role</option>
                             {STAFF_INVITE_ROLES.map(([role,label])=><option key={role} value={role} disabled={masterDetail.staff.some(s=>s.role===role)}>{label}{masterDetail.staff.some(s=>s.role===role)?' — assigned':''}</option>)}
                           </select></label>
