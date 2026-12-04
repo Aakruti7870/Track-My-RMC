@@ -9,8 +9,8 @@ const field:React.CSSProperties={display:'block',width:'100%',boxSizing:'border-
 const button:React.CSSProperties={padding:'9px 14px',borderRadius:8,border:0,color:'var(--tm-on-action)',background:'var(--tm-orange-action)',fontWeight:700,cursor:'pointer'};
 const secondary:React.CSSProperties={...button,background:'var(--tm-raised)',color:'var(--tm-text)'};
 function message(e:unknown){return e&&typeof e==='object'&&'message'in e&&typeof e.message==='string'?e.message:'Request could not be completed.';}
-export function AdminSecurity({permissions,onRevokeAll,activeSection='all'}:{
-  permissions:string[];onRevokeAll:()=>void;activeSection?:string;
+export function AdminSecurity({permissions,onRevokeAll,activeSection='all',onOpenPlant}:{
+  permissions:string[];onRevokeAll:()=>void;activeSection?:string;onOpenPlant?:(id:string)=>void;
 }){
   const [reviewer,setReviewer]=useState<Reviewer|null>(null);
   const [admins,setAdmins]=useState<Admin[]>([]);
@@ -26,7 +26,8 @@ export function AdminSecurity({permissions,onRevokeAll,activeSection='all'}:{
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const can=(s:string)=>permissions.includes(s);
-  const show=(section:string)=>activeSection==='all'||activeSection===section;
+  const show=(section:string)=>activeSection==='all'||activeSection===section||
+    (['unowned','assign-owner'].includes(activeSection)&&['unowned','assign-owner'].includes(section));
   const load=useCallback(async()=>{
     setBusy(true);setError('');
     const jobs:Promise<void>[]=[];
@@ -69,12 +70,12 @@ export function AdminSecurity({permissions,onRevokeAll,activeSection='all'}:{
     <button type="button" style={secondary} onClick={()=>void load()} disabled={busy}>Load / Refresh Security Controls</button>
     {error&&<p role="alert" style={{color:'var(--tm-error-text)'}}>{error}</p>}
     {notice&&<p role="status" style={{color:'var(--tm-success-text)'}}>{notice}</p>}
-    <div style={{...panel,background:'var(--tm-raised)',marginTop:12,display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,210px),1fr))',gap:12}}>
+    {((show('reviewer')&&can('reviewer_access.manage'))||(show('admin-access')&&can('admin_access.manage'))||(show('assign-owner')&&can('owner.assign')&&!onOpenPlant)||show('sessions'))&&<div style={{...panel,background:'var(--tm-raised)',marginTop:12,display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,210px),1fr))',gap:12}}>
       <label>Audit reason (all privileged changes)
         <input aria-label="Platform security audit reason" maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} style={field} disabled={busy} placeholder="At least 10 characters"/>
       </label>
 
-    </div>
+    </div>}
     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,270px),1fr))',gap:12,marginTop:12}}>
       {show('reviewer')&&can('reviewer_access.manage')&&<section aria-label="Reviewer Access" style={panel}>
         <h3 style={{fontSize:16,marginTop:0}}>Google Play Reviewer Access</h3>
@@ -107,21 +108,22 @@ export function AdminSecurity({permissions,onRevokeAll,activeSection='all'}:{
       {(show('unowned')||show('assign-owner'))&&can('plant.view')&&<section aria-label="Unowned Plant Assignment" style={panel}>
         <h3 style={{fontSize:16,marginTop:0}}>Unowned Plants & Owner Assignment</h3>
         <p style={{fontSize:12,color:'var(--tm-muted)'}}>Only already-active Plant Owner identities may be assigned. No automatic role promotion.</p>
-        <label>Unowned plant
+        {!onOpenPlant&&can('owner.assign')&&<label>Unowned plant
           <select aria-label="Unowned plant" value={selectedPlant} onChange={e=>setSelectedPlant(e.target.value)} style={field}>
             <option value="">Choose a plant</option>
             {plants.map(p=><option key={p.id} value={p.id}>{p.name} ({p.code})</option>)}
           </select>
-        </label>
+        </label>}
         <p style={{fontSize:12}}>{plants.length} unowned records loaded</p>
         {show('unowned')&&<div aria-label="Unowned plant records" style={{display:'grid',gap:8,marginTop:12}}>
           {plants.slice(0,50).map(p=><article key={p.id} style={{border:'1px solid var(--tm-border)',padding:10,borderRadius:10}}>
             <strong>{p.name}</strong>
             <p style={{fontSize:12,margin:'5px 0'}}>{p.code} · {p.city||'City not recorded'}, {p.state||'State not recorded'}</p>
-            {can('owner.assign')&&<button type="button" style={secondary} onClick={()=>{setSelectedPlant(p.id);window.location.hash='#/admin/assign-owner';}}>Review owner assignment</button>}
+            {onOpenPlant?<button type="button" style={secondary} onClick={()=>onOpenPlant(p.id)}>Open plant record</button>:
+              can('owner.assign')&&<button type="button" style={secondary} onClick={()=>setSelectedPlant(p.id)}>Select for owner assignment</button>}
           </article>)}
         </div>}
-        {show('assign-owner')&&can('owner.assign')&&<>
+        {show('assign-owner')&&can('owner.assign')&&!onOpenPlant&&<>
           <label>Approved Plant Owner user UUID
             <input aria-label="Approved owner user ID" style={field} value={ownerId} onChange={e=>setOwnerId(e.target.value)} maxLength={36} placeholder="Existing owner account UUID"/>
           </label>

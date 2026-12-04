@@ -13,15 +13,15 @@ jobs:
         working-directory: frontend
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Validate production shell scripts before merge
         run: |
           bash -n ../ops/aws-deploy-ec2.sh
           bash -n ../ops/verify-production-health.sh
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Install Dependencies
         run: npm ci
       - name: Type Check
@@ -32,12 +32,6 @@ jobs:
         run: node --test scripts/test-uiux-foundation.cjs
       - name: Inventory all Expo routes and shared UI patterns
         run: node scripts/audit-ui-elements.cjs --json > uiux-audit.json
-      - name: Upload screen-by-screen UI/UX audit inventory
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: uiux-screen-inventory
-          path: frontend/uiux-audit.json
       - name: Permission consent race and notification registration regressions
         run: node --test scripts/test-permission-consent.cjs
       - name: Validate custom operational notification sound assets and channels
@@ -86,6 +80,8 @@ jobs:
         run: node --test scripts/test-theme-legibility.cjs
       - name: Expo Doctor
         run: npm run doctor
+      - name: Verify Expo tar extraction compatibility and checksum
+        run: node --test scripts/test-expo-tar.cjs
       - name: Verify generated Android Maps manifest with a test-only key
         env:
           GOOGLE_MAPS_ANDROID_KEY: "test-only-android-maps-key-do-not-deploy"
@@ -114,40 +110,46 @@ jobs:
           node scripts/test-driver-trips-browser.cjs
           node scripts/test-home-attendance-browser.cjs
           node scripts/test-payroll-browser.cjs
+      - name: Upload screen-by-screen UI/UX audit inventory
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: uiux-screen-inventory
+          path: frontend/uiux-audit.json
       - name: Upload login browser previews
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: login-browser-previews
           path: frontend/login-previews/
       - name: Upload customer order form previews
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: order-form-responsive-previews
           path: frontend/order-previews/
       - name: Upload tracking layout previews
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: customer-home-tracking-previews
           path: frontend/tracking-previews/
       - name: Upload customer header theme previews
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: customer-header-theme-previews
           path: frontend/header-previews/
 
       - name: Upload staff workspace preview screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: staff-role-dashboard-previews
           path: frontend/staff-previews/
       - name: Upload owner dashboard theme previews
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: owner-dashboard-theme-previews
           path: frontend/owner-previews/
@@ -163,9 +165,9 @@ jobs:
         working-directory: admin-web
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
       - name: Install Dependencies

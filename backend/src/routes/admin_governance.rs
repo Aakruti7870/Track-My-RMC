@@ -459,14 +459,21 @@ pub async fn import_contacts(
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
     let why = reason(&body.reason)?;
-    if body.contacts.is_empty() || body.contacts.len() > 1000 {
+    let clean = clean_contacts(&body.contacts)?;
+    crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    let tx = state.db.begin().await?;
+    import_contacts_in_tx(&admin, body.segment_id, &clean, why, tx, false).await
+}
+
+fn clean_contacts(contacts: &[ImportedContact]) -> Result<Vec<(String, String)>, AppError> {
+    if contacts.is_empty() || contacts.len() > 1000 {
         return Err(AppError::BadRequest(
             "Import one to 1000 contacts per file".into(),
         ));
     }
     // Validate all lines before touching persistent data.
     let mut clean = Vec::new();
-    for c in &body.contacts {
+    for c in contacts {
         let phone = normalize_phone(&c.phone)?;
         let name = if c.name.trim().is_empty() {
             String::new()
@@ -475,13 +482,22 @@ pub async fn import_contacts(
         };
         clean.push((phone, name));
     }
-    crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
-    let mut tx = state.db.begin().await?;
+    Ok(clean)
+}
+
+async fn import_contacts_in_tx(
+    admin: &WebAdmin,
+    segment_id: Uuid,
+    clean: &[(String, String)],
+    why: &str,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    attested: bool,
+) -> Result<Json<Value>, AppError> {
     // Serialize concurrent imports into the same user-created channel, so
     // two simultaneous files cannot jointly bypass the 1000-unique-member cap.
     let locked: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM admin_marketing_segments WHERE id=$1 FOR UPDATE")
-            .bind(body.segment_id)
+            .bind(segment_id)
             .fetch_optional(&mut *tx)
             .await?;
     if locked.is_none() {
@@ -491,7 +507,7 @@ pub async fn import_contacts(
     }
     let current_members: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM admin_marketing_memberships WHERE segment_id=$1")
-            .bind(body.segment_id)
+            .bind(segment_id)
             .fetch_one(&mut *tx)
             .await?;
     let phones: Vec<String> = clean.iter().map(|(phone, _)| phone.clone()).collect();
@@ -505,7 +521,7 @@ pub async fn import_contacts(
             WHERE m.segment_id=$1 AND c.phone_e164=incoming.phone_e164
         )",
     )
-    .bind(body.segment_id)
+    .bind(segment_id)
     .bind(&phones)
     .fetch_one(&mut *tx)
     .await?;
@@ -514,7 +530,7 @@ pub async fn import_contacts(
             "This channel supports at most 1000 unique contacts. Remove duplicates or choose a smaller file.".into(),
         ));
     }
-    for (phone, name) in &clean {
+    for (phone, name) in clean {
         // Imported contacts are immediately messageable (OPTED_IN) unless they
         // have previously opted out (e.g. replied STOP). Never reverse an opt-out.
         let opted_out: bool = sqlx::query_scalar(
@@ -531,7 +547,7 @@ pub async fn import_contacts(
              VALUES(
                 $1,$2,$4,
                 CASE WHEN $4='OPTED_IN' THEN 'vcf_import' ELSE 'customer_opt_out' END,
-                CASE WHEN $4='OPTED_IN' THEN 'Imported via Admin vCard (.vcf) channel upload' ELSE 'Previously opted out via STOP' END,
+                CASE WHEN $4='OPTED_IN' THEN $5 ELSE 'Previously opted out via STOP' END,
                 CASE WHEN $4='OPTED_IN' THEN NOW() ELSE NULL END,
                 $3
              )
@@ -550,7 +566,7 @@ pub async fn import_contacts(
                consent_evidence=CASE
                  WHEN admin_marketing_contacts.consent_status='OPTED_OUT' OR EXCLUDED.consent_status='OPTED_OUT' THEN admin_marketing_contacts.consent_evidence
                  WHEN admin_marketing_contacts.consent_status='OPTED_IN' AND admin_marketing_contacts.consent_evidence IS NOT NULL THEN admin_marketing_contacts.consent_evidence
-                 ELSE 'Imported via Admin vCard (.vcf) channel upload'
+                 ELSE $5
                END,
                consent_recorded_at=CASE
                  WHEN admin_marketing_contacts.consent_status='OPTED_OUT' OR EXCLUDED.consent_status='OPTED_OUT' THEN NULL
@@ -564,13 +580,14 @@ pub async fn import_contacts(
         .bind(name)
         .bind(admin.user_id)
         .bind(initial_status)
+        .bind(if attested { "Admin attested recipient permission in broadcast creation submission" } else { "Imported via Admin vCard (.vcf) channel upload" })
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query(
             "INSERT INTO admin_marketing_memberships(segment_id,contact_id)
             VALUES($1,$2) ON CONFLICT DO NOTHING",
         )
-        .bind(body.segment_id)
+        .bind(segment_id)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -580,17 +597,70 @@ pub async fn import_contacts(
       VALUES($1,'marketing.contacts.import','marketing_segment',$2,$3)",
     )
     .bind(admin.user_id)
-    .bind(body.segment_id.to_string())
-    .bind(json!({"count":clean.len(),"added_unique":new_members,"channel_total":current_members+new_members,"reason":why,"opt_in_granted":true}))
+    .bind(segment_id.to_string())
+    .bind(json!({"count":clean.len(),"added_unique":new_members,"channel_total":current_members+new_members,"reason":why,"operator_attested":attested,"opt_in_granted":true}))
     .execute(&mut *tx)
     .await?;
+    let ready: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admin_marketing_memberships m
+        JOIN admin_marketing_contacts c ON c.id=m.contact_id WHERE m.segment_id=$1 AND c.consent_status='OPTED_IN'
+        AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o WHERE o.phone_e164=c.phone_e164)")
+        .bind(segment_id).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"success":true,"processed":clean.len(),"added_unique":new_members,
-      "channel_members":current_members+new_members,"channel_limit":1000,
+        json!({"success":true,"id":segment_id,"processed":clean.len(),"added_unique":new_members,
+      "channel_members":current_members+new_members,"channel_limit":1000,"ready":ready,
       "consent_status":"OPTED_IN",
-      "message":"Contacts imported and ready for messaging. Contacts who reply STOP are automatically blocked."}),
+      "message":"Contacts imported. STOP opt-outs remain blocked."}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateBroadcast {
+    name: String,
+    contacts: Vec<ImportedContact>,
+    recipient_permission_confirmed: bool,
+}
+
+pub async fn create_broadcast(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
+    Json(body): Json<CreateBroadcast>,
+) -> Result<Json<Value>, AppError> {
+    admin.require("support.manage")?;
+    if !body.recipient_permission_confirmed {
+        return Err(AppError::BadRequest(
+            "Upload contacts who agreed to receive marketing".into(),
+        ));
+    }
+    let name = label(&body.name, 100)?;
+    if name.chars().count() < 3 {
+        return Err(AppError::BadRequest(
+            "Channel name must be at least 3 characters".into(),
+        ));
+    }
+    let clean = clean_contacts(&body.contacts)?;
+    let why = "Admin created broadcast channel and attested recipient permission";
+    crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    let mut tx = state.db.begin().await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO admin_marketing_segments(name,created_by) VALUES($1,$2) RETURNING id",
+    )
+    .bind(name)
+    .bind(admin.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+        VALUES($1,'marketing.segment.create','marketing_segment',$2,$3)",
+    )
+    .bind(admin.user_id)
+    .bind(id.to_string())
+    .bind(json!({"name":name,"reason":why,"atomic_import":true}))
+    .execute(&mut *tx)
+    .await?;
+    import_contacts_in_tx(&admin, id, &clean, why, tx, true).await
 }
 
 #[derive(Deserialize)]

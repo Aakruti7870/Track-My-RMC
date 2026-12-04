@@ -18,33 +18,35 @@ jobs:
       fail-fast: false
       matrix:
         package: [frontend, admin-web]
+    env:
+      AUDIT_PACKAGE: ${{ matrix.package }}
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "20"
+          node-version: ${{ matrix.package == 'frontend' && '22' || '20' }}
       - name: Check patched dependency and lockfile policy
         if: matrix.package == 'frontend'
         run: node frontend/scripts/check-dependency-safety.cjs
       - name: Audit all build-time and runtime dependencies
         run: |
           set -euo pipefail
-          cd "${{ matrix.package }}"
-          npm audit --audit-level=high --json > "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-all.json" || true
-          node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-all.json" all
+          cd "${AUDIT_PACKAGE}"
+          npm audit --audit-level=high --json > "$RUNNER_TEMP/npm-audit-${AUDIT_PACKAGE}-all.json" || true
+          node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-${AUDIT_PACKAGE}-all.json" all
       - name: Audit production dependency subset
         if: success() || failure()
         run: |
           set -euo pipefail
-          cd "${{ matrix.package }}"
-          npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-production.json" || true
-          node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-production.json" production
+          cd "${AUDIT_PACKAGE}"
+          npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/npm-audit-${AUDIT_PACKAGE}-production.json" || true
+          node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-${AUDIT_PACKAGE}-production.json" production
       - name: Upload audit evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: npm-audit-${{ matrix.package }}
           path: ${{ runner.temp }}/npm-audit-${{ matrix.package }}-*.json
@@ -55,8 +57,8 @@ jobs:
     name: RustSec full Cargo.lock audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install RustSec cargo-audit
         run: cargo install cargo-audit --locked
       - name: Build the selected PostgreSQL production dependency tree
@@ -77,7 +79,7 @@ jobs:
             "$RUNNER_TEMP/cargo-audit-stderr.txt"
       - name: Upload audit evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rustsec-audit
           path: |
