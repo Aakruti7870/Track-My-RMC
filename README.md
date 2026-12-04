@@ -34,7 +34,7 @@ See [Central Admin / Authority contract](docs/security/central-admin-authority-c
 
 Use an **isolated local PostgreSQL database**; do not point local development or migration tests at production.
 
-**Requirements:** supported stable Rust toolchain, PostgreSQL 16 or 18, Node.js 20+ and npm. Use Node 20.19.4+ in the 20.x line or a supported newer line at 22.12+; earlier 20.x versions do not satisfy the locked Metro/React Native requirements. The tracked lockfiles govern package resolution. Node 20 is used by current frontend CI.
+**Requirements:** supported stable Rust toolchain, PostgreSQL 16 or 18, Node.js 22.12+ and npm for the mobile frontend. The patched tar dependency requires Node 22 or newer. The tracked lockfiles govern package resolution. Node 22 is used by mobile frontend CI and production web and Android builds; the separate admin web CI retains Node 20.
 
 Backend (run from repository root):
 
