@@ -1,0 +1,42 @@
+name: PR276 Expo tar 8 compatibility probe
+on:
+  push:
+    branches: [ci/pr276-expo-tar8-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Inspect and test exact locked Expo CLI
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --fund=false
+          node scripts/patch-metro-image-size.cjs
+          sha256sum node_modules/@expo/cli/build/src/utils/npm.js
+          sed -n '145,215p' node_modules/@expo/cli/build/src/utils/npm.js
+          sed -n '1,130p' node_modules/@expo/cli/build/src/utils/createFileTransform.js
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const file=path.resolve('node_modules/@expo/cli/build/src/utils/npm.js');
+          const s=fs.readFileSync(file,'utf8');
+          const match=s.match(/await pipeline\(stream, transformStream, (\(0, [^\n]+?\.extract\))\(\{([\s\S]*?)\}, fileList\)\);/);
+          if(!match) throw Error('Expo source anchor differs');
+          console.log('ORIGINAL_BEGIN\n'+match[0]+'\nORIGINAL_END');
+          const replace='const input = stream.pipe(transformStream);\n    await '+match[1]+'({ input, '+match[2]+'}, fileList);';
+          console.log('REPLACEMENT_BEGIN\n'+replace+'\nREPLACEMENT_END');
+          fs.writeFileSync(file,s.replace(match[0],replace));
+          NODE
+          GOOGLE_MAPS_ANDROID_KEY=test-only-android-maps-key-do-not-deploy npx expo prebuild --platform android --clean --no-install
+          node scripts/check-android-maps-manifest.cjs
+          npm run typecheck
+          npm run build:preview
