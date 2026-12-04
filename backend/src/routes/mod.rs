@@ -52,6 +52,7 @@ pub mod rmc_rfq_leads;
 pub mod staff_collections;
 pub mod staff_lifecycle;
 pub mod staff_module_permissions;
+pub mod staff_workspace_drafts;
 pub mod staff_routes;
 pub mod storage_routes;
 pub mod supervisor_incidents;
@@ -140,6 +141,10 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/control-center/plants/:plant_id/master",
             get(control_center_routes::get_plant_master),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/staff-workspace-draft",
+            get(staff_workspace_drafts::get_draft).put(staff_workspace_drafts::save_draft),
         )
         // Exact Google Place ID hold for linked and unregistered map listings.
         .route(

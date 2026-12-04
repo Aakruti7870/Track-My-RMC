@@ -10,6 +10,7 @@ import { PlantVisibility } from './PlantVisibility';
 import { WhatsAppChats } from './WhatsAppChats';
 import { MarketingVcfChannel } from './MarketingVcfChannel';
 import { AdminSecurity } from './AdminSecurity';
+import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
 import apiClient, { markCentralSignedOut, rememberCentralSession, restoreCentralSession, setAccessToken } from './api';
 
 function GooglePlantName({ requestId }: { requestId: string }) {
@@ -1764,6 +1765,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                         </div>
                       </div>}
                     </div>
+                    {user?.role==='central_admin'&&permissions.includes('plant_owners.manage')&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<StaffWorkspaceConfiguration key={masterDetail.plant.id} plantId={masterDetail.plant.id} staff={masterDetail.staff}/>}
                     <h4 style={{margin:'15px 0 6px'}}>Staff roles ({masterDetail.staff.length} assigned)</h4>
                     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:8}}>
                       {masterDetail.staff.map(staff=><div key={staff.user_id} style={{border:'1px solid var(--tm-border)',padding:9,borderRadius:8}}>
