@@ -1,0 +1,76 @@
+name: PR276 isolated dependency repair
+on:
+  push:
+    branches: [ci/pr276-dependency-repair]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve minimal Cargo changes
+        id: cargo
+        run: |
+          set -euo pipefail
+          cargo update --manifest-path backend/Cargo.toml -p pin-project-lite
+          cargo update --manifest-path backend/Cargo.toml -p rustix@1.1.5 --precise 1.1.6
+          cargo tree --locked --manifest-path backend/Cargo.toml --package trackmyrmc-backend --edges normal,build --target x86_64-unknown-linux-gnu --prefix none > "$RUNNER_TEMP/cargo-tree.txt"
+      - name: Resolve npm dependencies without lifecycle scripts
+        if: always()
+        id: npm
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+          const pkg = JSON.parse(fs.readFileSync('package.json','utf8'));
+          function patched(spec) {
+            const raw = JSON.parse(execFileSync('npm',['view',spec,'version','--json'],{encoding:'utf8'}));
+            const values = Array.isArray(raw) ? raw : [raw];
+            const v = values.filter(x=>typeof x==='string' && /^\d+\.\d+\.\d+$/.test(x)).at(-1);
+            if(!v) throw Error('No patched release for '+spec);
+            console.log(spec+' -> '+v);
+            return v;
+          }
+          pkg.overrides.tar=patched('tar@^8.0.2');
+          for (const [major,floor] of [[6,'6.2.7'],[7,'7.5.14'],[8,'8.22.3']]) pkg.overrides['ws@'+major]=patched('ws@^'+floor);
+          pkg.overrides['glob@13']=patched('glob@^14.0.6');
+          pkg.overrides['node-forge']=patched('node-forge@^1.4.4');
+          pkg.overrides.terser=patched('terser@^5.51.3');
+          pkg.resolutions.tar=pkg.overrides.tar;
+          fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');
+          NODE
+          npm install --package-lock-only --ignore-scripts --no-audit --fund=false
+          node scripts/check-dependency-safety.cjs
+          npm audit --audit-level=high --json > "$RUNNER_TEMP/npm-audit-all.json" || true
+          node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-all.json" all
+          npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/npm-audit-production.json" || true
+          node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-production.json" production
+      - name: Publish candidate diff for manual review
+        if: always()
+        run: |
+          git diff --no-ext-diff -- backend/Cargo.lock frontend/package.json frontend/package-lock.json > "$RUNNER_TEMP/repair.patch"
+          echo "REPAIR_PATCH_BEGIN"
+          cat "$RUNNER_TEMP/repair.patch"
+          echo "REPAIR_PATCH_END"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr276-repair-candidate
+          path: |
+            backend/Cargo.lock
+            frontend/package.json
+            frontend/package-lock.json
+            ${{ runner.temp }}/repair.patch
+            ${{ runner.temp }}/npm-audit-*.json
+            ${{ runner.temp }}/cargo-tree.txt
+          retention-days: 3
