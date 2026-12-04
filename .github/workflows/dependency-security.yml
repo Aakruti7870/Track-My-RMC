@@ -43,6 +43,11 @@ jobs:
           npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-production.json" || true
           node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-production.json" production
       # Temporary read-only remediation diagnostic; the original audits remain mandatory.
+      - name: Use Node 22 for isolated candidate resolution
+        if: failure() && matrix.package == 'frontend' && github.event_name == 'pull_request'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Resolve candidate patched mobile lockfile
         if: failure() && matrix.package == 'frontend' && github.event_name == 'pull_request'
         run: |
@@ -54,8 +59,8 @@ jobs:
           node <<'NODE'
           const fs = require('node:fs');
           const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-          p.overrides = { ...p.overrides, tar: '^8.0.2', 'ws@6': '^6.2.7', 'ws@7': '^7.5.14', 'ws@8': '^8.22.3' };
-          p.resolutions = { ...p.resolutions, tar: '^8.0.2' };
+          p.overrides = { ...p.overrides, tar: '8.1.2', 'ws@6': '^6.2.7', 'ws@7': '^7.5.14', 'ws@8': '^8.22.3' };
+          p.resolutions = { ...p.resolutions, tar: '8.1.2' };
           fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
           NODE
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund --engine-strict
