@@ -1008,9 +1008,18 @@ pub fn build_app_router(state: AppState) -> Router {
                 .post(finance_ops_routes::record_purchase_receipt),
         )
         // Admin-assisted onboarding and staff invitations use the existing web admin session.
-        .route("/api/control-center/plant-onboarding/resolve-map", post(plant_onboarding::resolve_admin_map))
-        .route("/api/control-center/plant-onboarding", post(plant_onboarding::admin_onboard))
-        .route("/api/control-center/plants/:plant_id/staff/invitations", post(staff_lifecycle::admin_invite))
+        .route(
+            "/api/control-center/plant-onboarding/resolve-map",
+            post(plant_onboarding::resolve_admin_map),
+        )
+        .route(
+            "/api/control-center/plant-onboarding",
+            post(plant_onboarding::admin_onboard),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/staff/invitations",
+            post(staff_lifecycle::admin_invite),
+        )
         // --- Plant discovery and public partner onboarding ---
         .route(
             "/api/plant-onboarding/places",

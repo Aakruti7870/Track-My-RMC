@@ -606,10 +606,12 @@ async fn import_contacts_in_tx(
         AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o WHERE o.phone_e164=c.phone_e164)")
         .bind(segment_id).fetch_one(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Json(json!({"success":true,"id":segment_id,"processed":clean.len(),"added_unique":new_members,
+    Ok(Json(
+        json!({"success":true,"id":segment_id,"processed":clean.len(),"added_unique":new_members,
       "channel_members":current_members+new_members,"channel_limit":1000,"ready":ready,
       "consent_status":"OPTED_IN",
-      "message":"Contacts imported. STOP opt-outs remain blocked."})))
+      "message":"Contacts imported. STOP opt-outs remain blocked."}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -628,11 +630,15 @@ pub async fn create_broadcast(
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
     if !body.recipient_permission_confirmed {
-        return Err(AppError::BadRequest("Upload contacts who agreed to receive marketing".into()));
+        return Err(AppError::BadRequest(
+            "Upload contacts who agreed to receive marketing".into(),
+        ));
     }
     let name = label(&body.name, 100)?;
     if name.chars().count() < 3 {
-        return Err(AppError::BadRequest("Channel name must be at least 3 characters".into()));
+        return Err(AppError::BadRequest(
+            "Channel name must be at least 3 characters".into(),
+        ));
     }
     let clean = clean_contacts(&body.contacts)?;
     let why = "Admin created broadcast channel and attested recipient permission";
@@ -645,11 +651,15 @@ pub async fn create_broadcast(
     .bind(admin.user_id)
     .fetch_one(&mut *tx)
     .await?;
-    sqlx::query("INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
-        VALUES($1,'marketing.segment.create','marketing_segment',$2,$3)")
-        .bind(admin.user_id).bind(id.to_string())
-        .bind(json!({"name":name,"reason":why,"atomic_import":true}))
-        .execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+        VALUES($1,'marketing.segment.create','marketing_segment',$2,$3)",
+    )
+    .bind(admin.user_id)
+    .bind(id.to_string())
+    .bind(json!({"name":name,"reason":why,"atomic_import":true}))
+    .execute(&mut *tx)
+    .await?;
     import_contacts_in_tx(&admin, id, &clean, why, tx, true).await
 }
 

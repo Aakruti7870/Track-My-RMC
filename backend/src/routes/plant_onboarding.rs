@@ -509,7 +509,10 @@ async fn approve_in_tx(
     let city = bounded_text(&payload.city, 2, 100, "City")?;
     let region = bounded_text(&payload.state, 2, 100, "State")?;
     let pincode = bounded_text(&payload.pincode, 4, 10, "PIN code")?;
-    if !pincode.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    if !pincode
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
         return Err(AppError::BadRequest("Invalid PIN code".into()));
     }
     let req: Option<ApprovalSource> = sqlx::query_as(
@@ -558,7 +561,9 @@ async fn approve_in_tx(
 
     // Serialize registration with the existing staff email registration path.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(owner_email).execute(&mut *tx).await?;
+        .bind(owner_email)
+        .execute(&mut *tx)
+        .await?;
     let matches: Vec<(Uuid, String, Option<String>, Option<String>, bool)> = sqlx::query_as(
         "SELECT id, role, phone, email, is_active FROM users
          WHERE LOWER(email) = $1 OR phone = $2
@@ -576,7 +581,8 @@ async fn approve_in_tx(
     }
 
     let owner_id = if let Some((id, role, phone, email, active)) = matches.first() {
-        if !*active || !matches!(role.as_str(), "owner" | "plant_owner")
+        if !*active
+            || !matches!(role.as_str(), "owner" | "plant_owner")
             || phone.as_deref() != Some(owner_phone)
             || email.as_deref().map(str::to_ascii_lowercase).as_deref() != Some(owner_email)
         {
@@ -659,9 +665,15 @@ async fn approve_in_tx(
     // Admin-assisted onboarding never silently enables direct orders or awards
     // the separate TMRMC Verified trust status.
     if let Some(why) = admin_reason {
-        sqlx::query("INSERT INTO plant_admin_controls(plant_id,order_intake_mode,changed_by,change_reason)
-            VALUES($1,'RFQ_ONLY',$2,$3)")
-            .bind(plant_id).bind(auth_user.user_id).bind(why).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO plant_admin_controls(plant_id,order_intake_mode,changed_by,change_reason)
+            VALUES($1,'RFQ_ONLY',$2,$3)",
+        )
+        .bind(plant_id)
+        .bind(auth_user.user_id)
+        .bind(why)
+        .execute(&mut *tx)
+        .await?;
     }
 
     // Reconcile customer quotation interests linked by the permanent Place ID.
@@ -742,25 +754,47 @@ fn checked_maps_url(raw: &str) -> Result<reqwest::Url, AppError> {
     let url = reqwest::Url::parse(raw.trim())
         .map_err(|_| AppError::BadRequest("Paste a valid Google Maps link".into()))?;
     let host = url.host_str().unwrap_or_default();
-    if raw.len() > 2048 || url.scheme() != "https" || !url.username().is_empty()
-        || url.password().is_some() || url.port().is_some()
-        || !matches!(host, "maps.app.goo.gl" | "goo.gl" | "www.google.com" | "google.com" |
-            "maps.google.com" | "www.google.co.in" | "google.co.in" | "maps.google.co.in")
+    if raw.len() > 2048
+        || url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !matches!(
+            host,
+            "maps.app.goo.gl"
+                | "goo.gl"
+                | "www.google.com"
+                | "google.com"
+                | "maps.google.com"
+                | "www.google.co.in"
+                | "google.co.in"
+                | "maps.google.co.in"
+        )
         || (host == "goo.gl" && !url.path().starts_with("/maps/"))
-        || (!matches!(host, "maps.app.goo.gl" | "goo.gl" | "maps.google.com" | "maps.google.co.in")
-            && !(url.path() == "/maps" || url.path().starts_with("/maps/")))
+        || (!matches!(
+            host,
+            "maps.app.goo.gl" | "goo.gl" | "maps.google.com" | "maps.google.co.in"
+        ) && !(url.path() == "/maps" || url.path().starts_with("/maps/")))
     {
-        return Err(AppError::BadRequest("Only HTTPS Google Maps links are accepted".into()));
+        return Err(AppError::BadRequest(
+            "Only HTTPS Google Maps links are accepted".into(),
+        ));
     }
     Ok(url)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MapLinkBody { pub link: String }
+pub struct MapLinkBody {
+    pub link: String,
+}
 
 fn checked_place_id(raw: &str) -> Result<&str, AppError> {
-    if !(3..=100).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !(3..=100).contains(&raw.len())
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         return Err(AppError::BadRequest("Invalid Google Place ID".into()));
     }
     Ok(raw)
@@ -768,61 +802,105 @@ fn checked_place_id(raw: &str) -> Result<&str, AppError> {
 
 async fn google_place_details(state: &AppState, id: &str) -> Result<Value, AppError> {
     let id = checked_place_id(id)?;
-    let key = state.config.google_places_api_key.as_deref()
+    let key = state
+        .config
+        .google_places_api_key
+        .as_deref()
         .filter(|k| !k.trim().is_empty())
         .ok_or_else(|| AppError::BadRequest("Google Places is not configured".into()))?;
-    let client = reqwest::Client::builder().https_only(true)
-        .redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(12))
-        .build().map_err(|_| AppError::InternalError("Location client unavailable".into()))?;
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|_| AppError::InternalError("Location client unavailable".into()))?;
     let response = client.get(format!("https://places.googleapis.com/v1/places/{id}"))
         .header("X-Goog-Api-Key", key)
         .header("X-Goog-FieldMask", "id,displayName,formattedAddress,location,businessStatus,addressComponents,googleMapsUri")
         .send().await.map_err(|_| AppError::InternalError("Google Place lookup unavailable".into()))?;
     if !response.status().is_success() {
-        return Err(AppError::BadRequest("Google could not confirm this Place ID".into()));
+        return Err(AppError::BadRequest(
+            "Google could not confirm this Place ID".into(),
+        ));
     }
-    let value: Value = response.json().await.map_err(|_| AppError::InternalError("Invalid Google Place response".into()))?;
+    let value: Value = response
+        .json()
+        .await
+        .map_err(|_| AppError::InternalError("Invalid Google Place response".into()))?;
     if value["id"].as_str() != Some(id) {
-        return Err(AppError::BadRequest("Google Place identity mismatch".into()));
+        return Err(AppError::BadRequest(
+            "Google Place identity mismatch".into(),
+        ));
     }
     Ok(value)
 }
 
 fn address_part(value: &Value, kind: &str) -> Option<String> {
-    value["addressComponents"].as_array()?.iter().find(|part|
-        part["types"].as_array().is_some_and(|types| types.iter().any(|t| t.as_str() == Some(kind))))
-        .and_then(|part| part["longText"].as_str()).map(str::to_string)
+    value["addressComponents"]
+        .as_array()?
+        .iter()
+        .find(|part| {
+            part["types"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|t| t.as_str() == Some(kind)))
+        })
+        .and_then(|part| part["longText"].as_str())
+        .map(str::to_string)
 }
 
 pub async fn resolve_admin_map(
-    State(state): State<AppState>, admin: WebAdmin, Json(body): Json<MapLinkBody>,
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    Json(body): Json<MapLinkBody>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("plant.view")?;
     admin.require("user.view")?;
     if !super::discovery::allow_search(admin.user_id) {
-        return Err(AppError::RateLimited("Please wait before searching again".into()));
+        return Err(AppError::RateLimited(
+            "Please wait before searching again".into(),
+        ));
     }
     let mut url = checked_maps_url(&body.link)?;
-    let client = reqwest::Client::builder().https_only(true)
-        .redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(8))
-        .build().map_err(|_| AppError::InternalError("Location client unavailable".into()))?;
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|_| AppError::InternalError("Location client unavailable".into()))?;
     for _ in 0..3 {
-        if !matches!(url.host_str(), Some("maps.app.goo.gl" | "goo.gl")) { break; }
-        let response = client.get(url.clone()).send().await
-            .map_err(|_| AppError::BadRequest("Maps short link could not be expanded".into()))?;
-        if !response.status().is_redirection() {
-            return Err(AppError::BadRequest("Open the Maps link and paste its expanded address".into()));
+        if !matches!(url.host_str(), Some("maps.app.goo.gl" | "goo.gl")) {
+            break;
         }
-        let location = response.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok())
+        let response =
+            client.get(url.clone()).send().await.map_err(|_| {
+                AppError::BadRequest("Maps short link could not be expanded".into())
+            })?;
+        if !response.status().is_redirection() {
+            return Err(AppError::BadRequest(
+                "Open the Maps link and paste its expanded address".into(),
+            ));
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
             .ok_or_else(|| AppError::BadRequest("Maps redirect has no location".into()))?;
-        let next = url.join(location).map_err(|_| AppError::BadRequest("Invalid Maps redirect".into()))?;
+        let next = url
+            .join(location)
+            .map_err(|_| AppError::BadRequest("Invalid Maps redirect".into()))?;
         url = checked_maps_url(next.as_str())?;
     }
     if matches!(url.host_str(), Some("maps.app.goo.gl" | "goo.gl")) {
-        return Err(AppError::BadRequest("Maps short link exceeded the redirect limit".into()));
+        return Err(AppError::BadRequest(
+            "Maps short link exceeded the redirect limit".into(),
+        ));
     }
-    let params: std::collections::HashMap<String,String> = url.query_pairs().into_owned().collect();
-    if let Some(id) = params.get("query_place_id").or_else(|| params.get("place_id")) {
+    let params: std::collections::HashMap<String, String> =
+        url.query_pairs().into_owned().collect();
+    if let Some(id) = params
+        .get("query_place_id")
+        .or_else(|| params.get("place_id"))
+    {
         let v = google_place_details(&state, id).await?;
         return Ok(Json(json!({"place": {
             "place_id": v["id"], "name": v["displayName"]["text"], "address": v["formattedAddress"],
@@ -834,35 +912,59 @@ pub async fn resolve_admin_map(
     }
     // A long link with a name or map pin is a search hint, not proof of identity.
     // Decode a path segment using URL's query decoding, preserving encoded plus signs.
-    let path_query = url.path().split("/place/").nth(1).and_then(|p| p.split('/').next())
+    let path_query = url
+        .path()
+        .split("/place/")
+        .nth(1)
+        .and_then(|p| p.split('/').next())
         .and_then(|p| reqwest::Url::parse(&format!("https://www.google.com/maps?q={p}")).ok())
-        .and_then(|u| u.query_pairs().find(|(k,_)| k == "q").map(|(_,v)| v.into_owned()));
-    let query = params.get("query").or_else(|| params.get("q")).cloned().or(path_query);
-    let coordinates = query.as_deref().and_then(parse_map_coordinates).or_else(|| {
-        url.path().split("/@").nth(1).and_then(|s| s.split('/').next()).and_then(parse_map_coordinates)
-    });
+        .and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "q")
+                .map(|(_, v)| v.into_owned())
+        });
+    let query = params
+        .get("query")
+        .or_else(|| params.get("q"))
+        .cloned()
+        .or(path_query);
+    let coordinates = query
+        .as_deref()
+        .and_then(parse_map_coordinates)
+        .or_else(|| {
+            url.path()
+                .split("/@")
+                .nth(1)
+                .and_then(|s| s.split('/').next())
+                .and_then(parse_map_coordinates)
+        });
     if let Some(q) = query {
-        if let Some((lat,lng)) = parse_map_coordinates(&q) {
+        if let Some((lat, lng)) = parse_map_coordinates(&q) {
             return Ok(Json(json!({"pin":{"lat":lat,"lng":lng}})));
         }
         let query = bounded_text(&q, 3, 120, "Plant search")?;
         return Ok(Json(json!({"query":query})));
     }
-    if let Some((lat,lng)) = coordinates {
+    if let Some((lat, lng)) = coordinates {
         // An @ coordinate may be the map camera centre, so require explicit admin confirmation.
         return Ok(Json(json!({"pin":{"lat":lat,"lng":lng}})));
     }
-    Err(AppError::BadRequest("This link has no plant name, Place ID or coordinates; enter plant address".into()))
+    Err(AppError::BadRequest(
+        "This link has no plant name, Place ID or coordinates; enter plant address".into(),
+    ))
 }
 
-fn parse_map_coordinates(value: &str) -> Option<(f64,f64)> {
+fn parse_map_coordinates(value: &str) -> Option<(f64, f64)> {
     let mut parts = value.split(',');
     let lat: f64 = parts.next()?.trim().parse().ok()?;
     let lng: f64 = parts.next()?.trim().parse().ok()?;
-    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lng) || (lat == 0.0 && lng == 0.0) {
+    if !(-90.0..=90.0).contains(&lat)
+        || !(-180.0..=180.0).contains(&lng)
+        || (lat == 0.0 && lng == 0.0)
+    {
         return None;
     }
-    Some((lat,lng))
+    Some((lat, lng))
 }
 
 #[derive(Deserialize)]
@@ -884,7 +986,9 @@ pub struct AdminOnboarding {
 }
 
 pub async fn admin_onboard(
-    State(state): State<AppState>, admin: WebAdmin, headers: HeaderMap,
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
     Json(body): Json<AdminOnboarding>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("plant.view")?;
@@ -897,33 +1001,83 @@ pub async fn admin_onboard(
     let mobile = normalized_mobile(&body.mobile)?;
     let id = body.place_id.as_deref().map(checked_place_id).transpose()?;
     let (plant_name, address, lat, lng) = if let Some(id) = id {
-        if body.plant_name.is_some() || body.address.is_some() || body.lat.is_some() || body.lng.is_some() {
-            return Err(AppError::BadRequest("Choose Google listing or manual location, not both".into()));
+        if body.plant_name.is_some()
+            || body.address.is_some()
+            || body.lat.is_some()
+            || body.lng.is_some()
+        {
+            return Err(AppError::BadRequest(
+                "Choose Google listing or manual location, not both".into(),
+            ));
         }
         // Refetch authoritative location at commit time; never trust client coordinates for a Google listing.
         let place = google_place_details(&state, id).await?;
         if place["businessStatus"].as_str() == Some("CLOSED_PERMANENTLY") {
-            return Err(AppError::Conflict("Google lists this business as permanently closed".into()));
+            return Err(AppError::Conflict(
+                "Google lists this business as permanently closed".into(),
+            ));
         }
-        (bounded_text(place["displayName"]["text"].as_str().unwrap_or_default(), 2, 160, "Plant name")?,
-         bounded_text(place["formattedAddress"].as_str().unwrap_or_default(), 3, 255, "Plant address")?,
-         place["location"]["latitude"].as_f64().filter(|v| (-90.0..=90.0).contains(v))
-             .ok_or_else(|| AppError::BadRequest("Google did not provide valid latitude".into()))?,
-         place["location"]["longitude"].as_f64().filter(|v| (-180.0..=180.0).contains(v))
-             .ok_or_else(|| AppError::BadRequest("Google did not provide valid longitude".into()))?)
+        (
+            bounded_text(
+                place["displayName"]["text"].as_str().unwrap_or_default(),
+                2,
+                160,
+                "Plant name",
+            )?,
+            bounded_text(
+                place["formattedAddress"].as_str().unwrap_or_default(),
+                3,
+                255,
+                "Plant address",
+            )?,
+            place["location"]["latitude"]
+                .as_f64()
+                .filter(|v| (-90.0..=90.0).contains(v))
+                .ok_or_else(|| {
+                    AppError::BadRequest("Google did not provide valid latitude".into())
+                })?,
+            place["location"]["longitude"]
+                .as_f64()
+                .filter(|v| (-180.0..=180.0).contains(v))
+                .ok_or_else(|| {
+                    AppError::BadRequest("Google did not provide valid longitude".into())
+                })?,
+        )
     } else {
         if body.confirm_location != Some(true) {
-            return Err(AppError::BadRequest("Confirm the exact plant location before registration".into()));
+            return Err(AppError::BadRequest(
+                "Confirm the exact plant location before registration".into(),
+            ));
         }
-        let lat = body.lat.filter(|v| v.is_finite() && (-90.0..=90.0).contains(v))
+        let lat = body
+            .lat
+            .filter(|v| v.is_finite() && (-90.0..=90.0).contains(v))
             .ok_or_else(|| AppError::BadRequest("Confirm valid plant latitude".into()))?;
-        let lng = body.lng.filter(|v| v.is_finite() && (-180.0..=180.0).contains(v))
+        let lng = body
+            .lng
+            .filter(|v| v.is_finite() && (-180.0..=180.0).contains(v))
             .ok_or_else(|| AppError::BadRequest("Confirm valid plant longitude".into()))?;
         if lat == 0.0 && lng == 0.0 {
-            return Err(AppError::BadRequest("Confirm the actual plant location, not the default map origin".into()));
+            return Err(AppError::BadRequest(
+                "Confirm the actual plant location, not the default map origin".into(),
+            ));
         }
-        (bounded_text(body.plant_name.as_deref().unwrap_or_default(), 2, 160, "Plant name")?,
-         bounded_text(body.address.as_deref().unwrap_or_default(), 3, 255, "Plant address")?, lat, lng)
+        (
+            bounded_text(
+                body.plant_name.as_deref().unwrap_or_default(),
+                2,
+                160,
+                "Plant name",
+            )?,
+            bounded_text(
+                body.address.as_deref().unwrap_or_default(),
+                3,
+                255,
+                "Plant address",
+            )?,
+            lat,
+            lng,
+        )
     };
     let city = bounded_text(&body.city, 2, 100, "City")?;
     let region = bounded_text(&body.state, 2, 100, "State")?;
@@ -932,40 +1086,89 @@ pub async fn admin_onboard(
     // Serialize admin-created records with the same normalized plant name.
     // A nearby same-name or exact same-address record needs manual review rather than a duplicate.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 741))")
-        .bind(&plant_name).execute(&mut *tx).await?;
-    let existing: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rmc_plants
+        .bind(&plant_name)
+        .execute(&mut *tx)
+        .await?;
+    let existing: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM rmc_plants
         WHERE google_place_id=$1 OR (lower(btrim(name))=lower(btrim($2))
           AND (lower(btrim(address_line))=lower(btrim($3))
             OR (abs(latitude-$4)<0.001 AND abs(longitude-$5)<0.001))))
         OR EXISTS(SELECT 1 FROM plant_listing_requests WHERE status IN ('PENDING','APPROVED')
           AND (google_place_id=$1 OR (lower(btrim(name))=lower(btrim($2))
             AND (lower(btrim(address))=lower(btrim($3))
-              OR (abs(lat-$4)<0.001 AND abs(lng-$5)<0.001)))))")
-        .bind(id).bind(&plant_name).bind(&address).bind(lat).bind(lng).fetch_one(&mut *tx).await?;
-    if existing { return Err(AppError::Conflict("Plant already registered or awaiting approval; open the existing record or approval queue".into())); }
-    let request_id: Uuid = sqlx::query_scalar("INSERT INTO plant_listing_requests
+              OR (abs(lat-$4)<0.001 AND abs(lng-$5)<0.001)))))",
+    )
+    .bind(id)
+    .bind(&plant_name)
+    .bind(&address)
+    .bind(lat)
+    .bind(lng)
+    .fetch_one(&mut *tx)
+    .await?;
+    if existing {
+        return Err(AppError::Conflict("Plant already registered or awaiting approval; open the existing record or approval queue".into()));
+    }
+    let request_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_listing_requests
         (source,google_place_id,name,address,city,state,lat,lng,contact_phone,requested_role,
         claim_requested,applicant_owner_name,applicant_email,applicant_mobile,requested_by)
-        VALUES('self_onboarding',$1,$2,$3,$4,$5,$6,$7,$8,'owner',TRUE,$9,$10,$8,$11) RETURNING id")
-        .bind(id).bind(&plant_name).bind(&address).bind(&city).bind(&region)
-        .bind(lat).bind(lng).bind(&mobile).bind(&name).bind(&email).bind(admin.user_id)
-        .fetch_one(&mut *tx).await.map_err(|e| {
-            if e.as_database_error().is_some_and(|d| d.is_unique_violation()) {
-                AppError::Conflict("Plant or owner already has a pending registration; review existing requests".into())
-            } else { AppError::DatabaseError(e) }
-        })?;
-    approve_in_tx(&state, &admin, request_id, ApproveListingBody {
-        city, state: region, pincode: body.pincode, plant_code: None,
-    }, tx, Some(&why)).await
+        VALUES('self_onboarding',$1,$2,$3,$4,$5,$6,$7,$8,'owner',TRUE,$9,$10,$8,$11) RETURNING id",
+    )
+    .bind(id)
+    .bind(&plant_name)
+    .bind(&address)
+    .bind(&city)
+    .bind(&region)
+    .bind(lat)
+    .bind(lng)
+    .bind(&mobile)
+    .bind(&name)
+    .bind(&email)
+    .bind(admin.user_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        if e.as_database_error()
+            .is_some_and(|d| d.is_unique_violation())
+        {
+            AppError::Conflict(
+                "Plant or owner already has a pending registration; review existing requests"
+                    .into(),
+            )
+        } else {
+            AppError::DatabaseError(e)
+        }
+    })?;
+    approve_in_tx(
+        &state,
+        &admin,
+        request_id,
+        ApproveListingBody {
+            city,
+            state: region,
+            pincode: body.pincode,
+            plant_code: None,
+        },
+        tx,
+        Some(&why),
+    )
+    .await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{normalized_email, normalized_mobile, checked_maps_url, checked_place_id, parse_map_coordinates};
+    use super::{
+        checked_maps_url, checked_place_id, normalized_email, normalized_mobile,
+        parse_map_coordinates,
+    };
 
     #[test]
     fn map_pin_coordinates_are_bounded() {
-        assert_eq!(parse_map_coordinates("19.02,73.12,18z"), Some((19.02,73.12)));
+        assert_eq!(
+            parse_map_coordinates("19.02,73.12,18z"),
+            Some((19.02, 73.12))
+        );
         for invalid in ["NaN,73", "19,181", "0,0", "Panvel", "91,73"] {
             assert!(parse_map_coordinates(invalid).is_none(), "{invalid}");
         }
@@ -973,13 +1176,21 @@ mod tests {
 
     #[test]
     fn admin_map_resolution_rejects_non_google_and_invalid_inputs() {
-        for bad in ["http://maps.app.goo.gl/abc", "https://maps.app.goo.gl.evil.example/abc",
-            "https://user@maps.app.goo.gl/abc", "https://www.google.com/url?q=https://example.com",
-            "https://goo.gl/other", "https://127.0.0.1/maps"] {
+        for bad in [
+            "http://maps.app.goo.gl/abc",
+            "https://maps.app.goo.gl.evil.example/abc",
+            "https://user@maps.app.goo.gl/abc",
+            "https://www.google.com/url?q=https://example.com",
+            "https://goo.gl/other",
+            "https://127.0.0.1/maps",
+        ] {
             assert!(checked_maps_url(bad).is_err(), "{bad}");
         }
         assert!(checked_maps_url("https://maps.app.goo.gl/example").is_ok());
-        assert!(checked_maps_url("https://www.google.com/maps/search/?api=1&query_place_id=ChIJ_test").is_ok());
+        assert!(checked_maps_url(
+            "https://www.google.com/maps/search/?api=1&query_place_id=ChIJ_test"
+        )
+        .is_ok());
         assert!(checked_place_id("ChIJ_test").is_ok());
         assert!(checked_place_id("../other").is_err());
     }

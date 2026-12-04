@@ -1,5 +1,9 @@
 //! Work-email registration and auditable, non-destructive plant assignment lifecycle.
-use crate::{auth::{AuthUser, control_center::WebAdmin}, error::AppError, state::AppState};
+use crate::{
+    auth::{control_center::WebAdmin, AuthUser},
+    error::AppError,
+    state::AppState,
+};
 use axum::{
     extract::{Path, State},
     http::HeaderMap,
@@ -106,8 +110,11 @@ pub async fn invite(
 }
 
 pub async fn admin_invite(
-    State(state): State<AppState>, admin: WebAdmin, Path(plant): Path<Uuid>,
-    headers: HeaderMap, Json(body): Json<Invitation>,
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    Path(plant): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<Invitation>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("plant.view")?;
     admin.require("user.view")?;
@@ -117,7 +124,10 @@ pub async fn admin_invite(
 }
 
 async fn invite_inner(
-    state: &AppState, actor: &AuthUser, plant: Uuid, body: Invitation,
+    state: &AppState,
+    actor: &AuthUser,
+    plant: Uuid,
+    body: Invitation,
     admin_headers: Option<&HeaderMap>,
 ) -> Result<Json<Value>, AppError> {
     let why = reason(&body.reason)?;
@@ -165,14 +175,17 @@ async fn invite_inner(
         ));
     }
     if let Some(headers) = admin_headers {
-        super::control_center_routes::require_recent_step_up_using(&mut *tx, actor, headers).await?;
+        super::control_center_routes::require_recent_step_up_using(&mut *tx, actor, headers)
+            .await?;
         let authorized: Option<Uuid> = sqlx::query_scalar("SELECT p.id FROM rmc_plants p
             JOIN users u ON u.id=p.owner_id WHERE p.id=$1 AND p.is_active
             AND u.is_active AND u.role IN ('owner','plant_owner')
             AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED')
             FOR SHARE OF p,u").bind(plant).fetch_optional(&mut *tx).await?;
         if authorized != Some(plant) {
-            return Err(AppError::Conflict("Staff require an active onboarded plant and active owner".into()));
+            return Err(AppError::Conflict(
+                "Staff require an active onboarded plant and active owner".into(),
+            ));
         }
     } else {
         super::plant_staff_manager::lock_authorization(&mut tx, actor, plant, "staff").await?;

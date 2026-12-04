@@ -520,9 +520,9 @@ pub async fn assign_plant_owner(
         }
         _ => return Err(AppError::BadRequest("Provide exactly one owner identity".into())),
     };
-    let owner_user_id = owner_user_id.ok_or_else(|| AppError::Forbidden(
-        "The nominated user must already be an active plant owner".into(),
-    ))?;
+    let owner_user_id = owner_user_id.ok_or_else(|| {
+        AppError::Forbidden("The nominated user must already be an active plant owner".into())
+    })?;
     let updated =
         sqlx::query("UPDATE rmc_plants SET owner_id = $1, updated_at = NOW() WHERE id = $2")
             .bind(owner_user_id)

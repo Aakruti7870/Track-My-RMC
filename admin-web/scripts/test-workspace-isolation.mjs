@@ -320,7 +320,9 @@ try {
     await button('Register Plant Staff').click();
     await page.getByText('Manual CI Dispatcher · manual-dispatch@example.invalid',{exact:true}).waitFor();
     assert.equal(addedStaff.length,1);
-    assert.equal(await page.getByLabel('Staff role',{exact:true}).locator('option[value="dispatcher"]').isDisabled(),true,'Pending invitation reserves role');
+    const reservedRole=page.getByLabel('Staff role',{exact:true}).locator('option[value="dispatcher"][disabled]');
+    await reservedRole.waitFor({state:'attached'});
+    assert.equal(await reservedRole.evaluate(option=>option.disabled),true,'Pending invitation reserves role');
     await button('Refresh registered plants').click();
     assert.equal(await button('Open registered plants').count(),0,'Plant Master opens directly');
     await page.getByText('Fixture Owner').first().waitFor();
