@@ -49,13 +49,14 @@ const button: React.CSSProperties = {
 
 /** Normalize Indian (+91) mobile numbers and preserve valid international E.164 numbers. */
 export function normalizeIndianPhone(raw: string): string | null {
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/^tel:/i, '');
   if (!trimmed || !/^[+0-9 ()-]+$/.test(trimmed)) return null;
   const hasPlus = trimmed.startsWith('+');
   const digits = trimmed.replace(/\D/g, '');
-  if (digits.length < 10 || digits.length > 15) return null;
-
+  const explicitInternational = hasPlus || digits.startsWith('00');
   const stripped = digits.startsWith('00') ? digits.slice(2) : digits;
+  if (explicitInternational) return /^[1-9][0-9]{7,14}$/.test(stripped) ? '+' + stripped : null;
+  if (stripped.length < 10 || stripped.length > 12) return null;
   if (stripped.length === 10 && /^[6-9]/.test(stripped)) {
     return '+91' + stripped;
   }
@@ -64,9 +65,6 @@ export function normalizeIndianPhone(raw: string): string | null {
   }
   if (stripped.length === 12 && stripped.startsWith('91') && /^[6-9]/.test(stripped.slice(2))) {
     return '+91' + stripped.slice(2);
-  }
-  if ((hasPlus || digits.startsWith('00')) && stripped.length >= 10 && stripped.length <= 15) {
-    return '+' + stripped;
   }
   return null;
 }
@@ -150,7 +148,7 @@ export function parseVcardFile(rawText: string): VcfParseSummary {
         if (segment === 'rmc_plant') rmcMatches += 1;
         contacts.push({
           phone: e164,
-          name: org ? `${resolvedName} (${org.slice(0, 48)})` : resolvedName,
+          name: (org ? `${resolvedName} (${org.slice(0, 48)})` : resolvedName).slice(0, 120),
           organization: org || undefined,
           segment,
         });
@@ -277,7 +275,8 @@ export function MarketingVcfChannel({onChannelCreated}: {onChannelCreated?: (cha
       onChannelCreated?.(String(data.id));
     }catch(e:unknown){
       const message=e&&typeof e==='object'&&'response' in e?(e as {response?:{data?:{message?:string}}}).response?.data?.message:undefined;
-      setError(typeof message==='string'?message:e instanceof Error?e.message:'Unable to create broadcast.');
+      const normalized=e&&typeof e==='object'&&'message' in e?e.message:undefined;
+      setError(typeof normalized==='string'?normalized:typeof message==='string'?message:'Unable to create broadcast.');
     }finally{setBusy(false);}
   }
   return <section aria-label="Create broadcast channel" style={panel}>

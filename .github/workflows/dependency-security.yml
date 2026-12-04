@@ -18,6 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         package: [frontend, admin-web]
+    env:
+      AUDIT_PACKAGE: ${{ matrix.package }}
     defaults:
       run:
         shell: bash
@@ -32,16 +34,16 @@ jobs:
       - name: Audit all build-time and runtime dependencies
         run: |
           set -euo pipefail
-          cd "${{ matrix.package }}"
-          npm audit --audit-level=high --json > "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-all.json" || true
-          node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-all.json" all
+          cd "${AUDIT_PACKAGE}"
+          npm audit --audit-level=high --json > "$RUNNER_TEMP/npm-audit-${AUDIT_PACKAGE}-all.json" || true
+          node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-${AUDIT_PACKAGE}-all.json" all
       - name: Audit production dependency subset
         if: success() || failure()
         run: |
           set -euo pipefail
-          cd "${{ matrix.package }}"
-          npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-production.json" || true
-          node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-production.json" production
+          cd "${AUDIT_PACKAGE}"
+          npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/npm-audit-${AUDIT_PACKAGE}-production.json" || true
+          node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-${AUDIT_PACKAGE}-production.json" production
       - name: Upload audit evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

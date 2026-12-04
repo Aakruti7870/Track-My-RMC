@@ -181,7 +181,7 @@ jobs:
                   "Backend CI") expected='["Rust Check, Clippy & Test (PostgreSQL 16)","Rust Check, Clippy & Test (PostgreSQL 18)"]' ;;
                   "Frontend CI") expected='["typecheck","Admin dashboard build"]' ;;
                   "Dependency Security Audit") expected='["RustSec full Cargo.lock audit","npm lock and advisory audit (admin-web)","npm lock and advisory audit (frontend)"]' ;;
-                  "Prelaunch Static Security Scans") expected='["CodeQL (actions)","CodeQL (javascript-typescript)","CodeQL (rust)","Gitleaks (complete Git history; private results)","Trivy (high/critical repository misconfigurations)"]' ;;
+                  "Prelaunch Static Security Scans") expected='["Semgrep CE (actions)","Semgrep CE (javascript-typescript)","Semgrep CE (rust)","Gitleaks (complete Git history; private results)","Trivy (high/critical repository misconfigurations)"]' ;;
                 esac
                 printf '%s' "$jobs" | jq -e --argjson expected "$expected" '
                   .jobs as $jobs | all($expected[]; . as $name |

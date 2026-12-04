@@ -3,8 +3,9 @@ import { chromium } from '@playwright/test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-const origin='http://127.0.0.1:4175', api='http://127.0.0.1:8000';
-const server=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','4175','--strictPort'],{
+// HTTP is restricted to the synthetic local fixture; unexpected origins are rejected below.
+const origin='http://localhost:4175', api='http://localhost:8000';
+const server=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','localhost','--port','4175','--strictPort'],{
   env:{...process.env,VITE_API_URL:api},stdio:'pipe',
 });
 let logs='',browser;
@@ -26,7 +27,7 @@ try {
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     let plantFails=true,delayPlants=false,releasePlants,currentEmail='',rememberedEmail='';
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage'];
-    const channels=[];const importedPhones=new Set();let importCalls=0;
+    const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
     let registeredManual=false;const addedStaff=[];
     const consentByPhone=new Map();
     const campaigns=[{id:'synthetic-campaign',name:'Test Release Campaign',segment:'Regional Builders',
@@ -127,6 +128,7 @@ try {
       if(path==='/api/control-center/marketing/broadcasts' && route.request().method()==='POST'){
         const {name,contacts,recipient_permission_confirmed}=route.request().postDataJSON();
         assert(name.length>=3&&recipient_permission_confirmed===true&&contacts.length>0&&contacts.length<=1000);
+        if(rejectNextBroadcast){rejectNextBroadcast=false;return route.fulfill({status:400,json:{message:'Synthetic broadcast validation error'}});}
         const channel={id:'channel-'+(channels.length+1),name,contacts:new Set()};
         for(const item of contacts){assert(item.phone&&item.name!==undefined);channel.contacts.add(item.phone);importedPhones.add(item.phone);}
         channels.push(channel);importCalls++;
@@ -337,13 +339,17 @@ try {
     await page.getByLabel('Channel Name').fill('My Panvel Builders');
     await page.getByLabel('Channel contact file').setInputFiles({
       name:'my_contacts.vcf',mimeType:'text/vcard',
-      buffer:Buffer.from('BEGIN:VCARD\nVERSION:3.0\nFN:One Builder\nTEL:+919876543210\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Two Builder\nTEL:+919876543211\nEND:VCARD\n')
+      buffer:Buffer.from('BEGIN:VCARD\nVERSION:4.0\nFN:One Builder\nTEL;VALUE=uri:tel:+919876543210\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Two Builder\nTEL:+919876543211\nEND:VCARD\n')
     });
+    await button('Create Broadcast Channel').click();
+    await page.getByRole('alert').filter({hasText:'Synthetic broadcast validation error'}).waitFor();
+    assert.equal(channels.length,0,'Rejected broadcasts must not create a channel');
     await button('Create Broadcast Channel').click();
     await page.getByRole('heading',{name:'Broadcast: My Panvel Builders'}).waitFor();
     await page.getByText('2 / 1,000 contacts').waitFor();
     assert.equal(channels.length,1,'Only the user-created channel exists');
     assert.equal(importCalls,1);
+    assert(channels[0].contacts.has('+919876543210'),'vCard telephone URI must retain the contact');
     await button('Start Messaging').click();
     await page.getByText('Live sending is currently paused by backend release policy',{exact:false}).waitFor();
     await button('Cancel').click();
