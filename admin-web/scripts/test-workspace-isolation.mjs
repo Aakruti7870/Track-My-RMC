@@ -142,8 +142,14 @@ try {
       throw Error('Unexpected API path: '+path);
     });
     const button=name=>page.getByRole('button',{name,exact:true});
-    const adminNav=name=>page.getByRole('navigation',{name:'Control Center sections'})
-      .getByRole('button',{name:new RegExp('^'+name+'\\b')});
+    const adminNav=name=>page.locator('.tm-sidebar nav .tm-sidebar-link')
+      .filter({hasText:new RegExp('^'+name+'\\b')});
+    const goAdmin=async name=>{
+      const toggle=page.locator('.tm-mobile-menu-toggle');
+      if(await toggle.isVisible() && await toggle.getAttribute('aria-expanded')==='false')await toggle.click();
+      await adminNav(name).click();
+      if(await toggle.isVisible())assert.equal(await toggle.getAttribute('aria-expanded'),'false','Mobile menu closes after navigation');
+    };
     const checkViewportFit=()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth);
     const signIn=async email=>{
       await page.getByLabel('Approved administrator email').fill(email);
@@ -154,6 +160,9 @@ try {
       await page.getByLabel('Authenticator code',{exact:true}).fill('123456');await button('Verify authenticator and sign in').click();
       await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();
       if (width === 390) {
+        const toggle=page.locator('.tm-mobile-menu-toggle');
+        assert.equal(await toggle.getAttribute('aria-expanded'),'false','Mobile menu initially collapsed');
+        await toggle.click();
         const currentNav = page.locator('.tm-sidebar nav [aria-current="page"]');
         const appearance = await currentNav.evaluate(el => ({
           height: el.getBoundingClientRect().height,
@@ -164,6 +173,7 @@ try {
         assert(appearance.height >= 48, 'Mobile Admin navigation must retain a 48px target');
         assert.equal(appearance.gradient, 'none', 'Selected navigation uses a flat surface');
         assert.notEqual(appearance.color, appearance.background, 'Selected navigation label must remain visible');
+        await toggle.click();
       }
     };
     await page.goto(origin+'/admin/');
@@ -185,12 +195,12 @@ try {
     await signIn('first@example.invalid');
     assert.equal(await page.getByText('Signed in as',{exact:true}).count(),0,'Dashboard omits account identity');
     assert.equal(await page.getByText('Fixture Support Account',{exact:true}).count(),0,'Dashboard omits account name');
-    await adminNav('Account').click();
+    await goAdmin('Account');
     await page.getByRole('region',{name:'Account details',exact:true}).getByText('Fixture Support Account',{exact:true}).waitFor();
     await page.getByText('One-hour web session with authenticator verification',{exact:true}).waitFor();
     await button('Manage sessions').click();
     await page.waitForURL(url=>url.hash==='#/admin/sessions');
-    await adminNav('Account').click();
+    await goAdmin('Account');
     await page.reload();
     await page.getByRole('region',{name:'Account details',exact:true}).getByText('first@example.invalid',{exact:true}).waitFor();
     assert.equal(await adminNav('Account').getAttribute('aria-current'),'page','Account route survives session restoration');
@@ -199,8 +209,22 @@ try {
       await img.decode();
       return img.currentSrc;
     }),signInLogoSource,'The dashboard sidebar uses the same brand mark as sign-in');
-    await adminNav('Dashboard').click();
+    await goAdmin('Dashboard');
     await page.getByLabel('Dashboard module cards').waitFor();
+    const cards=page.getByLabel('Dashboard module cards');
+    assert.equal(await cards.locator('.tm-module-card').count(),4,'Only permitted daily tasks appear by default');
+    const search=page.getByLabel('Find a workspace');
+    await search.fill('settings');
+    await button('Open Settings').waitFor();
+    assert.equal(await cards.locator('.tm-module-card').count(),1);
+    await search.fill('governance');
+    await page.getByText('No matching workspaces. Try another term.',{exact:true}).waitFor();
+    assert.equal(await button('Open Governance').count(),0,'Search cannot expose a restricted module');
+    await search.fill('KYC');
+    await button('Open Approval Queue').waitFor();
+    await button('Clear search').click();
+    assert.equal(await cards.locator('.tm-module-card').count(),4);
+    assert.equal(await checkViewportFit(),true,'Simplified dashboard fits viewport');
     assert.match(await page.locator('main').getAttribute('class')||'',/tm-dark/,'graphite theme should be the default');
     const workspace = button('Open Plant Master');
     await page.mouse.move(0, 0);
@@ -222,10 +246,10 @@ try {
     assert.equal(visual.icon, '20', 'Workspace icons use a consistent small size');
     await workspace.click();
     assert.equal(await adminNav('Plant Master').getAttribute('aria-current'), 'page');
-    await adminNav('Settings').click();
+    await goAdmin('Settings');
     await button('Light').click();
     assert.match(await page.locator('main').getAttribute('class')||'',/tm-light/,'light theme should use warm app tokens');
-    await adminNav('Dashboard').click();
+    await goAdmin('Dashboard');
     assert.equal(await workspace.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(250, 249, 245)','Light workspace cards use a light surface');
     const lightArtwork = await workspace.evaluate(el=>{
       const tile = el.querySelector('.tm-module-icon');
@@ -241,8 +265,8 @@ try {
     assert.equal(lightArtwork.ink, 'rgb(254, 248, 239)');
     assert.match(lightArtwork.gradient, /rgb\(232, 151, 10\).*rgb\(198, 121, 13\) 50%.*rgb\(179, 101, 14\)/);
     assert.match(lightArtwork.gradient, /rgb\(173, 108, 36\).*rgb\(204, 121, 38\) 50%.*rgb\(246, 142, 45\)/);
-    await adminNav('Plant Master').click();
-    await adminNav('Settings').click();
+    await goAdmin('Plant Master');
+    await goAdmin('Settings');
     for (const mode of ['Light','Dark']) {
       await button(mode).click();
       const selected=await button(mode).evaluate(el=>{
@@ -259,19 +283,22 @@ try {
     await page.waitForFunction(()=>document.querySelector('.tm-sidebar [aria-current="page"]')?.textContent?.trim()==='Plant Master');
     await button('Back to dashboard').click();
     await page.waitForURL(url=>url.hash==='#/admin/dashboard');
-    await adminNav('Chats').click();
+    await goAdmin('Chats');
     await page.getByText('No incoming WhatsApp conversations recorded.').waitFor();
     assert.equal(await page.getByRole('button',{name:'Send WhatsApp reply'}).count(),0,'WhatsApp sending must remain gated off');
     await page.getByRole('button',{name:'Review admin notifications'}).click();
     await page.getByText('Synthetic approval notice').waitFor();
-    await adminNav('Plant Master').click();
+    await goAdmin('Plant Master');
+    await page.getByLabel('Google Maps location link').fill('https://maps.app.goo.gl/example');
+    await button('Locate RMC Plant').click();
+    await page.getByText('Automatic short-link resolution is not available yet.',{exact:false}).waitFor();
     await button('Open registered plants').click();
     await page.getByText('Fixture Owner').first().waitFor();
     await button('Open plant record').click();
     await page.getByText('Test Supervisor').waitFor();
     await button('Review plant governance').click();
     await page.getByText('Not verified or expired').waitFor();
-    await adminNav('Marketing CRM').click();
+    await goAdmin('Marketing CRM');
     await button('Open Marketing CRM').click();
     await page.getByText('No channels created yet. Use Step 1 above to create your first channel and import a .vcf file.').waitFor();
     assert.equal(await page.getByLabel('Fresh 6-Digit MFA Code').count(),0,'Fresh 6-Digit MFA Code must be removed from Marketing CRM');
@@ -298,7 +325,7 @@ try {
     await button('Create Channel & Import 1 Contacts').click();
     await page.getByRole('heading',{name:'Step 2 — Channel Created: Second Custom Channel → Start Messaging'}).waitFor();
     assert.equal(channels.length,2,'Multiple user-created channels are supported');
-    await adminNav('Approval Queue').click();
+    await goAdmin('Approval Queue');
     await button('users').click();await page.getByText('Previous workspace record',{exact:true}).waitFor();
     delayPlants=true;await button('orders').click();await page.getByRole('status').filter({hasText:'Loading records'}).waitFor();
     assert.equal(await page.getByText('Previous workspace record',{exact:true}).count(),0);
@@ -326,7 +353,7 @@ try {
     assert.equal(await page.getByText('Second Custom Channel',{exact:true}).count(),0);
     assert.equal(await page.getByRole('heading',{name:/Step 2 — Channel Created:/}).count(),0);
     assert.equal(await button('Close plant record').count(),0);
-    await adminNav('Approval Queue').click();
+    await goAdmin('Approval Queue');
     await button('Plant Owner approvals and access').click();
     for(const label of ['Registered Plant Owner account ID','Reason for privileged change'])assert.equal(await page.getByLabel(label,{exact:true}).inputValue(),'');
     assert.deepEqual(errors,[]);await context.close();

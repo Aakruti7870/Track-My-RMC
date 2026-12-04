@@ -482,7 +482,8 @@ pub async fn list_unowned_plants(
 #[derive(Debug, Deserialize, Serialize)]
 pub struct AssignOwnerPayload {
     pub plant_id: Uuid,
-    pub owner_user_id: Uuid,
+    pub owner_user_id: Option<Uuid>,
+    pub owner_email: Option<String>,
     pub reason: String,
 }
 
@@ -500,23 +501,31 @@ pub async fn assign_plant_owner(
         ));
     }
 
-    // Assignment must not silently promote staff, customers or administrators.
-    let eligible: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND role IN ('owner', 'plant_owner') AND is_active = TRUE)",
-    )
-    .bind(payload.owner_user_id)
-    .fetch_one(&state.db)
-    .await?;
-    if !eligible {
-        return Err(AppError::Forbidden(
-            "The nominated user must already be an active plant owner".to_string(),
-        ));
-    }
-
+    // Both old UUID callers and the same-card email form must nominate an
+    // existing active owner; never promote or create an identity implicitly.
     let mut tx = state.db.begin().await?;
+    let owner_user_id: Option<Uuid> = match (payload.owner_user_id, payload.owner_email.as_deref()) {
+        (Some(id), None) => sqlx::query_scalar(
+            "SELECT id FROM users WHERE id=$1 AND role IN ('owner','plant_owner') AND is_active=TRUE FOR UPDATE",
+        ).bind(id).fetch_optional(&mut *tx).await?,
+        (None, Some(email)) => {
+            let email = email.trim().to_ascii_lowercase();
+            if email.len() > 254 || email.split('@').count() != 2 || email.starts_with('@') ||
+                email.ends_with('@') || email.contains(char::is_whitespace) {
+                return Err(AppError::BadRequest("Enter a valid approved owner email".into()));
+            }
+            sqlx::query_scalar(
+                "SELECT id FROM users WHERE lower(btrim(email))=$1 AND role IN ('owner','plant_owner') AND is_active=TRUE FOR UPDATE",
+            ).bind(email).fetch_optional(&mut *tx).await?
+        }
+        _ => return Err(AppError::BadRequest("Provide exactly one owner identity".into())),
+    };
+    let owner_user_id = owner_user_id.ok_or_else(|| AppError::Forbidden(
+        "The nominated user must already be an active plant owner".into(),
+    ))?;
     let updated =
         sqlx::query("UPDATE rmc_plants SET owner_id = $1, updated_at = NOW() WHERE id = $2")
-            .bind(payload.owner_user_id)
+            .bind(owner_user_id)
             .bind(payload.plant_id)
             .execute(&mut *tx)
             .await?;
@@ -528,7 +537,7 @@ pub async fn assign_plant_owner(
     )
     .bind(auth_user.user_id)
     .bind(payload.plant_id.to_string())
-    .bind(json!({"owner_user_id": payload.owner_user_id, "reason": payload.reason}))
+    .bind(json!({"owner_user_id": owner_user_id, "reason": payload.reason}))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
