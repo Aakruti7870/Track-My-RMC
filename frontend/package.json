@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "scripts": {
     "preinstall": "./scripts/cmd-guard.js --preinstall",
-    "postinstall": "node ./scripts/patch-metro-image-size.cjs",
+    "postinstall": "node ./scripts/patch-metro-image-size.cjs && node ./scripts/patch-expo-tar.cjs",
     "start": "expo start",
     "reset-project": "node ./scripts/reset-project.js",
     "android": "expo start --android",
