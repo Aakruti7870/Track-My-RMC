@@ -27,6 +27,7 @@ try {
     let plantFails=true,delayPlants=false,releasePlants,currentEmail='',rememberedEmail='';
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage'];
     const channels=[];const importedPhones=new Set();let importCalls=0;
+    let registeredManual=false;const addedStaff=[];
     const consentByPhone=new Map();
     const campaigns=[{id:'synthetic-campaign',name:'Test Release Campaign',segment:'Regional Builders',
       template:'synthetic_approved_template',status:'DRAFT'}];
@@ -53,6 +54,27 @@ try {
       if(path==='/api/control-center/whatsapp/chats')return reply({threads:[]});
       if(path==='/api/notifications')return reply({items:[{id:'admin-notice-1',event:'plant_onboarding',title:'Plant onboarding request received',body:'Synthetic approval notice',read:false,created_at:'2026-11-10T01:00:00Z'}],unread:1});
       if(path==='/api/notifications/read-all')return reply({success:true,updated:1});
+      if(path==='/api/control-center/plant-onboarding/resolve-map')return reply({query:'Synthetic Concrete'});
+      if(path==='/api/control-center/plant-onboarding'){
+        const body=route.request().postDataJSON();
+        assert.equal(body.plant_name,'Manual CI Plant');assert.equal(body.address,'Synthetic batching plant address');
+        assert.equal(body.lat,19.02);assert.equal(body.lng,73.12);assert.equal(body.confirm_location,true);
+        assert.equal(body.place_id,undefined);assert.equal(body.email,'manual-owner@example.invalid');
+        registeredManual=true;return reply({success:true,plant_id:'manual-ci-plant',owner_id:'manual-ci-owner'});
+      }
+      if(path==='/api/control-center/plants/manual-ci-plant/master'){
+        assert(registeredManual);
+        return reply({plant:{id:'manual-ci-plant',name:'Manual CI Plant',code:'MANUAL-CI',city:'Panvel',state:'Maharashtra',
+          address:'Synthetic batching plant address',owner_name:'Manual CI Owner',owner_email:'manual-owner@example.invalid',
+          owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:addedStaff.length},staff:addedStaff});
+      }
+      if(path==='/api/control-center/plants/manual-ci-plant/staff/invitations'){
+        const body=route.request().postDataJSON();assert(registeredManual);
+        assert.equal(body.role,'dispatcher');assert.equal(body.email,'manual-dispatch@example.invalid');assert(body.reason.length>=10);
+        addedStaff.push({user_id:'manual-ci-dispatch',name:body.full_name,email:body.email,role:body.role,active:false,employment_status:'PENDING'});
+        return reply({success:true,status:'PENDING'});
+      }
+      if(path==='/api/plant-onboarding/places')return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}]});
       if(path==='/api/control-center/plants/master')return reply({items:[{
         id:'synthetic-plant',name:'Synthetic Plant A',code:'PLANT-TEST',city:'Panvel',state:'Maharashtra',
         address:'Example test address',owner_name:'Fixture Owner',owner_email:'fixture-owner@example.invalid',
@@ -263,7 +285,35 @@ try {
     await goAdmin('Plant Master');
     await page.getByLabel('Google Maps location link').fill('https://maps.app.goo.gl/example');
     await button('Locate RMC Plant').click();
-    await page.getByText('Automatic short-link resolution is not available yet.',{exact:false}).waitFor();
+    await page.getByText('Choose the exact plant from the matching Google listings.',{exact:true}).waitFor();
+    await button('Select plant').click();
+    await page.getByLabel('Official owner email').waitFor();
+    await button('Plant not on Google Maps? Add by address').click();
+    await page.getByLabel('Plant name',{exact:true}).fill('Manual CI Plant');
+    await page.getByLabel('Complete plant address').fill('Synthetic batching plant address');
+    await page.getByLabel('Latitude',{exact:true}).fill('19.02');
+    await page.getByLabel('Longitude',{exact:true}).fill('73.12');
+    await page.getByLabel('Owner full name').fill('Manual CI Owner');
+    await page.getByLabel('Official owner email').fill('manual-owner@example.invalid');
+    await page.getByLabel('Owner mobile number').fill('9876543210');
+    await page.getByLabel('Plant city').fill('Panvel');
+    await page.getByLabel('Plant state').fill('Maharashtra');
+    await page.getByLabel('Plant PIN code').fill('410206');
+    await page.getByLabel('I confirmed these coordinates belong to this plant.').check();
+    await page.getByLabel('Owner authorization and onboarding reason').fill('Synthetic confirmed owner authorization');
+    page.once('dialog',dialog=>dialog.accept());
+    await button('Register Plant & Owner').click();
+    await page.getByRole('heading',{name:'Manual CI Plant · Plant record'}).waitFor();
+    await page.getByLabel('Staff role',{exact:true}).selectOption('dispatcher');
+    await page.getByLabel('Staff full name').fill('Manual CI Dispatcher');
+    await page.getByLabel('Staff work email').fill('manual-dispatch@example.invalid');
+    await page.getByLabel('Staff registration reason').fill('Synthetic employee onboarding');
+    page.once('dialog',dialog=>dialog.accept());
+    await button('Register Plant Staff').click();
+    await page.getByText('Manual CI Dispatcher · manual-dispatch@example.invalid',{exact:true}).waitFor();
+    assert.equal(addedStaff.length,1);
+    assert.equal(await page.getByLabel('Staff role',{exact:true}).locator('option[value="dispatcher"]').isDisabled(),true,'Pending invitation reserves role');
+    await button('Refresh registered plants').click();
     assert.equal(await button('Open registered plants').count(),0,'Plant Master opens directly');
     await page.getByText('Fixture Owner').first().waitFor();
     await button('Open plant record').click();

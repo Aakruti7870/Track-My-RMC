@@ -85,7 +85,9 @@ type PlantMasterDetail = { plant: PlantMasterItem & {
   capacity_m3_per_hr?: number; owner_verified?: boolean;
 }; staff: PlantMasterStaff[] };
 type AdminNotice = { id: string; event: string; title: string; body: string; read: boolean; created_at: string };
-type GooglePlace = { place_id: string; name: string; address: string; business_status?: string };
+type GooglePlace = { place_id: string; name: string; address: string; business_status?: string; city?: string|null; state?: string|null; pincode?: string|null };
+const STAFF_INVITE_ROLES = [['dispatcher','Dispatcher'],['supervisor','Supervisor'],['operator','Plant Operator'],['quality_engineer','Quality Engineer'],['accountant','Accountant'],['store_manager','Store Manager'],['fleet_manager','Fleet Manager']] as const;
+const emptyOnboard = {owner_name:'',email:'',mobile:'',city:'',state:'',pincode:'',reason:''};
 type AuthorityAccount = {
   id: string; email: string; full_name: string; enabled: boolean;
   mfa_enrolled: boolean; permissions: string[];
@@ -287,6 +289,17 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [masterDetailError,setMasterDetailError]=useState('');
   const [mapLink,setMapLink]=useState('');
   const [mapFeedback,setMapFeedback]=useState('');
+  const [selectedGooglePlant,setSelectedGooglePlant]=useState<GooglePlace|null>(null);
+  const [onboardForm,setOnboardForm]=useState(emptyOnboard);
+  const [onboardBusy,setOnboardBusy]=useState(false);
+  const [onboardError,setOnboardError]=useState('');
+  const [manualLocation,setManualLocation]=useState({name:'',address:'',lat:'',lng:''});
+  const [manualConfirmed,setManualConfirmed]=useState(false);
+  const [geocodeBusy,setGeocodeBusy]=useState(false);
+  const [staffForm,setStaffForm]=useState({full_name:'',email:'',role:'',reason:''});
+  const [staffInviteBusy,setStaffInviteBusy]=useState(false);
+  const [staffInviteError,setStaffInviteError]=useState('');
+  const [plantRecordBusy,setPlantRecordBusy]=useState(false);
   const [ownerEmailForPlant,setOwnerEmailForPlant]=useState('');
   const [ownerAssignmentReason,setOwnerAssignmentReason]=useState('');
   const [ownerAssignmentBusy,setOwnerAssignmentBusy]=useState(false);
@@ -485,6 +498,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       setMasterError('Plant and user directory permissions are required.');return;
     }
     setShowPlantMaster(true);setMasterLoading(true);setMasterError('');
+    setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setOnboardError('');
     setMasterDetail(null);setMasterDetailError('');setMasterItems([]);
     try{
       const response=await apiClient.get('/api/control-center/plants/master',{params:{
@@ -498,6 +512,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   }
 
   async function openPlantMaster(id:string) {
+    setPlantRecordBusy(true);setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);
+    setStaffForm({full_name:'',email:'',role:'',reason:''});setStaffInviteError('');
     setMasterDetail(null);setMasterDetailError('');
     setGovernance(null);setGovError('');setGovReason('');
     setOwnerEmailForPlant('');setOwnerAssignmentReason('');setOwnerAssignmentError('');
@@ -505,11 +521,13 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       const response=await apiClient.get('/api/control-center/plants/'+encodeURIComponent(id)+'/master');
       setMasterDetail(response.data as PlantMasterDetail);
     }catch(e){setMasterDetailError(errorMessage(e));}
+    finally{setPlantRecordBusy(false);}
   }
 
   async function searchGooglePlaces(event?:React.FormEvent<HTMLFormElement>,query=placesQuery) {
     event?.preventDefault();
     if(query.trim().length<3||query.trim().length>120){setPlacesError('Enter a plant name or area of 3–120 characters.');return;}
+    setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setMasterDetail(null);setOnboardError('');
     setPlacesLoading(true);setPlacesError('');setGooglePlaces([]);
     try{
       const response=await apiClient.get('/api/plant-onboarding/places',{params:{q:query.trim()}});
@@ -520,8 +538,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   }
 
 
-  async function locateRegisteredPlace(placeId:string) {
+  async function locateRegisteredPlace(placeId:string, candidate?:GooglePlace) {
     if(!/^[A-Za-z0-9_-]{3,100}$/.test(placeId)){setMapFeedback('Invalid Google Place ID.');return;}
+    setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setOnboardError('');
     setShowPlantMaster(true);setMasterSearch(placeId);setMasterCity('');setMasterState('');setMasterStatus('all');
     setMasterLoading(true);setMasterError('');setMapFeedback('');setMasterDetail(null);setMasterDetailError('');
     setMasterItems([]);setMasterTotal(0);setMasterOffset(0);
@@ -531,35 +550,89 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       setMasterItems(matches);setMasterTotal(matches.length);
       if(matches.length===1){await openPlantMaster(matches[0].id);setMapFeedback('Exact registered Google Place ID matched. Review the selected plant below.');}
       else if(matches.length>1)setMapFeedback('Multiple registered records have this Place ID. Review duplicates before making changes.');
-      else setMapFeedback('No exact registered match was returned. Search Google listings below and use the owner onboarding request process. Do not create a duplicate plant.');
+      else if(candidate){
+        setSelectedGooglePlant(candidate);
+        setOnboardForm({...emptyOnboard,city:candidate.city||'',state:candidate.state||'',pincode:candidate.pincode||''});
+        setMapFeedback('New Google-listed plant selected. Confirm the name, location and owner details before registration.');
+      }else setMapFeedback('No registered match. Select a Google listing to register the plant.');
     }catch(e){setMasterError(errorMessage(e));}
     finally{setMasterLoading(false);}
   }
+  function beginManualPlant(pin?:{lat:number;lng:number}) {
+    setMasterDetail(null);setMasterDetailError('');setGovernance(null);setGooglePlaces([]);
+    setSelectedGooglePlant({place_id:'',name:'',address:''});
+    setOnboardForm(emptyOnboard);setOnboardError('');
+    setManualLocation({name:'',address:'',lat:pin?String(pin.lat):'',lng:pin?String(pin.lng):''});
+    setManualConfirmed(false);
+    setMapFeedback(pin?'Map coordinates found. Confirm the exact batching plant location before registration.':'Register an unlisted plant by address and confirmed map coordinates.');
+  }
+  async function geocodeManualPlant() {
+    if(geocodeBusy||onboardBusy)return;
+    const address=manualLocation.address.trim();
+    if(address.length<3){setOnboardError('Enter the complete plant address first.');return;}
+    setGeocodeBusy(true);setOnboardError('');setManualConfirmed(false);
+    try{
+      const {data}=await apiClient.get('/api/maps/geocode',{params:{address:[address,onboardForm.city,onboardForm.state,onboardForm.pincode,'India'].filter(Boolean).join(', ')}});
+      if(typeof data.lat!=='number'||typeof data.lng!=='number')throw new Error('No usable coordinates. Enter the exact map pin manually.');
+      setManualLocation(old=>({...old,lat:String(data.lat),lng:String(data.lng)}));
+      setMapFeedback('Address lookup returned a location. Open the map and confirm or correct the exact coordinates.');
+    }catch(e){setOnboardError(errorMessage(e));}
+    finally{setGeocodeBusy(false);}
+  }
   async function locateMapLink(event:React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setMapFeedback('');
-    const input=mapLink.trim();
-    let url:URL;
-    try{url=new URL(input);}catch{setMapFeedback('Paste a full Google Maps link, or search by plant name below.');return;}
-    if(url.protocol!=='https:'||url.username||url.password||url.port||
-      !['www.google.com','google.com','maps.google.com','www.google.co.in','google.co.in','maps.google.co.in','maps.app.goo.gl','goo.gl'].includes(url.hostname)){
-      setMapFeedback('Only HTTPS Google Maps links are accepted.');return;
+    if(placesLoading||masterLoading||onboardBusy||staffInviteBusy)return;
+    setMapFeedback('');setPlacesError('');setGooglePlaces([]);setMasterDetail(null);
+    setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setOnboardError('');
+    setPlacesLoading(true);
+    try{
+      const {data}=await apiClient.post('/api/control-center/plant-onboarding/resolve-map',{link:mapLink.trim()});
+      if(data.place?.place_id){
+        const candidate=data.place as GooglePlace;
+        setGooglePlaces([candidate]);await locateRegisteredPlace(candidate.place_id,candidate);
+      }else if(typeof data.pin?.lat==='number'&&typeof data.pin?.lng==='number'){
+        beginManualPlant(data.pin);
+      }else if(typeof data.query==='string'){
+        setPlacesQuery(data.query);await searchGooglePlaces(undefined,data.query);
+        setMapFeedback('Choose the exact plant from the matching Google listings.');
+      }else throw new Error('No plant location returned.');
+    }catch(e){setMapFeedback(errorMessage(e));}
+    finally{setPlacesLoading(false);}
+  }
+  async function registerSelectedPlant(event:React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!selectedGooglePlant||onboardBusy||!permissions.includes('plant_owners.manage'))return;
+    const place=selectedGooglePlant;
+    const manual=!place.place_id;
+    const lat=Number(manualLocation.lat),lng=Number(manualLocation.lng);
+    if(manual&&(!manualConfirmed||!manualLocation.lat.trim()||!manualLocation.lng.trim()||!Number.isFinite(lat)||!Number.isFinite(lng)||Math.abs(lat)>90||Math.abs(lng)>180||(lat===0&&lng===0))){
+      setOnboardError('Confirm the exact plant address and valid map coordinates first.');return;
     }
-    if(url.hostname==='maps.app.goo.gl'||url.hostname==='goo.gl'){
-      setMapFeedback('Open the short link in Google Maps, then paste the expanded address containing the plant name or Place ID. Automatic short-link resolution is not available yet.');return;
-    }
-    if(!url.pathname.startsWith('/maps')&&!url.hostname.startsWith('maps.')){
-      setMapFeedback('Paste a Google Maps location link.');return;
-    }
-    const id=url.searchParams.get('query_place_id')||url.searchParams.get('place_id');
-    if(id){await locateRegisteredPlace(id);return;}
-    const pathName=url.pathname.match(/\/place\/([^/]+)/)?.[1];
-    let query=url.searchParams.get('query')||url.searchParams.get('q')||'';
-    if(!query&&pathName){try{query=decodeURIComponent(pathName.replace(/\+/g,' '));}catch{setMapFeedback('Invalid encoded Maps link.');return;}}
-    query=query.trim();
-    if(query.length<3||query.length>120){setMapFeedback('This link has no searchable plant name or Place ID. Search by plant name and area below.');return;}
-    setPlacesQuery(query);setMapFeedback('Review the Google search results and select the exact plant. A name match alone is not verified identity.');
-    await searchGooglePlaces(undefined,query);
+    if(!window.confirm('Register '+(manual?manualLocation.name:place.name)+' and enable Plant Owner email access for '+onboardForm.email+'? The plant starts in quotation-only mode.'))return;
+    setOnboardBusy(true);setOnboardError('');
+    try{
+      const location=manual?{plant_name:manualLocation.name,address:manualLocation.address,lat,lng,confirm_location:manualConfirmed}:{place_id:place.place_id};
+      const {data}=await apiClient.post('/api/control-center/plant-onboarding',{...location,...onboardForm});
+      if(!data.plant_id)throw new Error('Registration response did not include a plant record.');
+      setSelectedGooglePlant(null);setGooglePlaces([]);setOnboardForm(emptyOnboard);
+      await openPlantMaster(data.plant_id);
+      setMapFeedback('Plant registered. Owner can use existing email OTP and MFA. Add staff on the selected record.');
+      setNotice('Plant and owner registration completed. TMRMC verification remains a separate review.');
+    }catch(e){setOnboardError(errorMessage(e));}
+    finally{setOnboardBusy(false);}
+  }
+  async function inviteSelectedStaff(event:React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!masterDetail||staffInviteBusy||!permissions.includes('plant_owners.manage'))return;
+    const id=masterDetail.plant.id;
+    if(!window.confirm('Register '+staffForm.email+' as '+staffForm.role+' for '+masterDetail.plant.name+'?'))return;
+    setStaffInviteBusy(true);setStaffInviteError('');
+    try{
+      await apiClient.post('/api/control-center/plants/'+encodeURIComponent(id)+'/staff/invitations',staffForm);
+      await openPlantMaster(id);
+      setNotice('Staff work email registered. Existing email OTP and authenticator enrollment are required before activation.');
+    }catch(e){setStaffInviteError(errorMessage(e));}
+    finally{setStaffInviteBusy(false);}
   }
   async function assignSelectedOwner(event:React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1771,10 +1844,47 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   <label htmlFor="plant-map-link">Google Maps location link</label>
                   <input id="plant-map-link" type="url" required maxLength={2048} value={mapLink} onChange={e=>setMapLink(e.target.value)}
                     style={inputStyle} placeholder="https://www.google.com/maps/…"/>
-                  <button type="submit" disabled={masterLoading||placesLoading||ownerAssignmentBusy} style={{...buttonStyle,marginTop:0}}>Locate RMC Plant</button>
+                  <button type="submit" disabled={masterLoading||placesLoading||ownerAssignmentBusy||onboardBusy||staffInviteBusy||plantRecordBusy||geocodeBusy} style={{...buttonStyle,marginTop:0}}>{placesLoading?'Locating…':'Locate RMC Plant'}</button>
                   {mapFeedback&&<p role="status" style={{fontSize:13,margin:0}}>{mapFeedback}</p>}
                 </form>
-                <button type="button" disabled={masterLoading||ownerAssignmentBusy} onClick={()=>void loadPlantMaster()} style={{...buttonStyle,marginTop:12}}>
+                {permissions.includes('plant_owners.manage')&&<button type="button" disabled={masterLoading||placesLoading||ownerAssignmentBusy||onboardBusy||staffInviteBusy||plantRecordBusy||geocodeBusy}
+                  onClick={()=>beginManualPlant()} style={{...buttonStyle,marginTop:8,background:'var(--tm-raised)',color:'var(--tm-text)',border:'1px solid var(--tm-border)'}}>Plant not on Google Maps? Add by address</button>}
+                {googlePlaces.length>0&&!selectedGooglePlant&&!masterDetail&&<div style={{display:'grid',gap:8,marginTop:12}}>
+                  <strong>Choose the matching Google Maps plant</strong>
+                  {googlePlaces.map(item=><article key={item.place_id} style={{border:'1px solid var(--tm-border)',borderRadius:8,padding:12}}>
+                    <strong>{item.name}</strong><p style={{fontSize:12}}>{item.address}</p>
+                    <button type="button" disabled={masterLoading||placesLoading||onboardBusy||staffInviteBusy} style={{...buttonStyle,marginTop:4}} onClick={()=>void locateRegisteredPlace(item.place_id,item)}>Select plant</button>
+                  </article>)}
+                </div>}
+                {selectedGooglePlant&&<section aria-label="New plant onboarding" style={{border:'1px solid var(--tm-border)',borderRadius:10,padding:14,marginTop:12}}>
+                  <h3 style={{marginTop:0}}>{selectedGooglePlant.place_id?selectedGooglePlant.name:'Register plant by address'}</h3>
+                  {selectedGooglePlant.place_id&&<p>{selectedGooglePlant.address}</p>}
+                  <p style={{fontSize:12,color:'var(--tm-muted)'}}>{selectedGooglePlant.place_id?'Google Maps location selected':'Manual TrackMyRMC listing'} · not registered or TMRMC Verified.</p>
+                  {permissions.includes('plant_owners.manage')?<form onSubmit={registerSelectedPlant} style={{display:'grid',gap:10}}>
+                    {!selectedGooglePlant.place_id&&<>
+                      <h4 style={{margin:0}}>Plant location</h4>
+                      <label>Plant name<input required minLength={2} maxLength={160} value={manualLocation.name} onChange={e=>setManualLocation(old=>({...old,name:e.target.value}))} style={inputStyle} disabled={onboardBusy||geocodeBusy}/></label>
+                      <label>Complete plant address<textarea required minLength={3} maxLength={255} value={manualLocation.address} onChange={e=>{setManualLocation(old=>({...old,address:e.target.value}));setManualConfirmed(false);}} style={inputStyle} disabled={onboardBusy||geocodeBusy}/></label>
+                      <button type="button" disabled={geocodeBusy||onboardBusy} onClick={()=>void geocodeManualPlant()} style={{...buttonStyle,marginTop:0}}>{geocodeBusy?'Locating address…':'Find location from address'}</button>
+                      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,160px),1fr))',gap:8}}>
+                        {(['lat','lng'] as const).map(key=><label key={key}>{key==='lat'?'Latitude':'Longitude'}<input required type="number" step="any" min={key==='lat'?-90:-180} max={key==='lat'?90:180} value={manualLocation[key]} onChange={e=>{setManualLocation(old=>({...old,[key]:e.target.value}));setManualConfirmed(false);}} style={inputStyle} disabled={onboardBusy||geocodeBusy}/></label>)}
+                      </div>
+                      {manualLocation.lat.trim()&&manualLocation.lng.trim()&&Number.isFinite(Number(manualLocation.lat))&&Number.isFinite(Number(manualLocation.lng))&&<a href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(manualLocation.lat+','+manualLocation.lng)} target="_blank" rel="noopener noreferrer" style={{color:'var(--tm-focus)'}}>Review exact plant location on map</a>}
+                      <p style={{fontSize:12,color:'var(--tm-muted)',margin:0}}>This creates a TrackMyRMC listing, not a Google Business Profile. If address lookup fails, enter the confirmed coordinates manually.</p>
+                    </>}
+                    <h4 style={{margin:0}}>Add Plant Owner</h4>
+                    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,200px),1fr))',gap:10}}>
+                      {([['owner_name','Owner full name','text',120],['email','Official owner email','email',254],['mobile','Owner mobile number','tel',20],['city','Plant city','text',100],['state','Plant state','text',100],['pincode','Plant PIN code','text',10]] as const).map(([key,label,type,max])=>
+                        <label key={key}>{label}<input type={type} required maxLength={max} value={onboardForm[key]} onChange={e=>{setOnboardForm(old=>({...old,[key]:e.target.value}));if(['city','state','pincode'].includes(key))setManualConfirmed(false);}} style={inputStyle} disabled={onboardBusy||geocodeBusy}/></label>)}
+                    </div>
+                    {!selectedGooglePlant.place_id&&<label style={{display:'flex',gap:8,alignItems:'start'}}><input type="checkbox" required checked={manualConfirmed} onChange={e=>setManualConfirmed(e.target.checked)} disabled={onboardBusy||geocodeBusy}/> I confirmed these coordinates belong to this plant.</label>}
+                    <label>Owner authorization and onboarding reason<input required minLength={10} maxLength={500} value={onboardForm.reason} onChange={e=>setOnboardForm(old=>({...old,reason:e.target.value}))} style={inputStyle} disabled={onboardBusy} placeholder="Record confirmed owner consent and evidence"/></label>
+                    <button type="submit" disabled={onboardBusy||geocodeBusy} style={{...buttonStyle,marginTop:0}}>{onboardBusy?'Registering…':'Register Plant & Owner'}</button>
+                    {onboardError&&<p role="alert">{onboardError}</p>}
+                  </form>:<p>Plant onboarding permission required.</p>}
+                  <p style={{fontSize:12,color:'var(--tm-muted)'}}>Add Plant Staff becomes available on this same card after successful registration.</p>
+                </section>}
+                <button type="button" disabled={masterLoading||ownerAssignmentBusy||onboardBusy||staffInviteBusy||plantRecordBusy||geocodeBusy} onClick={()=>void loadPlantMaster()} style={{...buttonStyle,marginTop:12}}>
                   Refresh registered plants
                 </button>
                 {showPlantMaster && <>
@@ -1794,7 +1904,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                         <option value="unverified">Awaiting onboarding approval</option><option value="inactive">Inactive</option>
                       </select>
                     </label>
-                    <button type="submit" style={{...buttonStyle,alignSelf:'end',marginTop:0}} disabled={masterLoading}>Search plants</button>
+                    <button type="submit" style={{...buttonStyle,alignSelf:'end',marginTop:0}} disabled={masterLoading||onboardBusy||staffInviteBusy||ownerAssignmentBusy||plantRecordBusy||geocodeBusy}>Search plants</button>
                   </form>
                   {masterLoading && <p role="status">Loading Plant Master…</p>}
                   {masterError && <div role="alert" style={{marginTop:12}}>{masterError}
@@ -1807,13 +1917,13 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                         <p style={{fontSize:12,color:'var(--tm-muted)',margin:'6px 0'}}>{item.code} · {item.city}, {item.state}</p>
                         <p style={{fontSize:12,margin:'6px 0'}}>{item.onboarding_approved?'Onboarding approved':item.active?'Approval not confirmed':'Inactive'} · {item.staff_count} active staff</p>
                         <p style={{fontSize:12,color:'var(--tm-muted)',margin:'6px 0'}}>Owner: {item.owner_name} · {item.owner_email||'No email'}</p>
-                        <button type="button" onClick={()=>void openPlantMaster(item.id)} style={{...buttonStyle,marginTop:6}}>Open plant record</button>
+                        <button type="button" disabled={plantRecordBusy||onboardBusy||staffInviteBusy||ownerAssignmentBusy} onClick={()=>void openPlantMaster(item.id)} style={{...buttonStyle,marginTop:6}}>Open plant record</button>
                       </article>)}
                     </div>
                     {!masterItems.length&&<p>No matching registered plants. Google Places search below is separate.</p>}
                     <div style={{display:'flex',gap:8,alignItems:'center',marginTop:10}}>
-                      <button type="button" disabled={masterOffset===0||masterLoading} onClick={()=>void loadPlantMaster(Math.max(0,masterOffset-20))}>Previous</button>
-                      <button type="button" disabled={masterOffset+20>=masterTotal||masterLoading} onClick={()=>void loadPlantMaster(masterOffset+20)}>Next</button>
+                      <button type="button" disabled={masterOffset===0||masterLoading||onboardBusy||staffInviteBusy||ownerAssignmentBusy||plantRecordBusy||geocodeBusy} onClick={()=>void loadPlantMaster(Math.max(0,masterOffset-20))}>Previous</button>
+                      <button type="button" disabled={masterOffset+20>=masterTotal||masterLoading||onboardBusy||staffInviteBusy||ownerAssignmentBusy||plantRecordBusy||geocodeBusy} onClick={()=>void loadPlantMaster(masterOffset+20)}>Next</button>
                     </div>
                   </>}
                   {masterDetailError&&<p role="alert">{masterDetailError}</p>}
@@ -1897,35 +2007,35 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     </div>
                     {!masterDetail.staff.length&&<p>No staff assignments yet.</p>}
                     <div style={{marginTop:12,padding:12,border:'1px solid var(--tm-border)',borderRadius:10}}>
-                      <strong>Add Plant Staff</strong>
-                      <p style={{fontSize:12,color:'var(--tm-muted)',marginBottom:0}}>Not enabled for Central Admin. The assigned Plant Owner or authorized Manager must invite staff using the existing work-email and MFA workflow.</p>
+                      <h4 style={{margin:'0 0 8px'}}>Add Plant Staff</h4>
+                      {permissions.includes('plant_owners.manage')&&masterDetail.plant.active&&masterDetail.plant.onboarding_approved&&masterDetail.plant.owner_active?
+                        <form onSubmit={inviteSelectedStaff} style={{display:'grid',gap:9}}>
+                          <label>Staff role<select required value={staffForm.role} onChange={e=>setStaffForm(old=>({...old,role:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}>
+                            <option value="">Select available role</option>
+                            {STAFF_INVITE_ROLES.map(([role,label])=><option key={role} value={role} disabled={masterDetail.staff.some(s=>s.role===role)}>{label}{masterDetail.staff.some(s=>s.role===role)?' — assigned':''}</option>)}
+                          </select></label>
+                          <label>Staff full name<input required maxLength={120} value={staffForm.full_name} onChange={e=>setStaffForm(old=>({...old,full_name:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}/></label>
+                          <label>Staff work email<input type="email" required maxLength={254} value={staffForm.email} onChange={e=>setStaffForm(old=>({...old,email:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}/></label>
+                          <label>Staff registration reason<input required minLength={10} maxLength={500} value={staffForm.reason} onChange={e=>setStaffForm(old=>({...old,reason:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}/></label>
+                          <button type="submit" disabled={staffInviteBusy||ownerAssignmentBusy||plantRecordBusy||geocodeBusy} style={{...buttonStyle,marginTop:0}}>{staffInviteBusy?'Registering…':'Register Plant Staff'}</button>
+                          {staffInviteError&&<p role="alert">{staffInviteError}</p>}
+                          <p style={{fontSize:12,color:'var(--tm-muted)',margin:0}}>Reserved role is pending until the employee verifies their work email and completes existing MFA. Repeat for each available role.</p>
+                        </form>:<p style={{fontSize:12,color:'var(--tm-muted)'}}>An active approved plant, active owner and existing plant management permission are required.</p>}
                     </div>
-                    <button type="button" onClick={()=>setMasterDetail(null)} style={{...buttonStyle,background:'var(--tm-raised)',color:'var(--tm-text)'}}>Close plant record</button>
+                    <button type="button" disabled={staffInviteBusy||ownerAssignmentBusy||plantRecordBusy} onClick={()=>setMasterDetail(null)} style={{...buttonStyle,background:'var(--tm-raised)',color:'var(--tm-text)'}}>Close plant record</button>
                   </section>}
                 </>}
                   <section aria-label="Google Places discovery" style={{borderTop:'1px solid var(--tm-border)',marginTop:18,paddingTop:14}}>
                     <h3 style={{fontSize:16,margin:'0 0 4px'}}>Discover Google-listed RMC plants</h3>
-                    <p style={{fontSize:12,color:'var(--tm-muted)'}}>Read-only live search. A Google listing is not verified ownership, onboarding, or an eligible recipient for marketing.</p>
-                    <form onSubmit={searchGooglePlaces} style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'end'}}>
+                    <p style={{fontSize:12,color:'var(--tm-muted)'}}>Alternative lookup by name if the Maps link does not identify a single plant. Choose the result above to register it.</p>
+                    <form onSubmit={event=>void searchGooglePlaces(event)} style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'end'}}>
                       <label style={{flex:'1 1 230px',fontSize:12}}>Plant or area
                         <input value={placesQuery} maxLength={120} onChange={e=>setPlacesQuery(e.target.value)} style={inputStyle} placeholder="Ready mix concrete plant in Panvel"/>
                       </label>
-                      <button type="submit" disabled={placesLoading} style={{...buttonStyle,width:'auto',marginTop:0}}>Search Google Places</button>
+                      <button type="submit" disabled={placesLoading||masterLoading||onboardBusy||staffInviteBusy||ownerAssignmentBusy||plantRecordBusy||geocodeBusy} style={{...buttonStyle,width:'auto',marginTop:0}}>Search Google Places</button>
                     </form>
                     {placesLoading&&<p role="status">Searching Google Places…</p>}
                     {placesError&&<p role="alert">{placesError}</p>}
-                    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,210px),1fr))',gap:8,marginTop:10}}>
-                      {googlePlaces.map(item=><article key={item.place_id} style={{border:'1px solid var(--tm-border)',borderRadius:8,padding:10}}>
-                        <strong style={{fontSize:13}}>{item.name}</strong>
-                        <p style={{fontSize:12,color:'var(--tm-muted)'}}>{item.address}</p>
-                        <p style={{fontSize:11}}>Google-listed · Not TMRMC verified</p>
-                        <p style={{fontSize:11,overflowWrap:'anywhere'}}>Place ID: <code>{item.place_id}</code></p>
-                        <button type="button" disabled={masterLoading||ownerAssignmentBusy} style={{...buttonStyle,marginTop:6}} onClick={()=>void locateRegisteredPlace(item.place_id)}>Open matching registered plant</button>
-                        <p style={{fontSize:11,color:'var(--tm-muted)'}}>Not registered? <a href="https://trackmyrmc.com/plant-onboarding" target="_blank" rel="noopener noreferrer" style={{color:'var(--tm-focus)'}}>Owner onboarding form</a></p>
-                        <a target="_blank" rel="noopener noreferrer" style={{fontSize:12,color:'var(--tm-focus)'}}
-                          href={'https://www.google.com/maps/search/?api=1&query=RMC%20Plant&query_place_id='+encodeURIComponent(item.place_id)}>View on Google Maps</a>
-                      </article>)}
-                    </div>
                     <p style={{fontSize:11,color:'var(--tm-muted)'}}>Place data: Google Maps. Results are not added to the database or contact lists.</p>
                   </section>
               </section>
