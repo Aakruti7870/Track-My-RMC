@@ -164,7 +164,7 @@ const SCREENS = ['dashboard','overview','plants','visibility','approvals','marke
 type AdminScreen = typeof SCREENS[number];
 function currentScreen(): AdminScreen {
   const value = window.location.hash.replace(/^#\/admin\//,'');
-  return SCREENS.find(item=>item===value)||'dashboard';
+  return value==='assign-owner'?'unowned':SCREENS.find(item=>item===value)||'dashboard';
 }
 const ADMIN_MENU = [
   {page:'dashboard',label:'Dashboard',caption:'Operations overview',icon:'admin-dashboard',permissions:[]},
@@ -173,13 +173,12 @@ const ADMIN_MENU = [
   {page:'visibility',label:'Plant Visibility',caption:'Hold and restore app discovery',icon:'plant-visibility',permissions:['plant.view','plant_owners.manage','user.view']},
   {page:'approvals',label:'Approval Queue',caption:'Onboarding, plant order requests, KYC and RFQs',icon:'pending-approval',permissions:[]},
   {page:'marketing',label:'Marketing CRM',caption:'Channels, contacts and campaigns',icon:'marketing-crm',permissions:['support.manage']},
-  {page:'chats',label:'Chats',caption:'Verified inbound Meta WhatsApp inbox',icon:'whatsapp-chats',permissions:['support.manage']},
+  {page:'chats',label:'WhatsApp Chats',caption:'Customer conversations and replies',icon:'whatsapp-chats',permissions:['support.manage']},
   {page:'automation',label:'Automation',caption:'Native workflow and execution health',icon:'automation',permissions:['system.view']},
   {page:'governance',label:'Governance',caption:'Authority, permissions and audit',icon:'governance',permissions:['admin_access.manage']},
   {page:'reviewer',label:'Reviewer Access',caption:'Google Play reviewer test access',icon:'reviewer-access',permissions:['reviewer_access.manage']},
   {page:'admin-access',label:'Admin Access',caption:'Existing Central Admin accounts',icon:'admin-access',permissions:['admin_access.manage']},
-  {page:'unowned',label:'Unowned Plants',caption:'View plants without eligible owners',icon:'unowned-plants',permissions:['plant.view']},
-  {page:'assign-owner',label:'Assign Plant Owner',caption:'Audited owner assignment',icon:'assign-owner',permissions:['owner.assign','plant.view']},
+  {page:'unowned',label:'Unowned Plants',caption:'Find unowned plants and assign approved owners',icon:'unowned-plants',permissions:['plant.view']},
   {page:'diagnostics',label:'AI Command',caption:'Database connectivity check',icon:'diagnostics',permissions:['ai.diagnose']},
   {page:'capabilities',label:'Capabilities',caption:'Authorized feature permissions',icon:'capabilities',permissions:[]},
   {page:'sessions',label:'Logout All Sessions',caption:'Revoke my Super Admin sessions',icon:'logout-all-sessions',permissions:[]},
@@ -187,17 +186,19 @@ const ADMIN_MENU = [
   {page:'account',label:'Account',caption:'Identity and session',icon:'profile',permissions:[]},
 ] as const;
 const MENU_GROUPS: ReadonlyArray<{label:string;pages:readonly AdminScreen[]}> = [
-  {label:'Home',pages:['dashboard','overview']},
-  {label:'Daily operations',pages:['approvals','plants','visibility','unowned','assign-owner']},
-  {label:'Growth & communication',pages:['chats','marketing']},
-  {label:'System & automation',pages:['automation','diagnostics']},
-  {label:'Access & security',pages:['governance','admin-access','reviewer','capabilities','sessions']},
-  {label:'Preferences',pages:['settings','account']},
+  {label:'Dashboard',pages:['dashboard']},
+  {label:'Plant Management',pages:['plants','visibility','unowned']},
+  {label:'Approvals',pages:['approvals']},
+  {label:'Marketing CRM',pages:['marketing']},
+  {label:'WhatsApp Chats',pages:['chats']},
+  {label:'Platform Management',pages:['overview','automation','diagnostics']},
+  {label:'Access Management',pages:['governance','admin-access','reviewer','capabilities']},
+  {label:'Settings & account',pages:['settings','account','sessions']},
 ];
-const DAILY_PAGES: readonly AdminScreen[] = ['plants','approvals','chats','marketing','overview'];
 const MODULE_KEYWORDS: Partial<Record<AdminScreen,string>> = {
   approvals:'onboarding registration customer identity kyc certificates quotations rfq orders support tickets enquiries',
-  plants:'verified plants directory staff owner search',
+  plants:'verified plants directory staff owner search maps location',
+  unowned:'assign plant owner ownership unowned',
   visibility:'hide restore discovery',
   chats:'whatsapp messages inbox',
   marketing:'campaign contacts channel vcf bulk marketing',
@@ -222,6 +223,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const currentNavItem = useRef<HTMLButtonElement>(null);
   const [adminScreen,setAdminScreen]=useState<AdminScreen>(currentScreen);
   const [moduleQuery,setModuleQuery]=useState('');
+  const [expandedGroup,setExpandedGroup]=useState<string|null>(null);
   const [mobileMenuOpen,setMobileMenuOpen]=useState(false);
   const [appearance,setAppearance]=useState<'dark'|'light'|'system'>(()=>{
     try { const saved = localStorage.getItem('tmrmc-admin-appearance'); if (saved==='dark'||saved==='light'||saved==='system') return saved; } catch { /* Preference storage is optional. */ }
@@ -462,7 +464,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       await loadWorkspace('plant_order_requests');
     }else if(event==='rmc_rfq_lead' && permissions.includes('support.view')){
       await loadWorkspace('rmc_rfq_leads');
-    }else if(event==='plant_profile' && permissions.includes('plant.view')){
+    }else if(event==='plant_profile' && permissions.includes('plant.view')&&permissions.includes('plant_owners.manage')){
       await loadPlantProfileQueue();
     }else if(event==='kyc' && permissions.includes('kyc.view')){
       await loadWorkspace('kyc');
@@ -765,6 +767,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   },[automationKey,automationTemplates]);
 
   async function loadWorkspace(kind:string,offset=0) {
+    if(user?.role==='central_admin'){setShowOwners(false);setShowPlantProfiles(false);}
     setBusy(true);setError('');setWorkspace(kind);setRecords([]);setWorkspaceOffset(offset);
     setOrderReviewSelection('');setOrderReviewNote('');
     setWorkspaceLoading(true);setWorkspaceError('');
@@ -795,6 +798,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
 
 
   async function loadPlantProfileQueue(){
+    setShowOwners(false);setWorkspace('');setRecords([]);
     setBusy(true);setError('');setShowPlantProfiles(true);
     try{
       const result=await apiClient.get('/api/control-center/plant-profile/pending');
@@ -828,6 +832,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     }catch(e){setError(errorMessage(e));}
   }
   async function loadOwnerRequests(){
+    setShowPlantProfiles(false);setWorkspace('');setRecords([]);
     setBusy(true);setError('');setShowOwners(true);
     try{
       const [onboarding,registrations]=await Promise.all([
@@ -1303,16 +1308,25 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   }, [activeWorkspace, stage, user?.role]);
   const isDark=appearance==='dark'||(appearance==='system'&&systemDark);
   const isCentral = stage === 'authenticated' && user?.role === 'central_admin';
-  const menuGroups = MENU_GROUPS.map(group=>({
-    label:group.label,
-    items:group.pages.flatMap(page=>visibleMenu.filter(item=>item.page===page)),
-  })).filter(group=>group.items.length>0);
   const normalizedQuery=moduleQuery.trim().toLowerCase();
-  const dailyCards=DAILY_PAGES.flatMap(page=>visibleMenu.filter(item=>item.page===page));
-  const searchCards=visibleMenu.filter(item=>item.page!=='dashboard' &&
-    normalizedQuery.split(/\s+/).every(word=>
-      [item.label,item.caption,MODULE_KEYWORDS[item.page]||''].join(' ').toLowerCase().includes(word)));
-  const dashboardCards=normalizedQuery?searchCards:dailyCards;
+  const menuGroups=MENU_GROUPS.map(group=>({
+    label:group.label,grouped:group.pages.length>1,
+    items:group.pages.flatMap(page=>visibleMenu.filter(item=>item.page===page &&
+      normalizedQuery.split(/\s+/).every(word=>
+        [group.label,item.label,item.caption,MODULE_KEYWORDS[item.page]||''].join(' ').toLowerCase().includes(word)))),
+  })).filter(group=>group.items.length>0);
+  useEffect(()=>{
+    const group=MENU_GROUPS.find(item=>item.pages.includes(adminScreen));
+    setExpandedGroup(group&&group.pages.length>1?group.label:null);
+  },[adminScreen]);
+  // Read-only initialization; existing mutation authorization is unchanged.
+  useEffect(()=>{
+    if(!isCentral||!activeWorkspace)return;
+    if(adminScreen==='plants'&&!showPlantMaster)void loadPlantMaster();
+    if(adminScreen==='marketing'&&!showMarketing)void loadMarketing();
+    if(adminScreen==='automation'&&!showNativeAutomation)void loadNativeAutomation();
+    if(adminScreen==='governance'&&!showAuthorityAccounts)void loadAuthorityAccounts();
+  },[isCentral,activeWorkspace?.page]);
   const inputStyle: React.CSSProperties = {
     width: '100%', boxSizing: 'border-box', padding: '12px 14px', marginTop: 7,
     borderRadius: 9, border: '1px solid var(--tm-control-outline)', background: 'var(--tm-panel)', color: 'var(--tm-text)',
@@ -1597,20 +1611,31 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 <ChevronRight size={16} aria-hidden="true"/>
               </button>
               <nav id="admin-section-navigation" className={mobileMenuOpen?'tm-mobile-menu-open':''} aria-label="Control Center sections">
-                {menuGroups.map(group=>
-                  <div className="tm-sidebar-group" key={group.label}>
-                    <p>{group.label}</p>
-                    {group.items.map(item=>
-                      <button key={item.page} type="button" ref={adminScreen===item.page?currentNavItem:undefined}
+                <div className="tm-nav-search">
+                  <label htmlFor="admin-module-search">Find a workspace</label>
+                  <input id="admin-module-search" type="search" className="tm-module-search" placeholder="Search modules" value={moduleQuery} onChange={event=>setModuleQuery(event.target.value)}/>
+                  {moduleQuery&&<button type="button" className="tm-nav-clear" onClick={()=>setModuleQuery('')}>Clear search</button>}
+                </div>
+                {menuGroups.map(group=>{
+                  const expanded=!!normalizedQuery||expandedGroup===group.label;
+                  const active=group.items.some(item=>item.page===adminScreen);
+                  return <div className={'tm-sidebar-group '+(group.grouped?'tm-nav-group':'')} key={group.label} data-group={group.label}>
+                    {group.grouped&&<button type="button" className={'tm-nav-group-toggle '+(active?'has-current':'')}
+                      aria-expanded={expanded} onClick={()=>setExpandedGroup(expandedGroup===group.label?null:group.label)}>
+                      <span>{group.label}</span><ChevronRight size={15} aria-hidden="true"/>
+                    </button>}
+                    <div className="tm-nav-items" hidden={group.grouped&&!expanded}>
+                      {group.items.map(item=><button key={item.page} type="button" ref={adminScreen===item.page?currentNavItem:undefined}
                         className={'tm-sidebar-link '+(adminScreen===item.page?'is-current':'')}
                         aria-current={adminScreen===item.page?'page':undefined}
                         onClick={()=>navigateAdmin(item.page)}>
-                        <TrackIcon name={item.icon} size={18} />
+                        <TrackIcon name={item.icon} size={18}/>
                         <span>{item.label}</span>{item.page==='chats'&&chatUnread>0&&<em className="tm-unread">{chatUnread}</em>}
-                      </button>
-                    )}
-                  </div>
-                )}
+                      </button>)}
+                    </div>
+                  </div>;
+                })}
+                {!menuGroups.length&&<p className="tm-nav-empty" role="status">No matching workspaces.</p>}
               </nav>
               <button type="button" className="tm-sidebar-logout" disabled={busy} onClick={()=>void logout()}>
                 <TrackIcon name="logout" size={17} /> Sign out
@@ -1624,9 +1649,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 <p className="tm-workspace-caption">{adminScreen==='dashboard'?'Manage plants, approvals and communication from one place.':activeWorkspace?.caption}</p>
               </div>
               <div className="tm-workspace-actions">
-                {adminScreen!=='dashboard' && <button type="button" className="tm-workspace-button" onClick={()=>navigateAdmin('dashboard')}>
-                  <TrackIcon name="back" size={16} />Back to dashboard
-                </button>}
                 <button type="button" onClick={()=>setShowAdminNotices(value=>!value)}
                   className="tm-workspace-button" aria-expanded={showAdminNotices}
                   aria-label="Review admin notifications" aria-description={adminUnread>0?`${adminUnread} unread`:undefined}>
@@ -1695,47 +1717,21 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 </section>
             )}
             {isCentral && adminScreen==='dashboard' && (
-              <div className="tm-dashboard">
-                <section className="tm-dashboard-section" aria-label="Dashboard module cards">
-                  <div className="tm-dashboard-section-heading">
-                    <div><h3>{normalizedQuery?'Search results':'Quick access'}</h3>
-                      <p>{normalizedQuery?'Find an authorized workspace.':'Start with your everyday tasks.'}</p></div>
+              <div className="tm-dashboard" aria-label="Dashboard overview">
+                <section className="tm-dashboard-section" aria-label="Operational summary">
+                  <div className="tm-dashboard-section-heading"><div><h3>Operational summary</h3><p>Current platform activity. Use the menu to open a workspace directly.</p></div></div>
+                  {adminOverviewError&&permissions.includes('system.view')&&<div role="alert" className="tm-feedback tm-feedback-error">{adminOverviewError}</div>}
+                  <div className="tm-kpi-row" aria-label="Dashboard live KPI tiles">
+                    <div className="tm-kpi-card"><small>Unread notifications</small><strong>{adminNoticeError?'Unavailable':adminUnread}</strong></div>
+                    {permissions.includes('system.view')&&adminKpis.slice(0,4).map(item=><div className="tm-kpi-card" key={item.label}>
+                      <small>{item.label}</small><strong>{String(item.value)}</strong>
+                    </div>)}
+                    {permissions.includes('support.manage')&&<div className="tm-kpi-card">
+                      <small>Unread WhatsApp chats</small><strong>{chatStats?.unread ?? 'Unavailable'}</strong>
+                    </div>}
                   </div>
-                  <div className="tm-command-strip">
-                    <label className="tm-search-label" htmlFor="admin-module-search">Find a workspace</label>
-                    <input id="admin-module-search" type="search" className="tm-module-search"
-                      placeholder="Search plants, KYC, chats, settings…" value={moduleQuery}
-                      onChange={event=>setModuleQuery(event.target.value)}/>
-                    {moduleQuery && <button type="button" className="tm-workspace-button" onClick={()=>setModuleQuery('')}>Clear search</button>}
-                  </div>
-                  {normalizedQuery && <p className="tm-search-result-count" role="status">{dashboardCards.length} matching workspaces</p>}
-                  <div className="tm-module-grid">
-                    {dashboardCards.map(item=><button type="button" key={item.page}
-                      className="tm-module-card" onClick={()=>navigateAdmin(item.page)}
-                      aria-label={'Open '+item.label}>
-                      <span className="tm-module-icon" aria-hidden="true"><TrackIcon name={item.icon} size={20} /></span>
-                      <span className="tm-module-copy"><strong>{item.label}</strong><span className="tm-module-desc">{item.caption}</span></span>
-                      <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" className="tm-module-arrow"/>
-                    </button>)}
-                  </div>
-                  {!dashboardCards.length && <p className="tm-search-result-count">No matching workspaces. Try another term.</p>}
-                  {!normalizedQuery && <p className="tm-search-result-count">All other authorized tools are available in the navigation menu or search.</p>}
+                  {permissions.includes('system.view')&&!adminOverviewError&&!adminKpis.length&&<p className="tm-search-result-count">Platform metrics are not available yet.</p>}
                 </section>
-                {(permissions.includes('support.manage') || permissions.includes('system.view')) &&
-                  <section className="tm-dashboard-section" aria-label="Operational summary">
-                    <div className="tm-dashboard-section-heading"><div><h3>Operational summary</h3><p>Live platform metrics and messages, where authorized.</p></div></div>
-                    {adminOverviewError&&permissions.includes('system.view')&&<div role="alert" className="tm-feedback tm-feedback-error">{adminOverviewError}</div>}
-                    <div className="tm-kpi-row" aria-label="Dashboard live KPI tiles">
-                      {permissions.includes('system.view')&&adminKpis.slice(0,4).map(item=><div className="tm-kpi-card" key={item.label}>
-                        <small>{item.label}</small><strong>{String(item.value)}</strong>
-                      </div>)}
-                      {permissions.includes('support.manage')&&<button type="button" className="tm-kpi-card tm-kpi-chat" onClick={()=>navigateAdmin('chats')}>
-                        <small>Unread WhatsApp chats</small><strong>{chatStats?.unread ?? 'Unavailable'}</strong>
-                      </button>}
-                    </div>
-                    {permissions.includes('system.view')&&!adminOverviewError&&!adminKpis.length&&<p className="tm-search-result-count">Platform metrics are not available yet.</p>}
-                  </section>
-                }
               </div>
             )}
             {user.role === 'central_admin' && adminScreen==='overview' && permissions.includes('system.view') && (
@@ -1767,7 +1763,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 <div style={{display:'flex',alignItems:'center',gap:10}}>
                   <TrackIcon name="plants" size={24} />
                   <div>
-                    <h2 style={{margin:0,fontSize:19}}>Plant Master</h2>
+                    <h2 style={{margin:0,fontSize:19}}>Locate or manage a plant</h2>
                     <p style={{fontSize:12,color:'var(--tm-muted)',margin:'4px 0 0'}}>Locate a plant, open its registered record, and manage owner access and verification.</p>
                   </div>
                 </div>
@@ -1779,7 +1775,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   {mapFeedback&&<p role="status" style={{fontSize:13,margin:0}}>{mapFeedback}</p>}
                 </form>
                 <button type="button" disabled={masterLoading||ownerAssignmentBusy} onClick={()=>void loadPlantMaster()} style={{...buttonStyle,marginTop:12}}>
-                  {showPlantMaster?'Refresh registered plants':'Open registered plants'}
+                  Refresh registered plants
                 </button>
                 {showPlantMaster && <>
                   <form onSubmit={event=>{event.preventDefault();void loadPlantMaster(0);}} style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,170px),1fr))',gap:9,marginTop:12}}>
@@ -1942,15 +1938,15 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 <div style={{display:'flex',gap:10,alignItems:'center'}}>
                   <TrackIcon name="marketing-crm" size={22} />
                   <div>
-                    <h2 style={{margin:0,fontSize:19}}>Marketing & Broadcast Center</h2>
+                    <h2 style={{margin:0,fontSize:19}}>Channels & campaigns</h2>
                     <p style={{fontSize:12,color:'var(--tm-muted)',margin:'4px 0 0'}}>
-                      2-step WhatsApp broadcast: Step 1 create a channel &amp; import your <code>.vcf</code> contacts, Step 2 start messaging immediately (<code>STOP</code> replies are auto-blocked).
+                      Create or select a channel, import contacts and start an approved campaign. STOP replies are blocked automatically.
                     </p>
                   </div>
                 </div>
                 <button type="button" disabled={marketingBusy} onClick={()=>void loadMarketing()}
                   style={{...buttonStyle,marginTop:12}}>
-                  {showMarketing?'Refresh Marketing Center':'Open Marketing CRM'}
+                  Refresh marketing data
                 </button>
                 {showMarketing&&<>
                   {marketingError&&<p role="alert" style={{color:'var(--tm-error-text)'}}>{marketingError}</p>}
@@ -2071,7 +2067,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 <h2 style={{marginTop:0,fontSize:19}}>Native Automation Center</h2>
                 <p style={{fontSize:12,color:'var(--tm-muted)'}}>TrackMyRMC-owned Rust workflows. Central policy is separate from each Plant Owner's activation.</p>
                 <button type="button" disabled={busy} onClick={()=>void loadNativeAutomation()} style={buttonStyle}>
-                  {showNativeAutomation ? 'Refresh automation health and templates' : 'Open Automation Center'}
+                  Refresh automation data
                 </button>
                 {showNativeAutomation && <>
                   <p><strong>Internal worker:</strong> {automationHealth?.worker_enabled ? 'Configured on this API' : 'Disabled (safe default)'}</p>
@@ -2141,7 +2137,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   payments, reviewer settings, platform automation policy or session administration.
                 </p>
                 <button type="button" disabled={busy} onClick={()=>void loadAuthorityAccounts()} style={buttonStyle}>
-                  {showAuthorityAccounts?'Refresh Authority accounts':'Manage Authority accounts'}
+                  Refresh Authority accounts
                 </button>
                 {showAuthorityAccounts && <>
                   <div style={{display:'grid',gap:9,margin:'12px 0'}}>
@@ -2187,9 +2183,16 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
             )}
 
             {user.role === 'central_admin' && adminScreen==='approvals' && <section id="operations-workspaces" aria-label="Authorized workspaces" style={{marginTop:18}}>
+              <h3 className="tm-approval-group-title">Choose a review or record queue</h3>
+              <nav className="tm-approval-nav" aria-label="Records and service queues">
+                {permissions.includes('plant_owners.manage')&&<button type="button" aria-pressed={showOwners} onClick={()=>void loadOwnerRequests()} disabled={busy} style={{...buttonStyle,marginTop:0,width:'auto'}}>Plant Owner approvals and access</button>}
+                {permissions.includes('plant_owners.manage')&&permissions.includes('plant.view')&&<button type="button" aria-pressed={showPlantProfiles} onClick={()=>void loadPlantProfileQueue()} disabled={busy} style={{...buttonStyle,marginTop:0,width:'auto'}}>Plant Profile · Verification Queue</button>}
+                {['users','orders','plant_order_requests','support','service_enquiries','rmc_rfq_leads','kyc','audit','sessions'].filter(kind=>permissions.includes(({users:'user.view',plants:'plant.view',orders:'order.view',plant_order_requests:'order.view',support:'support.view',service_enquiries:'support.view',rmc_rfq_leads:'support.view',kyc:'kyc.view',audit:'audit.view',sessions:'session.view'} as Record<string,string>)[kind])).map(kind=>
+                  <button key={kind} type="button" aria-pressed={workspace===kind} disabled={busy} onClick={()=>void loadWorkspace(kind)} style={{...buttonStyle,width:'auto',textTransform:'capitalize'}}>{kind==='plant_order_requests'?'Plant Order Requests':kind}</button>)}
+              </nav>
+              {!showOwners&&!showPlantProfiles&&!workspace&&<p className="tm-search-result-count">Choose a queue above to review its records.</p>}
 
               {permissions.includes('plant_owners.manage') && permissions.includes('plant.view') && <>
-                <button onClick={()=>void loadPlantProfileQueue()} disabled={busy} style={buttonStyle}>Plant Profile · Verification Queue</button>
                 {showPlantProfiles && <section aria-label="Plant profile verification" style={{display:'grid',gap:12,marginTop:12,marginBottom:18}}>
                   <p style={{color:'var(--tm-muted)'}}>Review owner-submitted data and uploaded certificates before publishing. Unapproved information is never exposed to customers.</p>
                   <label>Review note / rejection reason<input maxLength={500} value={plantProfileReason}
@@ -2224,7 +2227,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 </section>}
               </>}
               {permissions.includes('plant_owners.manage') && <>
-                <button onClick={()=>void loadOwnerRequests()} disabled={busy} style={buttonStyle}>Plant Owner approvals and access</button>
                 {showOwners && <section aria-label="Plant Owner access controls" style={{display:'grid',gap:12,marginTop:12}}>
                   <label>Reason for privileged change<input maxLength={500} value={ownerReason} onChange={e=>setOwnerReason(e.target.value)} style={inputStyle}/></label>
                   {ownerRequests.map(row=>{
@@ -2260,11 +2262,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   <button disabled={busy || !ownerId} onClick={()=>void ownerAction('/api/control-center/owners/'+encodeURIComponent(ownerId)+'/status',{active:true})} style={buttonStyle}>Reactivate approved Owner</button>
                 </section>}
               </>}
-              <h3 className="tm-approval-group-title">Records & service queues</h3>
-              <nav className="tm-approval-nav" aria-label="Records and service queues">
-                {['users','orders','plant_order_requests','support','service_enquiries','rmc_rfq_leads','kyc','audit','sessions'].filter(kind=>permissions.includes(({users:'user.view',plants:'plant.view',orders:'order.view',plant_order_requests:'order.view',support:'support.view',service_enquiries:'support.view',rmc_rfq_leads:'support.view',kyc:'kyc.view',audit:'audit.view',sessions:'session.view'} as Record<string,string>)[kind])).map(kind=>
-                  <button key={kind} disabled={busy} onClick={()=>void loadWorkspace(kind)} style={{...buttonStyle,width:'auto',textTransform:'capitalize'}}>{kind==='plant_order_requests'?'Plant Order Requests':kind}</button>)}
-              </nav>
               {workspace && <><h2 style={{textTransform:'capitalize'}}>{workspace==='plant_order_requests'?'Plant Order Requests':workspace}</h2>
                 {workspaceFeedback}
                 <div style={{overflowX:'auto'}}><table style={{width:'100%',fontSize:13,borderCollapse:'collapse'}}>
@@ -2389,7 +2386,10 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
               </>}
             </section>}
             {user.role === 'central_admin' && ADMIN_SECURITY_SCREENS.includes(adminScreen) && (
-              <AdminSecurity activeSection={adminScreen} permissions={permissions} onRevokeAll={()=>{
+              <AdminSecurity activeSection={adminScreen} permissions={permissions}
+                onOpenPlant={permissions.includes('plant.view')&&permissions.includes('user.view')?(id)=>{
+                  void loadPlantMaster().then(()=>openPlantMaster(id));navigateAdmin('plants');
+                }:undefined} onRevokeAll={()=>{
                 markCentralSignedOut();
                 setAccessToken(null);
                 window.history.replaceState(null,'',window.location.pathname + window.location.search);
@@ -2410,9 +2410,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   <div><dt>Role</dt><dd>Super Admin <code>{user.role}</code></dd></div>
                   <div><dt>Session</dt><dd>One-hour web session with authenticator verification</dd></div>
                 </dl>
-                <button type="button" className="tm-workspace-button" onClick={()=>navigateAdmin('sessions')}>
-                  <TrackIcon name="authority-access" size={17} /> Manage sessions
-                </button>
               </section>
             )}
             {user.role==='central_admin'&&adminScreen==='settings'&&<section className="tm-settings-panel" aria-label="Admin portal settings">
@@ -2431,9 +2428,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   <span>Unread: <strong>{chatStats?.unread??'Unavailable'}</strong></span>
                   <span>Incoming (24h): <strong>{chatStats?.incoming_today??'Unavailable'}</strong></span>
                 </div>
-                <button type="button" style={{...buttonStyle,width:'auto',marginTop:12}} onClick={()=>navigateAdmin('chats')}>
-                  Open WhatsApp Chats
-                </button>
               </section>
             )}
             {user.role === 'authority' && (
