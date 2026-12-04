@@ -564,7 +564,8 @@ async fn approve_in_tx(
         .bind(owner_email)
         .execute(&mut *tx)
         .await?;
-    let matches: Vec<(Uuid, String, Option<String>, Option<String>, bool)> = sqlx::query_as(
+    type OwnerIdentity = (Uuid, String, Option<String>, Option<String>, bool);
+    let matches: Vec<OwnerIdentity> = sqlx::query_as(
         "SELECT id, role, phone, email, is_active FROM users
          WHERE LOWER(email) = $1 OR phone = $2
          ORDER BY id
