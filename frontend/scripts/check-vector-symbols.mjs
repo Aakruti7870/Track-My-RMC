@@ -118,9 +118,21 @@ assert.ok(!header.includes('header-qr-disabled') && !header.includes('testID="he
 assert.equal((header.match(/name="chevron-down"/g) || []).length, 1, "Exactly one location dropdown chevron must remain");
 assert.ok(header.includes('testID="header-location-chevron"') && header.includes('onPress={() => setSheet("location")}'), "Left chevron must open the existing selector");
 const admin = read("../admin-web/src/main.tsx");
-const menu = admin.slice(admin.indexOf("const ADMIN_MENU ="), admin.indexOf("const ADMINISTRATION_PAGES ="));
+const menu = admin.slice(admin.indexOf("const ADMIN_MENU ="), admin.indexOf("const MENU_GROUPS:"));
+const menuPages = [...menu.matchAll(/page:'([^']+)'/g)].map(([, page]) => page);
 const webIcons = [...menu.matchAll(/page:'([^']+)'.*?icon:'([^']+)'/g)];
-assert.equal(webIcons.length, 18, "Every administration menu entry needs the supplied artwork");
+const expectedAdminPages = [
+  "dashboard", "overview", "plants", "visibility", "approvals", "marketing", "chats",
+  "automation", "governance", "reviewer", "admin-access", "unowned", "diagnostics",
+  "capabilities", "sessions", "settings", "account",
+];
+assert.deepEqual([...menuPages].sort(), [...expectedAdminPages].sort(), "Every consolidated administration page appears exactly once");
+assert.deepEqual(webIcons.map(([, page]) => page), menuPages, "Every administration menu entry needs the supplied artwork");
+const groups = admin.slice(admin.indexOf("const MENU_GROUPS:"), admin.indexOf("const MODULE_KEYWORDS:"));
+const groupedPages = [...groups.matchAll(/pages:\[([^\]]+)\]/g)].flatMap(([, pages]) =>
+  [...pages.matchAll(/'([^']+)'/g)].map(([, page]) => page)
+);
+assert.deepEqual([...groupedPages].sort(), [...menuPages].sort(), "Each menu page belongs to exactly one navigation group");
 assert.equal(new Set(webIcons.map(([, , name]) => name)).size, webIcons.length);
 for (const [, page, name] of webIcons) {
   assert.ok(Object.hasOwn(generated, name), `Unknown administration SVG ${name} for ${page}`);

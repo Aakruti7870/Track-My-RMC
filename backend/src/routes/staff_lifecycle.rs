@@ -1,7 +1,12 @@
 //! Work-email registration and auditable, non-destructive plant assignment lifecycle.
-use crate::{auth::AuthUser, error::AppError, state::AppState};
+use crate::{
+    auth::{control_center::WebAdmin, AuthUser},
+    error::AppError,
+    state::AppState,
+};
 use axum::{
     extract::{Path, State},
+    http::HeaderMap,
     Json,
 };
 use chrono::{Duration, Utc};
@@ -101,6 +106,30 @@ pub async fn invite(
     Json(body): Json<Invitation>,
 ) -> Result<Json<Value>, AppError> {
     super::plant_staff_manager::require_manager_or_owner(&state, &actor, plant).await?;
+    invite_inner(&state, &actor, plant, body, None).await
+}
+
+pub async fn admin_invite(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    Path(plant): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<Invitation>,
+) -> Result<Json<Value>, AppError> {
+    admin.require("plant.view")?;
+    admin.require("user.view")?;
+    admin.require("plant_owners.manage")?;
+    super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    invite_inner(&state, &admin.user, plant, body, Some(&headers)).await
+}
+
+async fn invite_inner(
+    state: &AppState,
+    actor: &AuthUser,
+    plant: Uuid,
+    body: Invitation,
+    admin_headers: Option<&HeaderMap>,
+) -> Result<Json<Value>, AppError> {
     let why = reason(&body.reason)?;
     let email = body.email.trim().to_ascii_lowercase();
     if email.len() > 254
@@ -145,7 +174,22 @@ pub async fn invite(
             "Employee already has a reserved assignment".into(),
         ));
     }
-    super::plant_staff_manager::lock_authorization(&mut tx, &actor, plant, "staff").await?;
+    if let Some(headers) = admin_headers {
+        super::control_center_routes::require_recent_step_up_using(&mut *tx, actor, headers)
+            .await?;
+        let authorized: Option<Uuid> = sqlx::query_scalar("SELECT p.id FROM rmc_plants p
+            JOIN users u ON u.id=p.owner_id WHERE p.id=$1 AND p.is_active
+            AND u.is_active AND u.role IN ('owner','plant_owner')
+            AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED')
+            FOR SHARE OF p,u").bind(plant).fetch_optional(&mut *tx).await?;
+        if authorized != Some(plant) {
+            return Err(AppError::Conflict(
+                "Staff require an active onboarded plant and active owner".into(),
+            ));
+        }
+    } else {
+        super::plant_staff_manager::lock_authorization(&mut tx, actor, plant, "staff").await?;
+    }
     let expires = Utc::now() + Duration::days(7);
     sqlx::query("INSERT INTO plant_staff(plant_id,user_id,role,is_active,employment_status,invitation_expires_at,status_reason)
         VALUES($1,$2,$3,FALSE,'PENDING',$4,$5) ON CONFLICT(plant_id,user_id) DO UPDATE SET
@@ -159,7 +203,7 @@ pub async fn invite(
         .bind(staff)
         .execute(&mut *tx)
         .await?;
-    audit(&mut tx, &actor, plant, staff, "INVITED", None, why).await?;
+    audit(&mut tx, actor, plant, staff, "INVITED", None, why).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"success":true,"staff_user_id":staff,"status":"PENDING","expires_at":expires,

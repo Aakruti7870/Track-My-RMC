@@ -817,41 +817,65 @@ pub async fn list_approved_templates(
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|_| AppError::InternalError("HTTP client unavailable".into()))?;
-    let resp = client
-        .get(url)
-        .bearer_auth(token)
-        .query(&[
+    let mut templates = Vec::new();
+    let mut cursors = HashSet::new();
+    let mut after: Option<String> = None;
+    // Use only opaque cursors against the original HTTPS endpoint, never provider URLs.
+    // Bound pagination and fail explicitly instead of returning an incomplete approved list.
+    for _ in 0..40 {
+        let mut request = client.get(url.clone()).bearer_auth(token).query(&[
             ("fields", "name,status,category,language"),
             ("status", "APPROVED"),
             ("limit", "50"),
-        ])
-        .send()
-        .await
-        .map_err(|_| AppError::InternalError("Unable to load approved templates".into()))?;
-    if !resp.status().is_success() {
-        return Err(AppError::Forbidden(
-            "Meta template lookup failed; check WABA permissions".into(),
-        ));
+        ]);
+        if let Some(cursor) = after.as_deref() {
+            request = request.query(&[("after", cursor)]);
+        }
+        let resp = request
+            .send()
+            .await
+            .map_err(|_| AppError::InternalError("Unable to load approved templates".into()))?;
+        if !resp.status().is_success() {
+            return Err(AppError::Forbidden(
+                "Meta template lookup failed; check WABA permissions".into(),
+            ));
+        }
+        let data: Value = resp
+            .json()
+            .await
+            .map_err(|_| AppError::InternalError("Invalid Meta template response".into()))?;
+        let items = data["data"]
+            .as_array()
+            .ok_or_else(|| AppError::InternalError("Invalid Meta template list".into()))?;
+        templates.extend(
+            items
+                .iter()
+                .filter(|item| item["status"].as_str() == Some("APPROVED"))
+                .map(|item| {
+                    json!({
+                        "name": item["name"],
+                        "language": item["language"],
+                        "category": item["category"]
+                    })
+                }),
+        );
+        if data["paging"]["next"].is_null() {
+            return Ok(Json(json!({ "templates": templates })));
+        }
+        let cursor = data["paging"]["cursors"]["after"]
+            .as_str()
+            .filter(|value| !value.is_empty() && value.len() <= 2048)
+            .ok_or_else(|| AppError::InternalError("Invalid Meta pagination cursor".into()))?;
+        if !cursors.insert(cursor.to_owned()) {
+            return Err(AppError::InternalError(
+                "Meta template pagination repeated a cursor".into(),
+            ));
+        }
+        after = Some(cursor.to_owned());
     }
-    let data: Value = resp
-        .json()
-        .await
-        .map_err(|_| AppError::InternalError("Invalid Meta template response".into()))?;
-    let templates: Vec<Value> = data["data"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|item| item["status"].as_str() == Some("APPROVED"))
-        .map(|item| {
-            json!({
-                "name": item["name"],
-                "language": item["language"],
-                "category": item["category"]
-            })
-        })
-        .collect();
-    Ok(Json(json!({ "templates": templates })))
+    Err(AppError::InternalError(
+        "Meta template pagination exceeded its safety limit".into(),
+    ))
 }
 
 #[derive(Deserialize)]

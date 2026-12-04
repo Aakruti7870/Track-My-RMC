@@ -3,8 +3,9 @@ import { chromium } from '@playwright/test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-const origin='http://127.0.0.1:4175', api='http://127.0.0.1:8000';
-const server=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','4175','--strictPort'],{
+// HTTP is restricted to the synthetic local fixture; unexpected origins are rejected below.
+const origin='http://localhost:4175', api='http://localhost:8000';
+const server=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','localhost','--port','4175','--strictPort'],{
   env:{...process.env,VITE_API_URL:api},stdio:'pipe',
 });
 let logs='',browser;
@@ -26,7 +27,8 @@ try {
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     let plantFails=true,delayPlants=false,releasePlants,currentEmail='',rememberedEmail='';
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage'];
-    const channels=[];const importedPhones=new Set();let importCalls=0;
+    const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
+    let registeredManual=false;const addedStaff=[];
     const consentByPhone=new Map();
     const campaigns=[{id:'synthetic-campaign',name:'Test Release Campaign',segment:'Regional Builders',
       template:'synthetic_approved_template',status:'DRAFT'}];
@@ -53,6 +55,27 @@ try {
       if(path==='/api/control-center/whatsapp/chats')return reply({threads:[]});
       if(path==='/api/notifications')return reply({items:[{id:'admin-notice-1',event:'plant_onboarding',title:'Plant onboarding request received',body:'Synthetic approval notice',read:false,created_at:'2026-11-10T01:00:00Z'}],unread:1});
       if(path==='/api/notifications/read-all')return reply({success:true,updated:1});
+      if(path==='/api/control-center/plant-onboarding/resolve-map')return reply({query:'Synthetic Concrete'});
+      if(path==='/api/control-center/plant-onboarding'){
+        const body=route.request().postDataJSON();
+        assert.equal(body.plant_name,'Manual CI Plant');assert.equal(body.address,'Synthetic batching plant address');
+        assert.equal(body.lat,19.02);assert.equal(body.lng,73.12);assert.equal(body.confirm_location,true);
+        assert.equal(body.place_id,undefined);assert.equal(body.email,'manual-owner@example.invalid');
+        registeredManual=true;return reply({success:true,plant_id:'manual-ci-plant',owner_id:'manual-ci-owner'});
+      }
+      if(path==='/api/control-center/plants/manual-ci-plant/master'){
+        assert(registeredManual);
+        return reply({plant:{id:'manual-ci-plant',name:'Manual CI Plant',code:'MANUAL-CI',city:'Panvel',state:'Maharashtra',
+          address:'Synthetic batching plant address',owner_name:'Manual CI Owner',owner_email:'manual-owner@example.invalid',
+          owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:addedStaff.length},staff:addedStaff});
+      }
+      if(path==='/api/control-center/plants/manual-ci-plant/staff/invitations'){
+        const body=route.request().postDataJSON();assert(registeredManual);
+        assert.equal(body.role,'dispatcher');assert.equal(body.email,'manual-dispatch@example.invalid');assert(body.reason.length>=10);
+        addedStaff.push({user_id:'manual-ci-dispatch',name:body.full_name,email:body.email,role:body.role,active:false,employment_status:'PENDING'});
+        return reply({success:true,status:'PENDING'});
+      }
+      if(path==='/api/plant-onboarding/places')return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}]});
       if(path==='/api/control-center/plants/master')return reply({items:[{
         id:'synthetic-plant',name:'Synthetic Plant A',code:'PLANT-TEST',city:'Panvel',state:'Maharashtra',
         address:'Example test address',owner_name:'Fixture Owner',owner_email:'fixture-owner@example.invalid',
@@ -102,6 +125,15 @@ try {
       }
       if(path==='/api/control-center/marketing/campaigns/synthetic-campaign/launch')
         throw Error('Production campaign launch must not be exposed while the worker is disabled');
+      if(path==='/api/control-center/marketing/broadcasts' && route.request().method()==='POST'){
+        const {name,contacts,recipient_permission_confirmed}=route.request().postDataJSON();
+        assert(name.length>=3&&recipient_permission_confirmed===true&&contacts.length>0&&contacts.length<=1000);
+        if(rejectNextBroadcast){rejectNextBroadcast=false;return route.fulfill({status:400,json:{message:'Synthetic broadcast validation error'}});}
+        const channel={id:'channel-'+(channels.length+1),name,contacts:new Set()};
+        for(const item of contacts){assert(item.phone&&item.name!==undefined);channel.contacts.add(item.phone);importedPhones.add(item.phone);}
+        channels.push(channel);importCalls++;
+        return reply({success:true,id:channel.id,channel_members:channel.contacts.size,ready:channel.contacts.size});
+      }
       if(path==='/api/control-center/marketing/segments' && route.request().method()==='POST'){
         const {name,reason}=route.request().postDataJSON();
         assert(name.length>=3 && reason.length>=10);
@@ -142,8 +174,18 @@ try {
       throw Error('Unexpected API path: '+path);
     });
     const button=name=>page.getByRole('button',{name,exact:true});
-    const adminNav=name=>page.getByRole('navigation',{name:'Control Center sections'})
-      .getByRole('button',{name:new RegExp('^'+name+'\\b')});
+    const adminNav=name=>page.locator('.tm-sidebar nav .tm-sidebar-link')
+      .filter({hasText:new RegExp('^'+name+'\\b')});
+    const goAdmin=async name=>{
+      const toggle=page.locator('.tm-mobile-menu-toggle');
+      if(await toggle.isVisible() && await toggle.getAttribute('aria-expanded')==='false')await toggle.click();
+      const item=adminNav(name);
+      const group=item.locator('xpath=ancestor::div[contains(@class,"tm-sidebar-group")]');
+      const disclosure=group.locator('.tm-nav-group-toggle');
+      if(await disclosure.count()&&await disclosure.getAttribute('aria-expanded')==='false')await disclosure.click();
+      await item.click();
+      if(await toggle.isVisible())assert.equal(await toggle.getAttribute('aria-expanded'),'false','Mobile menu closes after navigation');
+    };
     const checkViewportFit=()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth);
     const signIn=async email=>{
       await page.getByLabel('Approved administrator email').fill(email);
@@ -154,6 +196,9 @@ try {
       await page.getByLabel('Authenticator code',{exact:true}).fill('123456');await button('Verify authenticator and sign in').click();
       await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();
       if (width === 390) {
+        const toggle=page.locator('.tm-mobile-menu-toggle');
+        assert.equal(await toggle.getAttribute('aria-expanded'),'false','Mobile menu initially collapsed');
+        await toggle.click();
         const currentNav = page.locator('.tm-sidebar nav [aria-current="page"]');
         const appearance = await currentNav.evaluate(el => ({
           height: el.getBoundingClientRect().height,
@@ -164,6 +209,7 @@ try {
         assert(appearance.height >= 48, 'Mobile Admin navigation must retain a 48px target');
         assert.equal(appearance.gradient, 'none', 'Selected navigation uses a flat surface');
         assert.notEqual(appearance.color, appearance.background, 'Selected navigation label must remain visible');
+        await toggle.click();
       }
     };
     await page.goto(origin+'/admin/');
@@ -185,12 +231,12 @@ try {
     await signIn('first@example.invalid');
     assert.equal(await page.getByText('Signed in as',{exact:true}).count(),0,'Dashboard omits account identity');
     assert.equal(await page.getByText('Fixture Support Account',{exact:true}).count(),0,'Dashboard omits account name');
-    await adminNav('Account').click();
+    await goAdmin('Account');
     await page.getByRole('region',{name:'Account details',exact:true}).getByText('Fixture Support Account',{exact:true}).waitFor();
     await page.getByText('One-hour web session with authenticator verification',{exact:true}).waitFor();
-    await button('Manage sessions').click();
+    await goAdmin('Logout All Sessions');
     await page.waitForURL(url=>url.hash==='#/admin/sessions');
-    await adminNav('Account').click();
+    await goAdmin('Account');
     await page.reload();
     await page.getByRole('region',{name:'Account details',exact:true}).getByText('first@example.invalid',{exact:true}).waitFor();
     assert.equal(await adminNav('Account').getAttribute('aria-current'),'page','Account route survives session restoration');
@@ -199,50 +245,32 @@ try {
       await img.decode();
       return img.currentSrc;
     }),signInLogoSource,'The dashboard sidebar uses the same brand mark as sign-in');
-    await adminNav('Dashboard').click();
-    await page.getByLabel('Dashboard module cards').waitFor();
+    await goAdmin('Dashboard');
+    await page.getByLabel('Dashboard overview').waitFor();
+    assert.equal(await page.locator('.tm-dashboard .tm-module-card').count(),0,'Dashboard does not duplicate navigation modules');
+    const toggle=page.locator('.tm-mobile-menu-toggle');
+    if(await toggle.isVisible())await toggle.click();
+    const search=page.getByLabel('Find a workspace');
+    await search.fill('settings');
+    await adminNav('Settings').waitFor();
+    await search.fill('governance');
+    await page.getByText('No matching workspaces.',{exact:true}).waitFor();
+    assert.equal(await adminNav('Governance').count(),0,'Search cannot expose restricted modules');
+    await search.fill('KYC');
+    await adminNav('Approval Queue').waitFor();
+    await button('Clear search').click();
+    const labels=await page.locator('.tm-sidebar-link').allTextContents();
+    assert.equal(new Set(labels).size,labels.length,'Each navigation destination appears once');
+    assert.equal(await checkViewportFit(),true,'Simplified dashboard fits viewport');
     assert.match(await page.locator('main').getAttribute('class')||'',/tm-dark/,'graphite theme should be the default');
-    const workspace = button('Open Plant Master');
-    await page.mouse.move(0, 0);
-    const visual = await workspace.evaluate(el => ({
-      width: el.getBoundingClientRect().width,
-      right: el.getBoundingClientRect().right,
-      gradient: getComputedStyle(el).backgroundImage,
-      blur: getComputedStyle(el).backdropFilter,
-      surface: getComputedStyle(el).backgroundColor,
-      icon: el.querySelector('svg')?.getAttribute('width'),
-      iconInk: getComputedStyle(el.querySelector('.tm-module-icon')).color,
-    }));
-    assert(visual.width > 0 && visual.right <= width + 1, 'Workspace rows fit the viewport');
-    assert.match(visual.gradient, /radial-gradient.*208, 165, 110.*220, 156, 82.*rgb\(56, 49, 41\)/,
-      'Dark workspace cards have a localized amber highlight into charcoal');
-    assert.equal(visual.iconInk, 'rgb(255, 240, 226)', 'Copper tiles use cream icon ink');
-    assert.equal(visual.blur, 'none', 'Workspace rows do not blur their backdrop');
-    assert.equal(visual.surface, 'rgb(18, 18, 18)', 'Workspace rows use opaque graphite');
-    assert.equal(visual.icon, '20', 'Workspace icons use a consistent small size');
-    await workspace.click();
+    await goAdmin('Plant Master');
     assert.equal(await adminNav('Plant Master').getAttribute('aria-current'), 'page');
-    await adminNav('Settings').click();
+    await page.getByLabel('Plant Master search').waitFor();
+    await goAdmin('Settings');
     await button('Light').click();
     assert.match(await page.locator('main').getAttribute('class')||'',/tm-light/,'light theme should use warm app tokens');
-    await adminNav('Dashboard').click();
-    assert.equal(await workspace.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(250, 249, 245)','Light workspace cards use a light surface');
-    const lightArtwork = await workspace.evaluate(el=>{
-      const tile = el.querySelector('.tm-module-icon');
-      return {
-        highlight: getComputedStyle(el).backgroundImage,
-        rim: getComputedStyle(tile).borderTopColor,
-        ink: getComputedStyle(tile).color,
-        gradient: getComputedStyle(tile, '::before').backgroundImage,
-      };
-    });
-    assert.equal(lightArtwork.highlight, 'none', 'Light workspace cards omit the corner highlight');
-    assert.equal(lightArtwork.rim, 'rgb(42, 42, 44)');
-    assert.equal(lightArtwork.ink, 'rgb(254, 248, 239)');
-    assert.match(lightArtwork.gradient, /rgb\(232, 151, 10\).*rgb\(198, 121, 13\) 50%.*rgb\(179, 101, 14\)/);
-    assert.match(lightArtwork.gradient, /rgb\(173, 108, 36\).*rgb\(204, 121, 38\) 50%.*rgb\(246, 142, 45\)/);
-    await adminNav('Plant Master').click();
-    await adminNav('Settings').click();
+    await goAdmin('Plant Master');
+    await goAdmin('Settings');
     for (const mode of ['Light','Dark']) {
       await button(mode).click();
       const selected=await button(mode).evaluate(el=>{
@@ -257,34 +285,71 @@ try {
     await page.goBack();
     await page.waitForURL(url=>url.hash==='#/admin/plants');
     await page.waitForFunction(()=>document.querySelector('.tm-sidebar [aria-current="page"]')?.textContent?.trim()==='Plant Master');
-    await button('Back to dashboard').click();
+    await goAdmin('Dashboard');
     await page.waitForURL(url=>url.hash==='#/admin/dashboard');
-    await adminNav('Chats').click();
+    await goAdmin('WhatsApp Chats');
     await page.getByText('No incoming WhatsApp conversations recorded.').waitFor();
     assert.equal(await page.getByRole('button',{name:'Send WhatsApp reply'}).count(),0,'WhatsApp sending must remain gated off');
     await page.getByRole('button',{name:'Review admin notifications'}).click();
     await page.getByText('Synthetic approval notice').waitFor();
-    await adminNav('Plant Master').click();
-    await button('Open registered plants').click();
+    await goAdmin('Plant Master');
+    await page.getByLabel('Google Maps location link').fill('https://maps.app.goo.gl/example');
+    await button('Locate RMC Plant').click();
+    await page.getByText('Choose the exact plant from the matching Google listings.',{exact:true}).waitFor();
+    await button('Select plant').click();
+    await page.getByLabel('Official owner email').waitFor();
+    await button('Plant not on Google Maps? Add by address').click();
+    await page.getByLabel('Plant name',{exact:true}).fill('Manual CI Plant');
+    await page.getByLabel('Complete plant address').fill('Synthetic batching plant address');
+    await page.getByLabel('Latitude',{exact:true}).fill('19.02');
+    await page.getByLabel('Longitude',{exact:true}).fill('73.12');
+    await page.getByLabel('Owner full name').fill('Manual CI Owner');
+    await page.getByLabel('Official owner email').fill('manual-owner@example.invalid');
+    await page.getByLabel('Owner mobile number').fill('9876543210');
+    await page.getByLabel('Plant city').fill('Panvel');
+    await page.getByLabel('Plant state').fill('Maharashtra');
+    await page.getByLabel('Plant PIN code').fill('410206');
+    await page.getByLabel('I confirmed these coordinates belong to this plant.').check();
+    await page.getByLabel('Owner authorization and onboarding reason').fill('Synthetic confirmed owner authorization');
+    page.once('dialog',dialog=>dialog.accept());
+    await button('Register Plant & Owner').click();
+    await page.getByRole('heading',{name:'Manual CI Plant · Plant record'}).waitFor();
+    await page.getByLabel('Staff role',{exact:true}).selectOption('dispatcher');
+    await page.getByLabel('Staff full name').fill('Manual CI Dispatcher');
+    await page.getByLabel('Staff work email').fill('manual-dispatch@example.invalid');
+    await page.getByLabel('Staff registration reason').fill('Synthetic employee onboarding');
+    page.once('dialog',dialog=>dialog.accept());
+    await button('Register Plant Staff').click();
+    await page.getByText('Manual CI Dispatcher · manual-dispatch@example.invalid',{exact:true}).waitFor();
+    assert.equal(addedStaff.length,1);
+    const reservedRole=page.getByLabel('Staff role',{exact:true}).locator('option[value="dispatcher"][disabled]');
+    await reservedRole.waitFor({state:'attached'});
+    assert.equal(await reservedRole.evaluate(option=>option.disabled),true,'Pending invitation reserves role');
+    await button('Refresh registered plants').click();
+    assert.equal(await button('Open registered plants').count(),0,'Plant Master opens directly');
     await page.getByText('Fixture Owner').first().waitFor();
     await button('Open plant record').click();
     await page.getByText('Test Supervisor').waitFor();
     await button('Review plant governance').click();
     await page.getByText('Not verified or expired').waitFor();
-    await adminNav('Marketing CRM').click();
-    await button('Open Marketing CRM').click();
-    await page.getByText('No channels created yet. Use Step 1 above to create your first channel and import a .vcf file.').waitFor();
+    await goAdmin('Marketing CRM');
+    assert.equal(await button('Open Marketing CRM').count(),0,'Marketing opens directly');
+    await page.getByText('No broadcasts yet. Create a channel using CSV or VCF above.').waitFor();
     assert.equal(await page.getByLabel('Fresh 6-Digit MFA Code').count(),0,'Fresh 6-Digit MFA Code must be removed from Marketing CRM');
     await page.getByLabel('Channel Name').fill('My Panvel Builders');
     await page.getByLabel('Channel contact file').setInputFiles({
       name:'my_contacts.vcf',mimeType:'text/vcard',
-      buffer:Buffer.from('BEGIN:VCARD\nVERSION:3.0\nFN:One Builder\nTEL:+919876543210\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Two Builder\nTEL:+919876543211\nEND:VCARD\n')
+      buffer:Buffer.from('BEGIN:VCARD\nVERSION:4.0\nFN:One Builder\nTEL;VALUE=uri:tel:+919876543210\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Two Builder\nTEL:+919876543211\nEND:VCARD\n')
     });
-    await button('Create Channel & Import 2 Contacts').click();
-    await page.getByRole('heading',{name:'Step 2 — Channel Created: My Panvel Builders → Start Messaging'}).waitFor();
+    await button('Create Broadcast Channel').click();
+    await page.getByRole('alert').filter({hasText:'Synthetic broadcast validation error'}).waitFor();
+    assert.equal(channels.length,0,'Rejected broadcasts must not create a channel');
+    await button('Create Broadcast Channel').click();
+    await page.getByRole('heading',{name:'Broadcast: My Panvel Builders'}).waitFor();
     await page.getByText('2 / 1,000 contacts').waitFor();
     assert.equal(channels.length,1,'Only the user-created channel exists');
     assert.equal(importCalls,1);
+    assert(channels[0].contacts.has('+919876543210'),'vCard telephone URI must retain the contact');
     await button('Start Messaging').click();
     await page.getByText('Live sending is currently paused by backend release policy',{exact:false}).waitFor();
     await button('Cancel').click();
@@ -293,12 +358,12 @@ try {
     await page.getByLabel('Channel Name').fill('Second Custom Channel');
     await page.getByLabel('Channel contact file').setInputFiles({
       name:'second.csv',mimeType:'text/csv',
-      buffer:Buffer.from('phone,name\n+919876543212,Three Builder\n')
+      buffer:Buffer.from('name,mobile\n"Three, Builder",+919876543212\n"Duplicate",+919876543212\n"Invalid",abc\n')
     });
-    await button('Create Channel & Import 1 Contacts').click();
-    await page.getByRole('heading',{name:'Step 2 — Channel Created: Second Custom Channel → Start Messaging'}).waitFor();
+    await button('Create Broadcast Channel').click();
+    await page.getByRole('heading',{name:'Broadcast: Second Custom Channel'}).waitFor();
     assert.equal(channels.length,2,'Multiple user-created channels are supported');
-    await adminNav('Approval Queue').click();
+    await goAdmin('Approval Queue');
     await button('users').click();await page.getByText('Previous workspace record',{exact:true}).waitFor();
     delayPlants=true;await button('orders').click();await page.getByRole('status').filter({hasText:'Loading records'}).waitFor();
     assert.equal(await page.getByText('Previous workspace record',{exact:true}).count(),0);
@@ -309,6 +374,7 @@ try {
     plantFails=false;await button('Retry loading records').click();await page.getByText('No records on this page.',{exact:true}).waitFor();
     assert.equal(await button('Retry loading records').count(),0);
     await button('Plant Owner approvals and access').click();await page.getByText('Previous account plant · TEST-001',{exact:true}).waitFor();
+    assert.equal(await page.getByText('No records on this page.',{exact:true}).count(),0,'Only the active approval workflow is displayed');
     await page.getByRole('heading',{name:'Registration Test Concrete · TMRMC-REG-TEST'}).waitFor();
     await page.getByLabel('Registered Plant Owner account ID',{exact:true}).fill('previous-account-id');
     await page.getByLabel('Reason for privileged change',{exact:true}).fill('Unsent private account reason');
@@ -326,7 +392,7 @@ try {
     assert.equal(await page.getByText('Second Custom Channel',{exact:true}).count(),0);
     assert.equal(await page.getByRole('heading',{name:/Step 2 — Channel Created:/}).count(),0);
     assert.equal(await button('Close plant record').count(),0);
-    await adminNav('Approval Queue').click();
+    await goAdmin('Approval Queue');
     await button('Plant Owner approvals and access').click();
     for(const label of ['Registered Plant Owner account ID','Reason for privileged change'])assert.equal(await page.getByLabel(label,{exact:true}).inputValue(),'');
     assert.deepEqual(errors,[]);await context.close();
