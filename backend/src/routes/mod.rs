@@ -165,6 +165,10 @@ pub fn build_app_router(state: AppState) -> Router {
             get(admin_governance::marketing_overview),
         )
         .route(
+            "/api/control-center/marketing/broadcasts",
+            post(admin_governance::create_broadcast),
+        )
+        .route(
             "/api/control-center/marketing/segments",
             post(admin_governance::create_segment),
         )

@@ -124,6 +124,14 @@ try {
       }
       if(path==='/api/control-center/marketing/campaigns/synthetic-campaign/launch')
         throw Error('Production campaign launch must not be exposed while the worker is disabled');
+      if(path==='/api/control-center/marketing/broadcasts' && route.request().method()==='POST'){
+        const {name,contacts,recipient_permission_confirmed}=route.request().postDataJSON();
+        assert(name.length>=3&&recipient_permission_confirmed===true&&contacts.length>0&&contacts.length<=1000);
+        const channel={id:'channel-'+(channels.length+1),name,contacts:new Set()};
+        for(const item of contacts){assert(item.phone&&item.name!==undefined);channel.contacts.add(item.phone);importedPhones.add(item.phone);}
+        channels.push(channel);importCalls++;
+        return reply({success:true,id:channel.id,channel_members:channel.contacts.size,ready:channel.contacts.size});
+      }
       if(path==='/api/control-center/marketing/segments' && route.request().method()==='POST'){
         const {name,reason}=route.request().postDataJSON();
         assert(name.length>=3 && reason.length>=10);
@@ -322,15 +330,15 @@ try {
     await page.getByText('Not verified or expired').waitFor();
     await goAdmin('Marketing CRM');
     assert.equal(await button('Open Marketing CRM').count(),0,'Marketing opens directly');
-    await page.getByText('No channels created yet. Use Step 1 above to create your first channel and import a .vcf file.').waitFor();
+    await page.getByText('No broadcasts yet. Create a channel using CSV or VCF above.').waitFor();
     assert.equal(await page.getByLabel('Fresh 6-Digit MFA Code').count(),0,'Fresh 6-Digit MFA Code must be removed from Marketing CRM');
     await page.getByLabel('Channel Name').fill('My Panvel Builders');
     await page.getByLabel('Channel contact file').setInputFiles({
       name:'my_contacts.vcf',mimeType:'text/vcard',
       buffer:Buffer.from('BEGIN:VCARD\nVERSION:3.0\nFN:One Builder\nTEL:+919876543210\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Two Builder\nTEL:+919876543211\nEND:VCARD\n')
     });
-    await button('Create Channel & Import 2 Contacts').click();
-    await page.getByRole('heading',{name:'Step 2 — Channel Created: My Panvel Builders → Start Messaging'}).waitFor();
+    await button('Create Broadcast Channel').click();
+    await page.getByRole('heading',{name:'Broadcast: My Panvel Builders'}).waitFor();
     await page.getByText('2 / 1,000 contacts').waitFor();
     assert.equal(channels.length,1,'Only the user-created channel exists');
     assert.equal(importCalls,1);
@@ -342,10 +350,10 @@ try {
     await page.getByLabel('Channel Name').fill('Second Custom Channel');
     await page.getByLabel('Channel contact file').setInputFiles({
       name:'second.csv',mimeType:'text/csv',
-      buffer:Buffer.from('phone,name\n+919876543212,Three Builder\n')
+      buffer:Buffer.from('name,mobile\n"Three, Builder",+919876543212\n"Duplicate",+919876543212\n"Invalid",abc\n')
     });
-    await button('Create Channel & Import 1 Contacts').click();
-    await page.getByRole('heading',{name:'Step 2 — Channel Created: Second Custom Channel → Start Messaging'}).waitFor();
+    await button('Create Broadcast Channel').click();
+    await page.getByRole('heading',{name:'Broadcast: Second Custom Channel'}).waitFor();
     assert.equal(channels.length,2,'Multiple user-created channels are supported');
     await goAdmin('Approval Queue');
     await button('users').click();await page.getByText('Previous workspace record',{exact:true}).waitFor();

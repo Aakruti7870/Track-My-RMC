@@ -314,7 +314,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [marketing,setMarketing]=useState<MarketingStats|null>(null);
   const [marketingError,setMarketingError]=useState('');
   const [marketingSegment,setMarketingSegment]=useState('');
-  const [marketingCampaign,setMarketingCampaign]=useState('');
   const [marketingTemplate,setMarketingTemplate]=useState('');
   const [marketingTemplates,setMarketingTemplates]=useState<Array<{name:string;language?:string;category?:string}>>([]);
   const [marketingBusy,setMarketingBusy]=useState(false);
@@ -707,7 +706,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       setMarketingError('Select or enter an approved Meta WhatsApp template identifier.');
       return;
     }
-    const title = (marketingCampaign.trim() || `${channel.name} Broadcast`).slice(0, 120);
+    const title = `${channel.name} Broadcast`.slice(0, 100);
     const autoReason = `Start WhatsApp channel messaging for ${channel.name} using template ${tpl}`;
     setMarketingBusy(true);setMarketingError('');setNotice('');
     try{
@@ -729,7 +728,6 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       } else {
         setNotice(`Campaign "${title}" created & Meta template verified. Live sending is currently paused by backend release policy (ADMIN_MARKETING_SEND_ENABLED).`);
       }
-      setMarketingCampaign('');
       await loadMarketing();
     }catch(e){setMarketingError(errorMessage(e));}
     finally{setMarketingBusy(false);}
@@ -2085,7 +2083,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
 
                     <section aria-label="Your marketing channels" style={{marginTop:16}}>
                       <h3 style={{fontSize:17,margin:'0 0 8px'}}>Your Channels</h3>
-                      {!marketing.segments.length&&<p style={{fontSize:13,color:'var(--tm-muted)'}}>No channels created yet. Use Step 1 above to create your first channel and import a .vcf file.</p>}
+                      {!marketing.segments.length&&<p style={{fontSize:13,color:'var(--tm-muted)'}}>No broadcasts yet. Create a channel using CSV or VCF above.</p>}
                       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,200px),1fr))',gap:9}}>
                         {marketing.segments.map(channel=><article key={channel.id}
                           style={{padding:12,borderRadius:9,border:'1px solid '+(marketingSegment===channel.id?'var(--tm-orange-action)':'var(--tm-border)'),
@@ -2110,10 +2108,10 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                           style={{marginTop:16,padding:14,border:'1px solid var(--tm-orange-action)',borderRadius:12,background:'var(--tm-raised)',display:'grid',gap:10}}>
                           <div>
                             <h3 style={{fontSize:17,margin:0}}>
-                              Step 2 — Channel Created: {activeChannel.name} → Start Messaging
+                              Broadcast: {activeChannel.name}
                             </h3>
                             <p style={{fontSize:12,color:'var(--tm-muted)',margin:'4px 0 0'}}>
-                              {activeChannel.members} contacts ready to message. Any contact who replies <code>STOP</code> is automatically blocked.
+                              {activeChannel.members} contacts in this channel. STOP opt-outs are automatically excluded from sending.
                             </p>
                           </div>
                           {marketingTemplates.length>0 && (
@@ -2127,23 +2125,14 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                               </select>
                             </label>
                           )}
-                          <label style={{fontSize:12}}>WhatsApp template identifier
-                            <input aria-label="WhatsApp template identifier" value={marketingTemplate} maxLength={120}
-                              onChange={e=>setMarketingTemplate(e.target.value)}
-                              style={inputStyle} placeholder="e.g. rmc_app_promo" disabled={marketingBusy}/>
-                          </label>
-                          <label style={{fontSize:12}}>Campaign title (optional)
-                            <input aria-label="Campaign title" value={marketingCampaign} maxLength={120}
-                              onChange={e=>setMarketingCampaign(e.target.value)}
-                              style={inputStyle} placeholder={`${activeChannel.name} Broadcast`} disabled={marketingBusy}/>
-                          </label>
-                          <button type="button" disabled={marketingBusy||!marketingTemplate.trim()||activeChannel.members===0}
+                          {!marketingTemplates.length&&<p role="status" style={{fontSize:12,margin:0}}>No approved WhatsApp template available. Refresh marketing data after template approval.</p>}
+                          <button type="button" disabled={marketingBusy||!marketingTemplates.some(t=>t.name===marketingTemplate)||activeChannel.members===0}
                             onClick={()=>void startChannelMessaging()} style={{...buttonStyle,marginTop:2}}>
                             {marketingBusy ? 'Starting Messaging…' : 'Start Messaging'}
                           </button>
                           {!marketing.send_enabled && (
                             <p style={{fontSize:12,color:'var(--tm-warning-text)',margin:0}}>
-                              Note: Live broadcast worker is currently paused by release policy (<code>ADMIN_MARKETING_SEND_ENABLED</code>); clicking Start Messaging will create and verify your template campaign.
+                              Live delivery is paused. Start Messaging prepares a campaign only. Meta delivery charges may apply when sending is enabled.
                             </p>
                           )}
                         </section>
