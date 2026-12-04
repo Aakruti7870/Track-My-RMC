@@ -438,6 +438,64 @@ pub async fn get_staff_collection(
     ))
 }
 
+/// Cross-role read-only pilot. Reuse the fixed collection SQL but never expose
+/// the ordinary role-dependent mutation links. The scope CTE rechecks the
+/// active assignment, owner, MFA and exact module in the same data query.
+pub async fn get_adaptive_collection(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(kind): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    use super::staff_adaptive_workspace as adaptive;
+    let module = adaptive::collection_module(&kind)
+        .ok_or_else(|| AppError::Forbidden("Unsupported adaptive workspace collection".into()))?;
+    let workspace = adaptive::effective(&state.db, &auth_user).await?;
+    if workspace.is_none() {
+        return Err(AppError::Forbidden("Active adaptive workspace required".into()));
+    }
+    let (title, empty) = collection_policy(&kind, "plant_owner")
+        .ok_or_else(|| AppError::NotFound("Unknown collection".into()))?;
+    let query = format!(
+        "WITH scope AS (SELECT w.plant_id AS id {} AND $3=ANY(w.modules)) {}",
+        adaptive::ACTIVE_SCOPE,
+        collection_sql(&kind).ok_or_else(|| AppError::NotFound("Unknown collection".into()))?
+    );
+    // A stale or forged route cannot recover unallocated records: the CTE
+    // selects no plant unless the exact server-side grant is still effective.
+    let permitted: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 {} AND $3=ANY(w.modules))",
+        adaptive::ACTIVE_SCOPE
+    ))
+    .bind(auth_user.user_id)
+    .bind(&auth_user.role)
+    .bind(module)
+    .fetch_one(&state.db)
+    .await?;
+    if !permitted {
+        return Err(AppError::Forbidden("Module not allocated to this workspace".into()));
+    }
+    let rows = sqlx::query(&query)
+        .bind(auth_user.user_id)
+        .bind(&auth_user.role)
+        .bind(module)
+        .fetch_all(&state.db)
+        .await?;
+    let items: Vec<Value> = rows.iter().map(|row| {
+        json!({
+            "id":row.get::<String,_>("id"),
+            "icon":row.get::<String,_>("icon"),
+            "primary":row.get::<String,_>("primary_text"),
+            "secondary":row.get::<Option<String>,_>("secondary_text"),
+            "meta":row.get::<Option<String>,_>("meta_text"),
+            "badge":row.get::<String,_>("badge"),
+            "badge_status":row.get::<String,_>("badge_status"),
+            "nav":null,
+            "actions":[]
+        })
+    }).collect();
+    Ok(Json(json!({"title":title,"empty":empty,"items":items,"success":true})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

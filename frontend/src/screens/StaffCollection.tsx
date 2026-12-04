@@ -110,13 +110,13 @@ function ItemRow({ item, onAction, onPress, symbol, orderStatus }: { orderStatus
   );
 }
 
-export function StaffCollection({ kind, embedded = false, limit, onItemPress }: { kind: string; embedded?: boolean; limit?: number; onItemPress?: (item: StaffItem) => void }) {
+export function StaffCollection({ kind, embedded = false, limit, onItemPress, adaptive = false }: { kind: string; embedded?: boolean; limit?: number; onItemPress?: (item: StaffItem) => void; adaptive?: boolean }) {
   const { colors } = useTheme();
   const { token } = useAuth();
   const router = useRouter();
   const toast = useToast();
   const insets = useSafeAreaInsets();
-  const { data, loading, error, refetch, reload } = useGet<CollectionData>(`/staff/collection/${kind}`);
+  const { data, loading, error, refetch, reload } = useGet<CollectionData>(adaptive ? `/staff/adaptive-workspace/collection/${kind}` : `/staff/collection/${kind}`);
   useFocusEffect(useCallback(() => { void refetch(); }, [refetch]));
 
   const [modal, setModal] = useState<{ item?: StaffItem; action?: StaffAction; create?: CreateDef } | null>(null);
@@ -129,7 +129,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress }: 
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
 
-  const allItems = data?.items ?? EMPTY_ITEMS;
+  const allItems = useMemo(() => adaptive ? (error || loading ? EMPTY_ITEMS : (data?.items ?? EMPTY_ITEMS).map(item=>({...item,nav:null,actions:[]}))) : data?.items ?? EMPTY_ITEMS, [adaptive,error,loading,data]);
   const badges = useMemo(() => {
     const seen = new Set<string>();
     allItems.forEach((i) => i.badge && seen.add(i.badge));
@@ -222,7 +222,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress }: 
 
   const body = (
     <>
-      {embedded && error && !data ? <ErrorView message={error} onRetry={reload} /> : loading && !data ? (
+      {embedded && error && (!data || adaptive) ? <ErrorView message={error} onRetry={reload} /> : loading && !data ? (
         <View style={{ gap: spacing.md }}>
           <Skeleton height={70} style={{ borderRadius: radius.lg }} />
           <Skeleton height={70} style={{ borderRadius: radius.lg }} />
@@ -299,7 +299,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress }: 
     </Modal>
   );
 
-  if (embedded) return <>{body}{modalUI}</>;
+  if (embedded) return <>{body}{adaptive ? null : modalUI}</>;
 
   return (
     <View testID={`staff-collection-${kind}`} style={{ flex: 1, backgroundColor: colors.surface }}>

@@ -1,12 +1,56 @@
-# Adaptive Staff Workspace — phase 1: planning (not active)
-The existing 11 mobile login categories, staff slot lifecycle and authentication stay unchanged.
-Central Admin → Plant Master → Open plant record → Staff Configuration supports per-plant draft selection, planned or eligible existing employees, a suggested 1–20-workspace allocation, and manual module assignment. Saving is audited and versioned; duplicate modules and linked identities are rejected. Planned emails do not register accounts. Standard remains the only effective mode. No public login change or new grants are introduced.
- 
-## Release gates for activation
-- Reconcile all existing dedicated-role and combined assignments with atomic reservations, including employee lifecycle and pre-existing module overrides.
-- Build an explicit endpoint/action/plant authorization matrix. Existing role ceilings alone are not endpoint permission coverage. Never add a generic multi-role bypass to check_role.
-- Implement verified effective workspace metadata, routing after MFA, session restoration, refresh, direct/deep-link guards, and stale policy revocation.
-- Reuse existing module UI/components; ensure operation-specific permissions, segregation of duties, no self-approval, immutable audit, attendance/payroll continuity.
-- Add a separate activation endpoint, requiring fresh actual step-up, validated current employee and module coverage, version checks, transactional session revocation, and safe rollback.
-- Provide onboarding integration after registration and secure Central Admin staff invitations; the current Plant Master is read-only for staff identity management.
-- Execute PostgreSQL, Rust, Android/web browser, and production-like acceptance tests for both modes before enabling any live changes.
+# Adaptive staff workspace — Phase 2: read-only multi-role pilot
+
+The existing public login categories, canonical user roles, email OTP/TOTP MFA,
+single-session policy, role ceilings, owner module grants, and workforce identity
+remain unchanged. No new public role, role picker, or generic authorization bypass.
+
+## Central Admin flow
+
+1. Plant Master → Open an active, approved plant → Staff Configuration.
+2. Choose Standard or Multi-role, allocate modules, link employees, save a draft.
+3. For a planned work email, save the draft and select Register saved work email.
+   Provide the person's full name, an available existing staff role and audit
+   reason. Registration and linking commit atomically through the existing
+   seven-day pending invitation workflow. This registers the email; it does not
+   send a separate invitation email. Employee verifies their approved work email
+   and completes existing authenticator MFA to claim the assignment.
+4. For read-only activation, allocate only supported modules, link distinct
+   verified active staff, save, record the owner's authorization and reason.
+   An authorized Central Admin session created within 15 minutes is required.
+   If older, sign in again using the existing login; no extra OTP field or role
+   is introduced. Activation is transactional and version-checked.
+5. The next normal sign-in or session restoration obtains server-owned metadata
+   from /me and routes to the adaptive workspace. Standard duties remain
+   available, using existing authorization. Attendance remains one employee's
+   existing check-in/out. Deactivation restores the original landing route.
+
+## Supported activation scope
+
+Six explicitly allowlisted read-only grants: Dispatch Queue, Production Queue,
+Quality Register, Fleet Availability, Material Inventory, Billing & Ledger.
+Billing exposes existing invoice and ledger collections. Activate only with
+the plant owner's actual authorization, recorded by the Central Admin.
+The other fourteen modules can be planned but cannot yet be activated.
+Cross-role writes, approvals, payment actions, employee management, driver
+personal data and KYC are intentionally NOT granted. Existing role-specific
+write access is neither widened nor reduced. A compact workspace does not
+replace or remove other standard staff assignments.
+
+The read endpoint checks the current canonical staff identity, exact plant,
+assignment generation, active owner, approved listing, verified email, enabled
+MFA and module allocation inside the query's plant scope. It emits no mutation
+links. Activation/deactivation revokes affected sessions and refresh tokens,
+and consumes outstanding MFA challenges. Lifecycle, owner/plant changes and
+MFA removal invalidate saved active grants rather than restoring stale access.
+Draft changes never silently alter a live allocation.
+
+## Remaining release gates
+
+- Confirm all CI jobs on the exact PR and post-merge commit; verify real
+  email/MFA, Android and web in staging before using with real employees.
+- Implement explicit endpoint/action authorization for cross-role mutations,
+  permissions, segregation of duties and no self-approval. Do not loosen
+  canonical role checks globally. Review owner approval provenance and audit.
+- Extend the remaining fourteen module contracts and activation support only
+  after isolated cross-plant and lifecycle tests. Full operational multi-role
+  access is NOT delivered by this pilot.

@@ -59,7 +59,7 @@ function signedInRoute(user: Me): Href {
   if (user.mfa_configured && !user.mfa_enabled && user.role !== "customer" && user.role !== "driver") {
     return "/mfa-setup";
   }
-  return roleRouteFor(user.role) as Href;
+  return roleRouteFor(user.role, user.adaptive_workspace) as Href;
 }
 
 const validEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
@@ -784,7 +784,7 @@ export default function LoginScreen() {
                       onPress={async () => {
                         try {
                           const me = await demoLogin(item.role);
-                          router.replace(roleRouteFor(me.role) as any);
+                          router.replace(roleRouteFor(me.role, me.adaptive_workspace) as any);
                         } catch (e: any) {
                           setError(friendlyLoginError(e, "Demo login is unavailable"));
                         }

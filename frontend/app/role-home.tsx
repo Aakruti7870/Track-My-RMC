@@ -7,7 +7,7 @@ import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth/AuthContext";
-import { ROLE_ROUTES } from "@/src/auth/roleRoutes";
+import { ROLE_ROUTES, roleRouteFor } from "@/src/auth/roleRoutes";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { AppText } from "@/src/components/ui/AppText";
 import { Card } from "@/src/components/ui/Card";
@@ -40,7 +40,7 @@ export default function RoleHome() {
   // Route authenticated users into their actual role workspace. This route must
   // never render the old "dashboard is on the way" placeholder.
   const roleHome = ROLE_ROUTES[user.role as keyof typeof ROLE_ROUTES];
-  if (roleHome) return <Redirect href={roleHome} />;
+  if (roleHome) return <Redirect href={roleRouteFor(user.role, user.adaptive_workspace) as any} />;
 
   const tabs = NAV_BLUEPRINT[user.role] || ["Home", "More"];
 
