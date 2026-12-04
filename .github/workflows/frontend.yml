@@ -80,6 +80,8 @@ jobs:
         run: node --test scripts/test-theme-legibility.cjs
       - name: Expo Doctor
         run: npm run doctor
+      - name: Verify Expo tar extraction compatibility and checksum
+        run: node --test scripts/test-expo-tar.cjs
       - name: Verify generated Android Maps manifest with a test-only key
         env:
           GOOGLE_MAPS_ANDROID_KEY: "test-only-android-maps-key-do-not-deploy"

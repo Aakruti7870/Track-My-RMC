@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-import yaml
+from ruamel.yaml import YAML
 
 RULES_REV = "a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2"
 GROUPS = {
@@ -75,7 +75,7 @@ def load_rules(group, upstream):
                 continue
             if group != "actions" and "security" not in file.relative_to(root).parts:
                 continue
-            data = yaml.safe_load(file.read_text(encoding="utf-8"))
+            data = YAML(typ="safe").load(file.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
                 continue
             for rule in data["rules"]:
