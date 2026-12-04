@@ -45,13 +45,18 @@ fn validate(input: &mut SaveDraft) -> Result<(), AppError> {
         return Err(invalid("Select between one and twenty planned workspaces"));
     }
     if input.requested_mode == "STANDARD" && !input.assignments.is_empty() {
-        return Err(invalid("Standard mode must not include combined assignments"));
+        return Err(invalid(
+            "Standard mode must not include combined assignments",
+        ));
     }
     let (mut users, mut emails, mut modules) = (HashSet::new(), HashSet::new(), HashSet::new());
     for a in &mut input.assignments {
         a.label = a.label.trim().to_owned();
         a.planned_email = a.planned_email.trim().to_ascii_lowercase();
-        if a.label.is_empty() || a.label.chars().count() > 80 || a.label.chars().any(char::is_control) {
+        if a.label.is_empty()
+            || a.label.chars().count() > 80
+            || a.label.chars().any(char::is_control)
+        {
             return Err(invalid("Provide a workspace name of 1–80 characters"));
         }
         if let Some(id) = a.staff_user_id {
@@ -107,11 +112,10 @@ pub async fn get_draft(
     Path(plant): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
     require_admin(&admin)?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rmc_plants WHERE id=$1)")
-            .bind(plant)
-            .fetch_one(&state.db)
-            .await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rmc_plants WHERE id=$1)")
+        .bind(plant)
+        .fetch_one(&state.db)
+        .await?;
     if !exists {
         return Err(AppError::NotFound("Plant not found".into()));
     }
@@ -141,7 +145,9 @@ pub async fn save_draft(
             .fetch_optional(&mut *tx)
             .await?;
     if active != Some(true) {
-        return Err(AppError::Conflict("Select an active registered plant".into()));
+        return Err(AppError::Conflict(
+            "Select an active registered plant".into(),
+        ));
     }
     let authorized: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM control_center_access a JOIN control_center_sessions s ON s.user_id=a.user_id JOIN users u ON u.id=a.user_id WHERE a.user_id=$1 AND a.approved AND u.is_active AND u.role='central_admin' AND s.token_hash=$2 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND ARRAY['plant.view','user.view','plant_owners.manage']::text[] <@ a.permissions)",
@@ -155,12 +161,11 @@ pub async fn save_draft(
             "Current Central Admin permission required".into(),
         ));
     }
-    let current: Option<i64> = sqlx::query_scalar(
-        "SELECT version FROM plant_staff_workspace_drafts WHERE plant_id=$1",
-    )
-    .bind(plant)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let current: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM plant_staff_workspace_drafts WHERE plant_id=$1")
+            .bind(plant)
+            .fetch_optional(&mut *tx)
+            .await?;
     if current.unwrap_or(0) != input.version {
         return Err(AppError::Conflict(
             "Configuration changed. Reload before editing".into(),
