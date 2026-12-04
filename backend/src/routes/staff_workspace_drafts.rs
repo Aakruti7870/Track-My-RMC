@@ -124,7 +124,11 @@ async fn describe(
     .await?;
     let mut data = response(version, mode, assignments);
     data["active_workspaces"] = json!(active);
-    data["effective_mode"] = json!(if active > 0 { "MULTI_ROLE_READ_ONLY" } else { "STANDARD" });
+    data["effective_mode"] = json!(if active > 0 {
+        "MULTI_ROLE_READ_ONLY"
+    } else {
+        "STANDARD"
+    });
     Ok(Json(data))
 }
 
@@ -259,7 +263,8 @@ pub(crate) async fn lock_admin(
     .await?;
     if allowed.is_none() {
         return Err(AppError::Forbidden(
-            "An authorized admin MFA session is required; sign in again for sensitive changes".into(),
+            "An authorized admin MFA session is required; sign in again for sensitive changes"
+                .into(),
         ));
     }
     Ok(())
@@ -278,7 +283,8 @@ pub(crate) async fn lock_plant(
     .bind(plant)
     .fetch_optional(&mut **tx)
     .await?;
-    owner.ok_or_else(|| AppError::Conflict("An active approved plant and owner are required".into()))
+    owner
+        .ok_or_else(|| AppError::Conflict("An active approved plant and owner are required".into()))
 }
 
 pub(crate) async fn locked_draft(
@@ -296,7 +302,9 @@ pub(crate) async fn locked_draft(
     let (current, mode, data) =
         row.ok_or_else(|| AppError::Conflict("Save the configuration draft first".into()))?;
     if current != version {
-        return Err(AppError::Conflict("Configuration changed. Reload before editing".into()));
+        return Err(AppError::Conflict(
+            "Configuration changed. Reload before editing".into(),
+        ));
     }
     let assignments = serde_json::from_value(data)
         .map_err(|_| AppError::InternalError("Invalid saved workspace draft".into()))?;
@@ -318,10 +326,13 @@ pub async fn register_planned(
     if mode != "MULTI_ROLE" {
         return Err(AppError::Conflict("Select a multi-role draft".into()));
     }
-    let assignment = assignments.get_mut(body.index)
+    let assignment = assignments
+        .get_mut(body.index)
         .ok_or_else(|| AppError::BadRequest("Unknown workspace".into()))?;
     if assignment.staff_user_id.is_some() || assignment.planned_email.is_empty() {
-        return Err(AppError::Conflict("Save an unregistered planned email first".into()));
+        return Err(AppError::Conflict(
+            "Save an unregistered planned email first".into(),
+        ));
     }
     let Json(invited) = super::staff_lifecycle::invite_in_tx(
         &mut tx,
@@ -340,7 +351,9 @@ pub async fn register_planned(
         .map_err(|_| AppError::InternalError("Invitation returned no employee".into()))?;
     assignment.staff_user_id = Some(staff);
     assignment.planned_email.clear();
-    let next = body.version.checked_add(1)
+    let next = body
+        .version
+        .checked_add(1)
         .ok_or_else(|| AppError::Conflict("Version limit reached".into()))?;
     let assignments = serde_json::to_value(assignments)
         .map_err(|_| AppError::InternalError("Cannot serialize draft".into()))?;
@@ -348,17 +361,25 @@ pub async fn register_planned(
         "UPDATE plant_staff_workspace_drafts SET version=$2,assignments=$3,updated_by=$4,
         updated_at=clock_timestamp() WHERE plant_id=$1",
     )
-    .bind(plant).bind(next).bind(&assignments).bind(admin.user_id)
-    .execute(&mut *tx).await?;
+    .bind(plant)
+    .bind(next)
+    .bind(&assignments)
+    .bind(admin.user_id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
         VALUES($1,'control_center.staff_workspace_register','rmc_plant',$2,$3)",
     )
-    .bind(admin.user_id).bind(plant.to_string())
+    .bind(admin.user_id)
+    .bind(plant.to_string())
     .bind(json!({"version":next,"staff_user_id":staff,"reason":body.reason}))
-    .execute(&mut *tx).await?;
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(Json(json!({"version":next,"staff_user_id":staff,"status":"PENDING"})))
+    Ok(Json(
+        json!({"version":next,"staff_user_id":staff,"status":"PENDING"}),
+    ))
 }
 
 #[cfg(test)]

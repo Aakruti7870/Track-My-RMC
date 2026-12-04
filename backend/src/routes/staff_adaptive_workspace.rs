@@ -1,8 +1,15 @@
 //! First activation stage: explicit cross-role read-only collection access.
 //! Never converts a staff account into an owner/admin or bypasses check_role.
 use super::{staff_lifecycle, staff_workspace_drafts as drafts};
-use crate::{auth::{control_center::WebAdmin, AuthUser}, error::AppError, state::AppState};
-use axum::{extract::{Path, State}, Json};
+use crate::{
+    auth::{control_center::WebAdmin, AuthUser},
+    error::AppError,
+    state::AppState,
+};
+use axum::{
+    extract::{Path, State},
+    Json,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -10,8 +17,12 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 pub const SUPPORTED: [&str; 6] = [
-    "dispatch_queue", "production_queue", "quality_register",
-    "fleet_availability", "material_inventory", "billing_ledger",
+    "dispatch_queue",
+    "production_queue",
+    "quality_register",
+    "fleet_availability",
+    "material_inventory",
+    "billing_ledger",
 ];
 
 pub(crate) fn collection_module(kind: &str) -> Option<&'static str> {
@@ -61,9 +72,8 @@ pub async fn effective(
     if !staff_lifecycle::ROLES.contains(&user.role.as_str()) {
         return Ok(None);
     }
-    let query = format!(
-        "SELECT w.plant_id,w.label,w.draft_version AS version,w.modules {ACTIVE_SCOPE}"
-    );
+    let query =
+        format!("SELECT w.plant_id,w.label,w.draft_version AS version,w.modules {ACTIVE_SCOPE}");
     Ok(sqlx::query_as(&query)
         .bind(user.user_id)
         .bind(&user.role)
@@ -82,32 +92,39 @@ pub struct Activate {
 
 fn validate_allocation(assignments: &[drafts::Assignment]) -> Result<(), AppError> {
     if assignments.is_empty() || assignments.len() > SUPPORTED.len() {
-        return Err(AppError::Conflict("Allocate one or more supported read-only modules".into()));
+        return Err(AppError::Conflict(
+            "Allocate one or more supported read-only modules".into(),
+        ));
     }
     let mut users = HashSet::new();
     let mut modules = HashSet::new();
     for a in assignments {
-        let id = a.staff_user_id.ok_or_else(|| AppError::Conflict("Register and link all employees first".into()))?;
+        let id = a
+            .staff_user_id
+            .ok_or_else(|| AppError::Conflict("Register and link all employees first".into()))?;
         if !users.insert(id) || !a.planned_email.is_empty() || a.modules.is_empty() {
-            return Err(AppError::Conflict("Link one unique employee and at least one module to every workspace".into()));
+            return Err(AppError::Conflict(
+                "Link one unique employee and at least one module to every workspace".into(),
+            ));
         }
         for key in &a.modules {
             if !SUPPORTED.contains(&key.as_str()) || !modules.insert(key) {
-                return Err(AppError::Conflict("Activation accepts unique supported read-only modules only".into()));
+                return Err(AppError::Conflict(
+                    "Activation accepts unique supported read-only modules only".into(),
+                ));
             }
         }
     }
     Ok(())
 }
 
-async fn revoke_sessions(
-    tx: &mut Transaction<'_, Postgres>,
-    user: Uuid,
-) -> Result<(), AppError> {
+async fn revoke_sessions(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<(), AppError> {
     sqlx::query("UPDATE users SET active_session_jti=NULL,auth_revoked_at=clock_timestamp(),updated_at=NOW() WHERE id=$1")
         .bind(user).execute(&mut **tx).await?;
     sqlx::query("DELETE FROM account_refresh_tokens WHERE user_id=$1")
-        .bind(user).execute(&mut **tx).await?;
+        .bind(user)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query("UPDATE staff_mfa_challenges SET consumed_at=clock_timestamp() WHERE user_id=$1 AND consumed_at IS NULL")
         .bind(user).execute(&mut **tx).await?;
     Ok(())
@@ -121,10 +138,14 @@ pub async fn set_activation(
 ) -> Result<Json<Value>, AppError> {
     let reason = body.reason.trim();
     if !(10..=500).contains(&reason.chars().count()) || body.version < 1 {
-        return Err(AppError::BadRequest("Provide the saved version and a reason of 10–500 characters".into()));
+        return Err(AppError::BadRequest(
+            "Provide the saved version and a reason of 10–500 characters".into(),
+        ));
     }
     if body.enabled && !body.owner_authorized {
-        return Err(AppError::BadRequest("Record the plant owner's authorization before activation".into()));
+        return Err(AppError::BadRequest(
+            "Record the plant owner's authorization before activation".into(),
+        ));
     }
     let mut tx = state.db.begin().await?;
     drafts::lock_admin(&mut tx, &admin, true).await?;
@@ -132,8 +153,11 @@ pub async fn set_activation(
     let owner = if body.enabled {
         Some(drafts::lock_plant(&mut tx, plant).await?)
     } else {
-        let found: Option<Uuid> = sqlx::query_scalar("SELECT id FROM rmc_plants WHERE id=$1 FOR UPDATE")
-            .bind(plant).fetch_optional(&mut *tx).await?;
+        let found: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM rmc_plants WHERE id=$1 FOR UPDATE")
+                .bind(plant)
+                .fetch_optional(&mut *tx)
+                .await?;
         if found.is_none() {
             return Err(AppError::NotFound("Plant not found".into()));
         }
@@ -141,16 +165,23 @@ pub async fn set_activation(
     };
     let (mode, assignments) = drafts::locked_draft(&mut tx, plant, body.version).await?;
     let mut affected: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM plant_staff_adaptive_workspaces WHERE plant_id=$1 ORDER BY user_id"
-    ).bind(plant).fetch_all(&mut *tx).await?;
+        "SELECT user_id FROM plant_staff_adaptive_workspaces WHERE plant_id=$1 ORDER BY user_id",
+    )
+    .bind(plant)
+    .fetch_all(&mut *tx)
+    .await?;
     let mut ready = Vec::new();
     if let Some(owner) = owner {
         if mode != "MULTI_ROLE" {
-            return Err(AppError::Conflict("Save a multi-role configuration before activation".into()));
+            return Err(AppError::Conflict(
+                "Save a multi-role configuration before activation".into(),
+            ));
         }
         validate_allocation(&assignments)?;
         for a in assignments {
-            let user = a.staff_user_id.ok_or_else(|| AppError::Conflict("Employee not linked".into()))?;
+            let user = a
+                .staff_user_id
+                .ok_or_else(|| AppError::Conflict("Employee not linked".into()))?;
             let assignment: Option<Uuid> = sqlx::query_scalar(
                 "SELECT ps.assignment_id FROM plant_staff ps JOIN users u ON u.id=ps.user_id
                 WHERE ps.plant_id=$1 AND ps.user_id=$2 AND u.is_active AND u.role=ps.role
@@ -171,13 +202,25 @@ pub async fn set_activation(
         }
     }
     sqlx::query("DELETE FROM plant_staff_adaptive_workspaces WHERE plant_id=$1")
-        .bind(plant).execute(&mut *tx).await?;
+        .bind(plant)
+        .execute(&mut *tx)
+        .await?;
     for (user, assignment, owner, label, modules) in &ready {
-        sqlx::query("INSERT INTO plant_staff_adaptive_workspaces
+        sqlx::query(
+            "INSERT INTO plant_staff_adaptive_workspaces
             (plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(plant).bind(user).bind(assignment).bind(owner).bind(body.version)
-            .bind(label).bind(modules).bind(admin.user_id).execute(&mut *tx).await?;
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(plant)
+        .bind(user)
+        .bind(assignment)
+        .bind(owner)
+        .bind(body.version)
+        .bind(label)
+        .bind(modules)
+        .bind(admin.user_id)
+        .execute(&mut *tx)
+        .await?;
     }
     affected.sort_unstable();
     affected.dedup();
@@ -185,20 +228,36 @@ pub async fn set_activation(
         revoke_sessions(&mut tx, *user).await?;
     }
     // Bump draft version so two concurrent activation requests cannot both apply.
-    let next = body.version.checked_add(1)
+    let next = body
+        .version
+        .checked_add(1)
         .ok_or_else(|| AppError::Conflict("Version limit reached".into()))?;
-    sqlx::query("UPDATE plant_staff_workspace_drafts SET version=$2,updated_by=$3,
-        updated_at=clock_timestamp() WHERE plant_id=$1")
-        .bind(plant).bind(next).bind(admin.user_id).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
-        VALUES($1,'control_center.staff_workspace_activation','rmc_plant',$2,$3)")
-        .bind(admin.user_id).bind(plant.to_string()).bind(json!({
-            "version":next,"activated_draft_version":body.version,"enabled":body.enabled,
-            "owner_authorized":body.owner_authorized,"reason":reason,
-            "access":"READ_ONLY","affected_users":affected
-        })).execute(&mut *tx).await?;
+    sqlx::query(
+        "UPDATE plant_staff_workspace_drafts SET version=$2,updated_by=$3,
+        updated_at=clock_timestamp() WHERE plant_id=$1",
+    )
+    .bind(plant)
+    .bind(next)
+    .bind(admin.user_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+        VALUES($1,'control_center.staff_workspace_activation','rmc_plant',$2,$3)",
+    )
+    .bind(admin.user_id)
+    .bind(plant.to_string())
+    .bind(json!({
+        "version":next,"activated_draft_version":body.version,"enabled":body.enabled,
+        "owner_authorized":body.owner_authorized,"reason":reason,
+        "access":"READ_ONLY","affected_users":affected
+    }))
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(Json(json!({"success":true,"effective_mode":if body.enabled {"MULTI_ROLE_READ_ONLY"} else {"STANDARD"},"version":next})))
+    Ok(Json(
+        json!({"success":true,"effective_mode":if body.enabled {"MULTI_ROLE_READ_ONLY"} else {"STANDARD"},"version":next}),
+    ))
 }
 
 #[cfg(test)]
@@ -216,12 +275,24 @@ mod tests {
     fn only_explicit_read_only_collections_are_supported() {
         assert_eq!(collection_module("ledger"), Some("billing_ledger"));
         assert_eq!(collection_module("quality"), Some("quality_register"));
-        for kind in ["kyc", "users", "drivers", "incidents", "plants", "payroll", "approve"] {
+        for kind in [
+            "kyc",
+            "users",
+            "drivers",
+            "incidents",
+            "plants",
+            "payroll",
+            "approve",
+        ] {
             assert!(collection_module(kind).is_none());
         }
         assert!(validate_allocation(&[assignment(&SUPPORTED)]).is_ok());
         assert!(validate_allocation(&[assignment(&["payroll"])]).is_err());
-        assert!(validate_allocation(&[assignment(&["dispatch_queue"]),assignment(&["dispatch_queue"])]).is_err());
+        assert!(validate_allocation(&[
+            assignment(&["dispatch_queue"]),
+            assignment(&["dispatch_queue"])
+        ])
+        .is_err());
         let mut pending = assignment(&["dispatch_queue"]);
         pending.staff_user_id = None;
         assert!(validate_allocation(&[pending]).is_err());

@@ -170,8 +170,11 @@ async fn migrations_apply_from_an_empty_database() {
     pool.close().await;
 }
 
-// The SOS migration reads assignment history added by migrations 46 and 47.
-const MIGRATIONS_PENDING_AFTER_RFQ_44: [i64; 6] = [42, 43, 45, 46, 47, 20261119013000];
+// The SOS and adaptive activation migrations depend on assignment history added
+// by migrations 46 and 47. They must remain pending in the legacy fixture.
+const MIGRATIONS_PENDING_AFTER_RFQ_44: [i64; 7] = [
+    42, 43, 45, 46, 47, 20261119013000, 20261205030100,
+];
 
 /// A previous production deployment may have already applied migration 44
 /// before the security PR that introduces 42/43/45 is merged. Prove SQLx can

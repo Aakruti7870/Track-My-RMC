@@ -451,7 +451,9 @@ pub async fn get_adaptive_collection(
         .ok_or_else(|| AppError::Forbidden("Unsupported adaptive workspace collection".into()))?;
     let workspace = adaptive::effective(&state.db, &auth_user).await?;
     if workspace.is_none() {
-        return Err(AppError::Forbidden("Active adaptive workspace required".into()));
+        return Err(AppError::Forbidden(
+            "Active adaptive workspace required".into(),
+        ));
     }
     let (title, empty) = collection_policy(&kind, "plant_owner")
         .ok_or_else(|| AppError::NotFound("Unknown collection".into()))?;
@@ -472,7 +474,9 @@ pub async fn get_adaptive_collection(
     .fetch_one(&state.db)
     .await?;
     if !permitted {
-        return Err(AppError::Forbidden("Module not allocated to this workspace".into()));
+        return Err(AppError::Forbidden(
+            "Module not allocated to this workspace".into(),
+        ));
     }
     let rows = sqlx::query(&query)
         .bind(auth_user.user_id)
@@ -480,20 +484,25 @@ pub async fn get_adaptive_collection(
         .bind(module)
         .fetch_all(&state.db)
         .await?;
-    let items: Vec<Value> = rows.iter().map(|row| {
-        json!({
-            "id":row.get::<String,_>("id"),
-            "icon":row.get::<String,_>("icon"),
-            "primary":row.get::<String,_>("primary_text"),
-            "secondary":row.get::<Option<String>,_>("secondary_text"),
-            "meta":row.get::<Option<String>,_>("meta_text"),
-            "badge":row.get::<String,_>("badge"),
-            "badge_status":row.get::<String,_>("badge_status"),
-            "nav":null,
-            "actions":[]
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "icon":row.get::<String,_>("icon"),
+                "primary":row.get::<String,_>("primary_text"),
+                "secondary":row.get::<Option<String>,_>("secondary_text"),
+                "meta":row.get::<Option<String>,_>("meta_text"),
+                "badge":row.get::<String,_>("badge"),
+                "badge_status":row.get::<String,_>("badge_status"),
+                "nav":null,
+                "actions":[]
+            })
         })
-    }).collect();
-    Ok(Json(json!({"title":title,"empty":empty,"items":items,"success":true})))
+        .collect();
+    Ok(Json(
+        json!({"title":title,"empty":empty,"items":items,"success":true}),
+    ))
 }
 
 #[cfg(test)]

@@ -57,7 +57,8 @@ pub async fn get_me(
     // Do not change MFA policy for any real Plant Staff or owner account.
     let review_fixture =
         crate::services::play_review::is_review_fixture(&state, auth_user.user_id).await?;
-    let adaptive_workspace = super::staff_adaptive_workspace::effective(&state.db, &auth_user).await?;
+    let adaptive_workspace =
+        super::staff_adaptive_workspace::effective(&state.db, &auth_user).await?;
     let role_label = match user_resp.role.as_str() {
         "owner" | "plant_owner" => "Plant Owner".to_string(),
         other => other

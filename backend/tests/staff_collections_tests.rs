@@ -852,7 +852,6 @@ async fn owner_production_view_reflects_operator_write_and_revocation(db: PgPool
     assert_eq!(data["items"][0]["badge_status"], "in_production");
 }
 
-
 #[sqlx::test]
 async fn adaptive_collection_grants_only_explicit_plant_reads_and_never_survives_suspension(
     db: PgPool,
@@ -868,7 +867,10 @@ async fn adaptive_collection_grants_only_explicit_plant_reads_and_never_survives
     sqlx::query("INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id) VALUES('CI','CI',19,73,'APPROVED',$1)")
         .bind(plant).execute(&db).await.unwrap();
     sqlx::query("UPDATE users SET work_email_verified_at=clock_timestamp() WHERE id=$1")
-        .bind(staff).execute(&db).await.unwrap();
+        .bind(staff)
+        .execute(&db)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO user_totp_credentials(user_id,secret_key,is_enabled) VALUES($1,'fixture-only',TRUE)")
         .bind(staff).execute(&db).await.unwrap();
     let assignment: Uuid = sqlx::query_scalar("INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE) RETURNING assignment_id")
@@ -889,15 +891,29 @@ async fn adaptive_collection_grants_only_explicit_plant_reads_and_never_survives
     assert_eq!(items[0]["id"], order.to_string());
     assert!(items[0]["nav"].is_null());
     assert!(items[0]["actions"].as_array().unwrap().is_empty());
-    assert!(trackmyrmc_backend::auth::middleware::check_role(&user(staff, "accountant"), &["dispatcher"]).is_err());
+    assert!(trackmyrmc_backend::auth::middleware::check_role(
+        &user(staff, "accountant"),
+        &["dispatcher"]
+    )
+    .is_err());
     for kind in ["invoices", "quality", "users", "kyc", "drivers"] {
         assert!(matches!(
-            staff_collections::get_adaptive_collection(State(app.clone()), user(staff, "accountant"), Path(kind.into())).await,
+            staff_collections::get_adaptive_collection(
+                State(app.clone()),
+                user(staff, "accountant"),
+                Path(kind.into())
+            )
+            .await,
             Err(AppError::Forbidden(_))
         ));
     }
     assert!(matches!(
-        staff_collections::get_adaptive_collection(State(app.clone()), user(other, "accountant"), Path("dispatch".into())).await,
+        staff_collections::get_adaptive_collection(
+            State(app.clone()),
+            user(other, "accountant"),
+            Path("dispatch".into())
+        )
+        .await,
         Err(AppError::Forbidden(_))
     ));
     sqlx::query("UPDATE plant_staff SET employment_status='SUSPENDED',is_active=FALSE WHERE plant_id=$1 AND user_id=$2")
@@ -905,7 +921,12 @@ async fn adaptive_collection_grants_only_explicit_plant_reads_and_never_survives
     sqlx::query("UPDATE plant_staff SET employment_status='ACTIVE',is_active=TRUE WHERE plant_id=$1 AND user_id=$2")
         .bind(plant).bind(staff).execute(&db).await.unwrap();
     assert!(matches!(
-        staff_collections::get_adaptive_collection(State(app), user(staff, "accountant"), Path("dispatch".into())).await,
+        staff_collections::get_adaptive_collection(
+            State(app),
+            user(staff, "accountant"),
+            Path("dispatch".into())
+        )
+        .await,
         Err(AppError::Forbidden(_))
     ));
 }
