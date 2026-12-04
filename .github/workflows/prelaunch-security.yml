@@ -18,45 +18,59 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  codeql:
-    name: CodeQL (${{ matrix.language }})
+  static-analysis:
+    name: Semgrep CE (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    permissions:
-      contents: read
-      security-events: write
-      actions: read
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - language: rust
-            build-mode: none
-          - language: javascript-typescript
-            build-mode: none
-          - language: actions
-            build-mode: none
+        language: [rust, javascript-typescript, actions]
+    env:
+      SEMGREP_SEND_METRICS: "off"
+      SEMGREP_ENABLE_VERSION_CHECK: "0"
+      SEMGREP_APP_TOKEN: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+      - name: Install pinned Semgrep Community Edition
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/semgrep-venv"
+          "$RUNNER_TEMP/semgrep-venv/bin/python" -m pip install --disable-pip-version-check "semgrep==1.188.0"
+          "$RUNNER_TEMP/semgrep-venv/bin/semgrep" --version
+      - name: Fetch immutable community security rules
+        run: |
+          set -euo pipefail
+          rules="$RUNNER_TEMP/semgrep-rules"
+          git init -q "$rules"
+          git -C "$rules" -c credential.helper= fetch --depth=1 https://github.com/semgrep/semgrep-rules.git a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2
+          git -C "$rules" checkout --detach FETCH_HEAD
+          test "$(git -C "$rules" rev-parse HEAD)" = a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2
+      - name: Verify scanner and enforce private static analysis gate
+        env:
+          SCAN_GROUP: ${{ matrix.language }}
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/semgrep-venv/bin:$PATH"
+          python ops/security/scan-semgrep.py --group "$SCAN_GROUP" --repo "$GITHUB_WORKSPACE" \
+            --rules "$RUNNER_TEMP/semgrep-rules" --report "$RUNNER_TEMP/semgrep-report.json"
+      - name: Upload sanitized static analysis evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
-          queries: security-extended
-      - name: Analyze repository
-        uses: github/codeql-action/analyze@v4
-        with:
-          category: "/language:${{ matrix.language }}"
+          name: semgrep-${{ matrix.language }}
+          path: ${{ runner.temp }}/semgrep-report.json
+          retention-days: 7
+          if-no-files-found: error
 
   secret-history:
     name: Gitleaks (complete Git history; private results)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -154,13 +168,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Enforce staging CloudFormation isolation before the narrow Trivy parser waiver
         run: node ops/staging/verify-isolation.mjs
       - name: Check checked-in IaC and configuration
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .

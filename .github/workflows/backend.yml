@@ -37,12 +37,12 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Validate production deploy script syntax
         run: bash -n ops/aws-deploy-ec2.sh
 
       - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
 
@@ -52,7 +52,7 @@ jobs:
           bash -n ops/release/audit-aws-recovery.sh
 
       - name: Rust Cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: backend
 
@@ -104,7 +104,7 @@ jobs:
 
       - name: Setup Node for actual admin browser regression
         if: success() && matrix.postgres == 18
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Verify staging template isolation
@@ -162,7 +162,7 @@ jobs:
           node admin-web/scripts/verify-mobile-roles.mjs
       - name: Upload synthetic customer acceptance screenshots
         if: always() && matrix.postgres == 18
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: customer-experience-screenshots
           path: artifacts/customer-experience/*.png
