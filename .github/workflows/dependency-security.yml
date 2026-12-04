@@ -42,6 +42,46 @@ jobs:
           cd "${{ matrix.package }}"
           npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-production.json" || true
           node ../ops/security/assess-npm-audit.cjs "$RUNNER_TEMP/npm-audit-${{ matrix.package }}-production.json" production
+      # Temporary read-only remediation diagnostic; the original audits remain mandatory.
+      - name: Resolve candidate patched mobile lockfile
+        if: failure() && matrix.package == 'frontend' && github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          candidate="$(mktemp -d)"
+          cp frontend/package.json frontend/package-lock.json "$candidate/"
+          cp frontend/package-lock.json "$candidate/original-lock.json"
+          cd "$candidate"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          p.overrides = { ...p.overrides, tar: '^8.0.2', 'ws@6': '^6.2.7', 'ws@7': '^7.5.14', 'ws@8': '^8.22.3' };
+          p.resolutions = { ...p.resolutions, tar: '^8.0.2' };
+          fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
+          NODE
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --engine-strict
+          node <<'NODE'
+          const fs = require('node:fs');
+          const old = JSON.parse(fs.readFileSync('original-lock.json', 'utf8'));
+          const updated = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
+          const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          console.log('TMRMC_MANIFEST:' + JSON.stringify(manifest));
+          for (const [key, val] of Object.entries(updated.packages)) {
+            if (JSON.stringify(old.packages[key]) !== JSON.stringify(val)) {
+              console.log('TMRMC_PACKAGE:' + JSON.stringify([key, val]));
+            }
+          }
+          for (const key of Object.keys(old.packages)) {
+            if (!Object.hasOwn(updated.packages, key)) console.log('TMRMC_PACKAGE:' + JSON.stringify([key, null]));
+          }
+          const top = { ...updated };
+          delete top.packages;
+          console.log('TMRMC_LOCK_META:' + JSON.stringify(top));
+          console.log('TMRMC_LOCK_COUNT:' + Object.keys(updated.packages).length);
+          NODE
+          npm audit --audit-level=high --json > candidate-audit.json || true
+          node "$GITHUB_WORKSPACE/ops/security/assess-npm-audit.cjs" candidate-audit.json all
+          npm audit --omit=dev --audit-level=high --json > candidate-production.json || true
+          node "$GITHUB_WORKSPACE/ops/security/assess-npm-audit.cjs" candidate-production.json production
       - name: Upload audit evidence
         if: always()
         uses: actions/upload-artifact@v4
