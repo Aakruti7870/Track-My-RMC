@@ -106,6 +106,7 @@ pub(crate) async fn require_incident_acknowledge(
     let query = format!(
         "SELECT w.draft_version {ACTIVE_SCOPE}
         AND w.plant_id=$3 AND 'incidents.acknowledge'=ANY(w.actions)
+        AND u.role IN ('dispatcher','operator','supervisor','accountant','quality_engineer','fleet_manager','store_manager')
         AND 'incidents'=ANY(w.modules)
         AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
           WHERE g.plant_id=w.plant_id AND g.user_id=w.user_id
