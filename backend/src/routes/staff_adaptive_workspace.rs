@@ -52,6 +52,7 @@ pub(crate) const ACTIVE_SCOPE: &str = r#"
     JOIN plant_staff_adaptive_owner_approvals a ON a.plant_id=w.plant_id
         AND a.draft_version=w.draft_version AND a.user_id=w.user_id
         AND a.owner_id=w.owner_id AND a.assignment_id=w.assignment_id AND a.modules=w.modules
+        AND a.actions=w.actions
     JOIN plant_staff ps ON ps.plant_id=w.plant_id AND ps.user_id=w.user_id
         AND ps.assignment_id=w.assignment_id
     JOIN users u ON u.id=ps.user_id
@@ -76,6 +77,7 @@ pub struct EffectiveWorkspace {
     label: String,
     version: i64,
     modules: Vec<String>,
+    actions: Vec<String>,
 }
 
 pub async fn effective(
@@ -86,12 +88,37 @@ pub async fn effective(
         return Ok(None);
     }
     let query =
-        format!("SELECT w.plant_id,w.label,w.draft_version AS version,w.modules {ACTIVE_SCOPE}");
+        format!("SELECT w.plant_id,w.label,w.draft_version AS version,w.modules,w.actions {ACTIVE_SCOPE}");
     Ok(sqlx::query_as(&query)
         .bind(user.user_id)
         .bind(&user.role)
         .fetch_optional(db)
         .await?)
+}
+
+// The caller holds the business mutation transaction. Lock the exact
+// approval, activation and membership so revocation serializes with the action.
+pub(crate) async fn require_incident_acknowledge(
+    tx: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    plant: Uuid,
+) -> Result<i64, AppError> {
+    let query = format!(
+        "SELECT w.draft_version {ACTIVE_SCOPE}
+        AND w.plant_id=$3 AND 'incidents.acknowledge'=ANY(w.actions)
+        AND 'incidents'=ANY(w.modules)
+        AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
+          WHERE g.plant_id=w.plant_id AND g.user_id=w.user_id
+          AND g.module_key='incidents' AND NOT g.can_edit)
+        FOR SHARE OF w,a,ps,u,p,owner"
+    );
+    sqlx::query_scalar(&query)
+        .bind(user.user_id)
+        .bind(&user.role)
+        .bind(plant)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| AppError::Forbidden("Explicit incident action approval required".into()))
 }
 
 #[derive(Deserialize)]
@@ -118,6 +145,11 @@ fn validate_allocation(assignments: &[drafts::Assignment]) -> Result<(), AppErro
         if !users.insert(id) || !a.planned_email.is_empty() || a.modules.is_empty() {
             return Err(AppError::Conflict(
                 "Link one unique employee and at least one module to every workspace".into(),
+            ));
+        }
+        if !drafts::valid_actions(&a.modules, &a.actions) {
+            return Err(AppError::Conflict(
+                "Unsupported action or missing corresponding module".into(),
             ));
         }
         for key in &a.modules {
@@ -148,6 +180,7 @@ async fn eligible_assignment(
     plant: Uuid,
     user: Uuid,
     modules: &[String],
+    actions: &[String],
 ) -> Result<Uuid, AppError> {
     let assignment: Option<Uuid> = sqlx::query_scalar(
         "SELECT ps.assignment_id FROM plant_staff ps JOIN users u ON u.id=ps.user_id
@@ -159,10 +192,14 @@ async fn eligible_assignment(
         AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
             WHERE g.plant_id=ps.plant_id AND g.user_id=ps.user_id
             AND g.module_key=ANY($3) AND NOT g.can_view)
+        AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
+            WHERE g.plant_id=ps.plant_id AND g.user_id=ps.user_id
+            AND g.module_key='incidents' AND NOT g.can_edit
+            AND 'incidents.acknowledge'=ANY($4))
         AND NOT EXISTS(SELECT 1 FROM plant_staff other WHERE other.user_id=u.id
             AND other.plant_id<>ps.plant_id AND other.removed_at IS NULL)
         FOR UPDATE OF u,ps",
-    ).bind(plant).bind(user).bind(modules)
+    ).bind(plant).bind(user).bind(modules).bind(actions)
         .fetch_optional(&mut **tx).await?;
     assignment.ok_or_else(|| {
         AppError::Conflict(
@@ -268,11 +305,11 @@ pub async fn owner_decision(
             let user = a
                 .staff_user_id
                 .ok_or_else(|| AppError::Conflict("Employee not linked".into()))?;
-            let assignment = eligible_assignment(&mut tx, plant, user, &a.modules).await?;
+            let assignment = eligible_assignment(&mut tx, plant, user, &a.modules, &a.actions).await?;
             sqlx::query(
                 "INSERT INTO plant_staff_adaptive_owner_approvals
-                (plant_id,draft_version,user_id,assignment_id,owner_id,modules)
-                VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+                (plant_id,draft_version,user_id,assignment_id,owner_id,modules,actions)
+                VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
             )
             .bind(plant)
             .bind(body.version)
@@ -280,6 +317,7 @@ pub async fn owner_decision(
             .bind(assignment)
             .bind(auth.user_id)
             .bind(&a.modules)
+            .bind(&a.actions)
             .execute(&mut *tx)
             .await?;
         }
@@ -363,11 +401,11 @@ pub async fn set_activation(
             let user = a
                 .staff_user_id
                 .ok_or_else(|| AppError::Conflict("Employee not linked".into()))?;
-            let assignment = eligible_assignment(&mut tx, plant, user, &a.modules).await?;
+            let assignment = eligible_assignment(&mut tx, plant, user, &a.modules, &a.actions).await?;
             let approved: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM plant_staff_adaptive_owner_approvals
                 WHERE plant_id=$1 AND draft_version=$2 AND user_id=$3
-                AND owner_id=$4 AND assignment_id=$5 AND modules=$6)",
+                AND owner_id=$4 AND assignment_id=$5 AND modules=$6 AND actions=$7)",
             )
             .bind(plant)
             .bind(body.version)
@@ -375,6 +413,7 @@ pub async fn set_activation(
             .bind(owner)
             .bind(assignment)
             .bind(&a.modules)
+            .bind(&a.actions)
             .fetch_one(&mut *tx)
             .await?;
             if !approved {
@@ -382,7 +421,7 @@ pub async fn set_activation(
                     "Plant owner must approve this exact saved allocation first".into(),
                 ));
             }
-            ready.push((user, assignment, owner, a.label, a.modules));
+            ready.push((user, assignment, owner, a.label, a.modules, a.actions));
             affected.push(user);
         }
     }
@@ -390,11 +429,11 @@ pub async fn set_activation(
         .bind(plant)
         .execute(&mut *tx)
         .await?;
-    for (user, assignment, owner, label, modules) in &ready {
+    for (user, assignment, owner, label, modules, actions) in &ready {
         sqlx::query(
             "INSERT INTO plant_staff_adaptive_workspaces
-            (plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+            (plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by,actions)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         )
         .bind(plant)
         .bind(user)
@@ -404,9 +443,13 @@ pub async fn set_activation(
         .bind(label)
         .bind(modules)
         .bind(admin.user_id)
+        .bind(actions)
         .execute(&mut *tx)
         .await?;
     }
+    let has_actions = ready
+        .iter()
+        .any(|(_, _, _, _, _, actions)| !actions.is_empty());
     affected.sort_unstable();
     affected.dedup();
     for user in &affected {
@@ -435,13 +478,13 @@ pub async fn set_activation(
     .bind(json!({
         "version":next,"activated_draft_version":body.version,"enabled":body.enabled,
         "owner_authorized":body.owner_authorized,"reason":reason,
-        "access":"READ_ONLY","affected_users":affected
+        "access":if has_actions {"EXPLICIT_ACTIONS"} else {"READ_ONLY"},"affected_users":affected
     }))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"success":true,"effective_mode":if body.enabled {"MULTI_ROLE_READ_ONLY"} else {"STANDARD"},"version":next}),
+        json!({"success":true,"effective_mode":if !body.enabled {"STANDARD"} else if has_actions {"MULTI_ROLE_ACTIONS"} else {"MULTI_ROLE_READ_ONLY"},"version":next}),
     ))
 }
 
@@ -454,6 +497,7 @@ mod tests {
             label: "Fixture".into(),
             planned_email: String::new(),
             modules: modules.iter().map(|s| s.to_string()).collect(),
+            actions: vec![],
         }
     }
     #[test]
