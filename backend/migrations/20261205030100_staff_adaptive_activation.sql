@@ -8,7 +8,8 @@ CREATE TABLE plant_staff_adaptive_owner_approvals (
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     assignment_id UUID NOT NULL,
     owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    modules TEXT[] NOT NULL,
+    modules TEXT[] NOT NULL CHECK (cardinality(modules) BETWEEN 1 AND 20 AND
+        modules <@ ARRAY['dispatch_queue','fleet_availability','challan_gate_pass','material_inventory','billing_ledger','payroll','production_queue','quality_register','mix_designs','diesel_ledger','suppliers','purchases','quotations','expenses','rate_cards','workforce','incidents','plant_reports','driver_roster','employee_master']::text[]),
     approved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (plant_id,draft_version,user_id)
 );
@@ -20,9 +21,8 @@ CREATE TABLE plant_staff_adaptive_workspaces (
     draft_version BIGINT NOT NULL CHECK (draft_version > 0),
     label TEXT NOT NULL CHECK (char_length(label) BETWEEN 1 AND 80),
     modules TEXT[] NOT NULL CHECK (
-        cardinality(modules) BETWEEN 1 AND 6 AND
-        modules <@ ARRAY['dispatch_queue','production_queue','quality_register',
-                         'fleet_availability','material_inventory','billing_ledger']::text[]
+        cardinality(modules) BETWEEN 1 AND 20 AND
+        modules <@ ARRAY['dispatch_queue','fleet_availability','challan_gate_pass','material_inventory','billing_ledger','payroll','production_queue','quality_register','mix_designs','diesel_ledger','suppliers','purchases','quotations','expenses','rate_cards','workforce','incidents','plant_reports','driver_roster','employee_master']::text[]
     ),
     activated_by UUID NOT NULL REFERENCES users(id),
     activated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),

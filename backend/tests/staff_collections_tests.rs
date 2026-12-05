@@ -918,6 +918,28 @@ async fn adaptive_collection_grants_only_explicit_plant_reads_and_never_survives
         .await,
         Err(AppError::Forbidden(_))
     ));
+    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_edit,can_approve,updated_by) VALUES($1,$2,'dispatch_queue',FALSE,FALSE,FALSE,$3) ON CONFLICT(plant_id,user_id,module_key) DO UPDATE SET can_view=FALSE,can_edit=FALSE,can_approve=FALSE,can_create=FALSE,can_export=FALSE")
+        .bind(plant).bind(staff).bind(owner).execute(&db).await.unwrap();
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plant_staff_adaptive_workspaces WHERE plant_id=$1 AND user_id=$2",
+    )
+    .bind(plant)
+    .bind(staff)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 0);
+    sqlx::query("DELETE FROM plant_staff_module_permissions WHERE plant_id=$1 AND user_id=$2 AND module_key='dispatch_queue'")
+        .bind(plant).bind(staff).execute(&db).await.unwrap();
+    assert!(matches!(
+        staff_collections::get_adaptive_collection(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path("dispatch".into())
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
     sqlx::query("UPDATE plant_staff SET employment_status='SUSPENDED',is_active=FALSE WHERE plant_id=$1 AND user_id=$2")
         .bind(plant).bind(staff).execute(&db).await.unwrap();
     sqlx::query("UPDATE plant_staff SET employment_status='ACTIVE',is_active=TRUE WHERE plant_id=$1 AND user_id=$2")
@@ -931,4 +953,66 @@ async fn adaptive_collection_grants_only_explicit_plant_reads_and_never_survives
         .await,
         Err(AppError::Forbidden(_))
     ));
+}
+
+#[sqlx::test]
+async fn adaptive_collection_catalog_queries_all_twenty_modules(db: PgPool) {
+    let owner = create_user(&db, "owner").await;
+    let staff = create_user(&db, "accountant").await;
+    let plant = create_plant(&db, owner).await;
+    let outside = create_plant(&db, owner).await;
+    sqlx::query("INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id) VALUES('CI','CI',19,73,'APPROVED',$1)")
+        .bind(plant).execute(&db).await.unwrap();
+    sqlx::query("UPDATE users SET work_email_verified_at=clock_timestamp() WHERE id=$1")
+        .bind(staff).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO user_totp_credentials(user_id,secret_key,is_enabled) VALUES($1,'fixture-only',TRUE)")
+        .bind(staff).execute(&db).await.unwrap();
+    let assignment: Uuid = sqlx::query_scalar("INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE) RETURNING assignment_id")
+        .bind(plant).bind(staff).fetch_one(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_adaptive_owner_approvals(plant_id,draft_version,user_id,assignment_id,owner_id,modules) VALUES($1,1,$2,$3,$4,ARRAY['dispatch_queue','fleet_availability','challan_gate_pass','material_inventory','billing_ledger','payroll','production_queue','quality_register','mix_designs','diesel_ledger','suppliers','purchases','quotations','expenses','rate_cards','workforce','incidents','plant_reports','driver_roster','employee_master']::text[])")
+        .bind(plant).bind(staff).bind(assignment).bind(owner).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_adaptive_workspaces(plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by) SELECT plant_id,user_id,assignment_id,owner_id,draft_version,'Fixture',modules,owner_id FROM plant_staff_adaptive_owner_approvals WHERE plant_id=$1")
+        .bind(plant).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_suppliers(plant_id,name) VALUES($1,'Inside supplier'),($2,'Outside supplier')")
+        .bind(plant).bind(outside).execute(&db).await.unwrap();
+    let app = state(db.clone());
+    for kind in [
+        "dispatch",
+        "production",
+        "quality",
+        "fleet",
+        "inventory",
+        "invoices",
+        "ledger",
+        "challans",
+        "payroll",
+        "mix-designs",
+        "diesel",
+        "suppliers",
+        "purchases",
+        "quotations",
+        "expenses",
+        "rate-cards",
+        "workforce",
+        "incidents",
+        "reports",
+        "driver-roster",
+        "employees",
+    ] {
+        let data = staff_collections::get_adaptive_collection(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(kind.into()),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("collection {kind}: {e:?}"))
+        .0;
+        let items = data["items"].as_array().unwrap();
+        assert!(items.iter().all(|item| item["nav"].is_null()
+            && item["actions"].as_array().is_some_and(Vec::is_empty)));
+        if kind == "suppliers" {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["primary"], "Inside supplier");
+        }
+    }
 }

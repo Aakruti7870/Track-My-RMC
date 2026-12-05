@@ -16,14 +16,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use uuid::Uuid;
 
-pub const SUPPORTED: [&str; 6] = [
-    "dispatch_queue",
-    "production_queue",
-    "quality_register",
-    "fleet_availability",
-    "material_inventory",
-    "billing_ledger",
-];
+pub const SUPPORTED: [&str; 20] = super::staff_module_permissions::ALL_KEYS;
 
 pub(crate) fn collection_module(kind: &str) -> Option<&'static str> {
     match kind {
@@ -33,6 +26,20 @@ pub(crate) fn collection_module(kind: &str) -> Option<&'static str> {
         "fleet" => Some("fleet_availability"),
         "inventory" => Some("material_inventory"),
         "invoices" | "ledger" => Some("billing_ledger"),
+        "challans" => Some("challan_gate_pass"),
+        "payroll" => Some("payroll"),
+        "mix-designs" => Some("mix_designs"),
+        "diesel" => Some("diesel_ledger"),
+        "suppliers" => Some("suppliers"),
+        "purchases" => Some("purchases"),
+        "quotations" => Some("quotations"),
+        "expenses" => Some("expenses"),
+        "rate-cards" => Some("rate_cards"),
+        "workforce" => Some("workforce"),
+        "incidents" => Some("incidents"),
+        "reports" => Some("plant_reports"),
+        "driver-roster" => Some("driver_roster"),
+        "employees" => Some("employee_master"),
         _ => None,
     }
 }
@@ -447,19 +454,11 @@ mod tests {
     fn only_explicit_read_only_collections_are_supported() {
         assert_eq!(collection_module("ledger"), Some("billing_ledger"));
         assert_eq!(collection_module("quality"), Some("quality_register"));
-        for kind in [
-            "kyc",
-            "users",
-            "drivers",
-            "incidents",
-            "plants",
-            "payroll",
-            "approve",
-        ] {
+        for kind in ["kyc", "users", "drivers", "plants", "approve"] {
             assert!(collection_module(kind).is_none());
         }
         assert!(validate_allocation(&[assignment(&SUPPORTED)]).is_ok());
-        assert!(validate_allocation(&[assignment(&["payroll"])]).is_err());
+        assert!(validate_allocation(&[assignment(&["unknown"])]).is_err());
         assert!(validate_allocation(&[
             assignment(&["dispatch_queue"]),
             assignment(&["dispatch_queue"])

@@ -23,6 +23,20 @@ const collections = [
   { key:"material_inventory", kind:"inventory", title:"Inventory" },
   { key:"billing_ledger", kind:"invoices", title:"Invoices" },
   { key:"billing_ledger", kind:"ledger", title:"Ledger" },
+  { key:"challan_gate_pass", kind:"challans", title:"Challan & Gate Pass" },
+  { key:"payroll", kind:"payroll", title:"Payroll" },
+  { key:"mix_designs", kind:"mix-designs", title:"Mix Designs" },
+  { key:"diesel_ledger", kind:"diesel", title:"Diesel Ledger" },
+  { key:"suppliers", kind:"suppliers", title:"Suppliers" },
+  { key:"purchases", kind:"purchases", title:"Purchase Receipts" },
+  { key:"quotations", kind:"quotations", title:"Quotations" },
+  { key:"expenses", kind:"expenses", title:"Expenses" },
+  { key:"rate_cards", kind:"rate-cards", title:"Rate Cards" },
+  { key:"workforce", kind:"workforce", title:"Workforce & Attendance" },
+  { key:"incidents", kind:"incidents", title:"Incidents" },
+  { key:"plant_reports", kind:"reports", title:"Plant Reports" },
+  { key:"driver_roster", kind:"driver-roster", title:"Driver Roster" },
+  { key:"employee_master", kind:"employees", title:"Employee Master" },
 ] as const;
 
 function Workspace({ me }: { me:Me }) {
