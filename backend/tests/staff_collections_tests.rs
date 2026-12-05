@@ -1166,6 +1166,14 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         adaptive::set_activation(State(app.clone()), admin(), Path(plant), activate()).await,
         Err(AppError::Forbidden(_))
     ));
+    let owner_session = refresh::issue_after_auth(&app, owner, "owner", "", None, 1)
+        .await
+        .unwrap();
+    let old_owner = bearer(&owner_session.token);
+    let owner_session = refresh::issue_after_auth(&app, owner, "owner", "", None, 1)
+        .await
+        .unwrap();
+    let owner_headers = bearer(&owner_session.token);
     let decision = |version, approve| {
         Json(
             serde_json::from_value(serde_json::json!({
@@ -1179,7 +1187,19 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
             State(app.clone()),
             user(outsider, "owner"),
             Path(plant),
+            owner_headers.clone(),
             decision(1, true)
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        adaptive::owner_decision(
+            State(app.clone()),
+            user(owner, "owner"),
+            Path(plant),
+            old_owner,
+            decision(1, true),
         )
         .await,
         Err(AppError::Forbidden(_))
@@ -1188,6 +1208,7 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         State(app.clone()),
         user(owner, "owner"),
         Path(plant),
+        owner_headers.clone(),
         decision(1, true),
     )
     .await
@@ -1433,10 +1454,22 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         switch(1, "accountant").await,
         Err(AppError::Forbidden(_))
     ));
+    assert!(matches!(
+        adaptive::owner_decision(
+            State(app.clone()),
+            user(owner, "owner"),
+            Path(plant),
+            owner_headers.clone(),
+            decision(1, false),
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
     let Json(revocation) = adaptive::owner_decision(
         State(app.clone()),
         user(owner, "owner"),
         Path(plant),
+        owner_headers,
         decision(2, false),
     )
     .await

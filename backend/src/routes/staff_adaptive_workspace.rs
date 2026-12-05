@@ -390,6 +390,11 @@ async fn eligible_assignment(
     modules: &[String],
     actions: &[String],
 ) -> Result<Uuid, AppError> {
+    let edit_modules: Vec<&str> = actions
+        .iter()
+        .filter_map(|id| AdaptiveAction::from_id(id))
+        .map(AdaptiveAction::module)
+        .collect();
     let assignment: Option<Uuid> = sqlx::query_scalar(
         "SELECT ps.assignment_id FROM plant_staff ps JOIN users u ON u.id=ps.user_id
         WHERE ps.plant_id=$1 AND ps.user_id=$2 AND u.is_active AND u.role=ps.role
@@ -402,16 +407,15 @@ async fn eligible_assignment(
             AND g.module_key=ANY($3) AND NOT g.can_view)
         AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
             WHERE g.plant_id=ps.plant_id AND g.user_id=ps.user_id
-            AND g.module_key='incidents' AND NOT g.can_edit
-            AND 'incidents.acknowledge'=ANY($4))
+            AND g.module_key=ANY($4) AND NOT g.can_edit)
         AND NOT EXISTS(SELECT 1 FROM plant_staff other WHERE other.user_id=u.id
             AND other.plant_id<>ps.plant_id AND other.removed_at IS NULL)
         FOR UPDATE OF u,ps",
-    ).bind(plant).bind(user).bind(modules).bind(actions)
+    ).bind(plant).bind(user).bind(modules).bind(edit_modules)
         .fetch_optional(&mut **tx).await?;
     assignment.ok_or_else(|| {
         AppError::Conflict(
-            "Active verified employee, MFA and no conflicting owner view denial required".into(),
+            "Active verified employee, MFA and no conflicting owner permission denial required".into(),
         )
     })
 }
@@ -493,6 +497,7 @@ pub async fn owner_decision(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(plant): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<OwnerDecision>,
 ) -> Result<Json<Value>, AppError> {
     let reason = body.reason.trim();
@@ -503,8 +508,21 @@ pub async fn owner_decision(
     }
     let mut tx = state.db.begin().await?;
     require_owner(&mut tx, &auth, plant).await?;
+    let session = header_session_jti(&headers, &state.config.jwt_secret, auth.user_id)?;
+    let current = sqlx::query_scalar::<_, Uuid>(
+        "SELECT u.id FROM users u JOIN user_totp_credentials t ON t.user_id=u.id
+         WHERE u.id=$1 AND u.active_session_jti=$2 AND u.is_active
+           AND u.role IN ('owner','plant_owner') AND t.is_enabled FOR SHARE OF u,t",
+    )
+    .bind(auth.user_id)
+    .bind(session)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if current.is_none() {
+        return Err(AppError::Forbidden("Current owner session required".into()));
+    }
+    let (mode, assignments) = drafts::locked_draft(&mut tx, plant, body.version).await?;
     if body.approve {
-        let (mode, assignments) = drafts::locked_draft(&mut tx, plant, body.version).await?;
         if mode != "MULTI_ROLE" {
             return Err(AppError::Conflict("Select a multi-role draft first".into()));
         }
