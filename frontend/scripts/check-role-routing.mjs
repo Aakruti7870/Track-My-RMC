@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { roleRouteFor as routeFor } from "../src/auth/roleRoutes.ts";
+import { canOpenStandardModule, roleRouteFor as routeFor } from "../src/auth/roleRoutes.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -53,6 +53,28 @@ for (const role of ["owner","plant_owner","customer","driver","admin","central_a
   if (routeFor(role, adaptive) === "/adaptive-staff") failures.push("Non-eligible role routed to adaptive workspace: " + role);
 }
 if (!fs.existsSync(path.join(root,"app/adaptive-staff.tsx"))) failures.push("Adaptive workspace route missing");
+const workspace = { plant_id: "plant-a", modules: ["dispatch_queue", "billing_ledger"] };
+const canonical = { plant_id: "plant-a", role: "dispatcher", permissions: [
+  { key: "dispatch_queue", view: true }, { key: "billing_ledger", view: false },
+] };
+const navigationCases = [
+  ["dispatcher", workspace, canonical, "dispatch_queue", true],
+  ["dispatcher", workspace, canonical, "billing_ledger", false],
+  ["dispatcher", workspace, canonical, "payroll", false],
+  ["dispatcher", workspace, { ...canonical, plant_id: "plant-b" }, "dispatch_queue", false],
+  ["dispatcher", workspace, { ...canonical, role: "accountant" }, "dispatch_queue", false],
+  ["dispatcher", workspace, null, "dispatch_queue", false],
+  ["dispatcher", null, canonical, "dispatch_queue", false],
+  ["dispatcher", { ...workspace, modules: [] }, canonical, "dispatch_queue", false],
+  ["owner", workspace, { ...canonical, role: "owner" }, "dispatch_queue", false],
+  ["dispatcher", workspace, { ...canonical, permissions: [] }, "dispatch_queue", false],
+];
+for (const [role, allocation, grants, key, expected] of navigationCases) {
+  if (canOpenStandardModule(role, allocation, grants, key) !== expected) {
+    failures.push("Adaptive canonical navigation permission case failed: " + role + "/" + key);
+  }
+}
+
 
 
 for (const [role, route] of Object.entries(expectedRoutes)) {
