@@ -31,7 +31,8 @@ export function canOpenStandardModule(
   return ADAPTIVE_STAFF_ROLES.has(role)
     && !!workspace?.plant_id
     && workspace.modules.includes(module)
-    && grants?.plant_id === workspace.plant_id
+    && !!grants
+    && grants.plant_id === workspace.plant_id
     && grants.role === role
     && grants.permissions.some(grant => grant.key === module && grant.view === true);
 }
