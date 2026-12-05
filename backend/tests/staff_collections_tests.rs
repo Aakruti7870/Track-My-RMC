@@ -1114,7 +1114,7 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .await,
         Err(AppError::Forbidden(_))
     ));
-    adaptive::owner_decision(
+    let Json(approval) = adaptive::owner_decision(
         State(app.clone()),
         user(owner, "owner"),
         Path(plant),
@@ -1122,14 +1122,18 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     )
     .await
     .unwrap();
-    adaptive::set_activation(State(app.clone()), admin(), Path(plant), activate())
-        .await
-        .unwrap();
+    assert_eq!(approval["success"], true);
+    let Json(activation) =
+        adaptive::set_activation(State(app.clone()), admin(), Path(plant), activate())
+            .await
+            .unwrap();
+    assert_eq!(activation["effective_mode"], "MULTI_ROLE_READ_ONLY");
+    assert_eq!(activation["version"], 2);
     assert!(adaptive::effective(&db, &user(staff, "accountant"))
         .await
         .unwrap()
         .is_some());
-    adaptive::owner_decision(
+    let Json(revocation) = adaptive::owner_decision(
         State(app.clone()),
         user(owner, "owner"),
         Path(plant),
@@ -1137,6 +1141,7 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     )
     .await
     .unwrap();
+    assert_eq!(revocation["success"], true);
     assert!(adaptive::effective(&db, &user(staff, "accountant"))
         .await
         .unwrap()
