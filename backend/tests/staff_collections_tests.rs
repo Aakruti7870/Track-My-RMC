@@ -1037,6 +1037,41 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     let staff = create_user(&db, "accountant").await;
     let admin_id = create_user(&db, "central_admin").await;
     let plant = create_plant(&db, owner).await;
+    let outside = create_plant(&db, outsider).await;
+    let driver = create_user(&db, "driver").await;
+    let customer = create_user(&db, "customer").await;
+    let order = create_order(&db, customer, plant).await;
+    let outside_order = create_order(&db, customer, outside).await;
+    let mut alerts = Vec::new();
+    for order_id in [order, outside_order] {
+        let load: Uuid = sqlx::query_scalar(
+            "INSERT INTO order_loads(order_id,load_number,driver_id,quantity_m3)
+             VALUES($1,1,$2,3) RETURNING id",
+        )
+        .bind(order_id)
+        .bind(driver)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let alert: Uuid = sqlx::query_scalar(
+            "INSERT INTO driver_sos_alerts(driver_id,load_id,latitude,longitude,alert_type,status)
+             VALUES($1,$2,19,73,'BREAKDOWN','OPEN') RETURNING id",
+        )
+        .bind(driver)
+        .bind(load)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        alerts.push(alert);
+    }
+    let request = || {
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "reason":"Authorized employee is arranging assistance"
+            }))
+            .unwrap(),
+        )
+    };
     sqlx::query("INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id) VALUES('CI','CI',19,73,'APPROVED',$1)")
         .bind(plant).execute(&db).await.unwrap();
     for id in [owner, outsider, staff, admin_id] {
@@ -1073,11 +1108,22 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     sqlx::query("INSERT INTO control_center_sessions(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 hour')")
         .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
     let assignments = serde_json::json!([{
-        "staff_user_id":staff,"label":"Combined","planned_email":"","modules":["dispatch_queue"]
+        "staff_user_id":staff,"label":"Combined","planned_email":"","modules":["dispatch_queue","incidents"],
+        "actions":["incidents.acknowledge"]
     }]);
     sqlx::query("INSERT INTO plant_staff_workspace_drafts(plant_id,version,requested_mode,assignments,updated_by) VALUES($1,1,'MULTI_ROLE',$2,$3)")
         .bind(plant).bind(assignments).bind(admin_id).execute(&db).await.unwrap();
     let app = state(db.clone());
+    assert!(matches!(
+        supervisor_incidents::acknowledge_adaptive(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(alerts[0]),
+            request(),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
     let activate = || {
         Json(
             serde_json::from_value(serde_json::json!({
@@ -1127,12 +1173,81 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         adaptive::set_activation(State(app.clone()), admin(), Path(plant), activate())
             .await
             .unwrap();
-    assert_eq!(activation["effective_mode"], "MULTI_ROLE_READ_ONLY");
+    assert_eq!(activation["effective_mode"], "MULTI_ROLE_ACTIONS");
     assert_eq!(activation["version"], 2);
     assert!(adaptive::effective(&db, &user(staff, "accountant"))
         .await
         .unwrap()
         .is_some());
+    let collection = staff_collections::get_adaptive_collection(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path("incidents".into()),
+    )
+    .await
+    .unwrap()
+    .0;
+    let items = collection["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], alerts[0].to_string());
+    assert_eq!(items[0]["actions"][0]["key"], "acknowledge-incident");
+    assert!(matches!(
+        supervisor_incidents::acknowledge_adaptive(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(alerts[1]),
+            request(),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        supervisor_incidents::acknowledge(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(alerts[0]),
+            request(),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    let Json(acknowledged) = supervisor_incidents::acknowledge_adaptive(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path(alerts[0]),
+        request(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(acknowledged["status"], "RESPONDING");
+    let Json(repeated) = supervisor_incidents::acknowledge_adaptive(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path(alerts[0]),
+        request(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(repeated["already_acknowledged"], true);
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE user_id=$1 AND action='adaptive.incident.acknowledge'
+         AND resource_id=$2",
+    )
+    .bind(staff)
+    .bind(alerts[0].to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(audit_count, 1);
+    assert!(matches!(
+        owner_routes::resolve_incident(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(alerts[0])
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
     let Json(revocation) = adaptive::owner_decision(
         State(app.clone()),
         user(owner, "owner"),
@@ -1146,6 +1261,16 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .await
         .unwrap()
         .is_none());
+    assert!(matches!(
+        supervisor_incidents::acknowledge_adaptive(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(alerts[0]),
+            request(),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
     assert!(
         adaptive::set_activation(State(app), admin(), Path(plant), activate())
             .await
