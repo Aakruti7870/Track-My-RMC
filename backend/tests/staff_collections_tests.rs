@@ -1016,3 +1016,91 @@ async fn adaptive_collection_catalog_queries_all_twenty_modules(db: PgPool) {
         }
     }
 }
+
+#[sqlx::test]
+async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_final(db: PgPool) {
+    use trackmyrmc_backend::{
+        auth::control_center::WebAdmin, routes::staff_adaptive_workspace as adaptive,
+    };
+
+    let owner = create_user(&db, "owner").await;
+    let outsider = create_user(&db, "owner").await;
+    let staff = create_user(&db, "accountant").await;
+    let admin_id = create_user(&db, "central_admin").await;
+    let plant = create_plant(&db, owner).await;
+    sqlx::query("INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id) VALUES('CI','CI',19,73,'APPROVED',$1)")
+        .bind(plant).execute(&db).await.unwrap();
+    for id in [owner, outsider, staff, admin_id] {
+        sqlx::query("INSERT INTO user_totp_credentials(user_id,secret_key,is_enabled) VALUES($1,'fixture-only',TRUE)")
+            .bind(id).execute(&db).await.unwrap();
+    }
+    sqlx::query("UPDATE users SET work_email_verified_at=clock_timestamp() WHERE id=$1")
+        .bind(staff)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE)")
+        .bind(plant).bind(staff).execute(&db).await.unwrap();
+    let permissions = vec![
+        "plant.view".to_string(),
+        "user.view".to_string(),
+        "plant_owners.manage".to_string(),
+    ];
+    let token_hash = "a".repeat(64);
+    sqlx::query("INSERT INTO control_center_access(user_id,approved,permissions) VALUES($1,TRUE,$2)")
+        .bind(admin_id).bind(&permissions).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO control_center_sessions(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 hour')")
+        .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
+    let assignments = serde_json::json!([{
+        "staff_user_id":staff,"label":"Combined","planned_email":"","modules":["dispatch_queue"]
+    }]);
+    sqlx::query("INSERT INTO plant_staff_workspace_drafts(plant_id,version,requested_mode,assignments,updated_by) VALUES($1,1,'MULTI_ROLE',$2,$3)")
+        .bind(plant).bind(assignments).bind(admin_id).execute(&db).await.unwrap();
+    let app = state(db.clone());
+    let activate = || {
+        Json(serde_json::from_value(serde_json::json!({
+            "version":1,"reason":"Owner requested combined workspace",
+            "owner_authorized":true,"enabled":true
+        })).unwrap())
+    };
+    let admin = || WebAdmin {
+        user: user(admin_id, "central_admin"),
+        permissions: permissions.clone(),
+        token_hash: token_hash.clone(),
+    };
+    assert!(matches!(
+        adaptive::set_activation(State(app.clone()), admin(), Path(plant), activate()).await,
+        Err(AppError::Forbidden(_))
+    ));
+    let decision = |version, approve| {
+        Json(serde_json::from_value(serde_json::json!({
+            "version":version,"approve":approve,"reason":"Review of exact staff allocation"
+        })).unwrap())
+    };
+    assert!(matches!(
+        adaptive::owner_decision(
+            State(app.clone()), user(outsider, "owner"), Path(plant), decision(1, true)
+        ).await,
+        Err(AppError::Forbidden(_))
+    ));
+    adaptive::owner_decision(
+        State(app.clone()), user(owner, "owner"), Path(plant), decision(1, true)
+    ).await.unwrap();
+    adaptive::set_activation(State(app.clone()), admin(), Path(plant), activate())
+        .await
+        .unwrap();
+    assert!(adaptive::effective(&db, &user(staff, "accountant"))
+        .await
+        .unwrap()
+        .is_some());
+    adaptive::owner_decision(
+        State(app.clone()), user(owner, "owner"), Path(plant), decision(2, false)
+    ).await.unwrap();
+    assert!(adaptive::effective(&db, &user(staff, "accountant"))
+        .await
+        .unwrap()
+        .is_none());
+    assert!(adaptive::set_activation(State(app), admin(), Path(plant), activate())
+        .await
+        .is_err());
+}
