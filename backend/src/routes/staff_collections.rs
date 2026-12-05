@@ -564,19 +564,45 @@ pub async fn get_adaptive_collection(
         .bind(module)
         .fetch_all(&state.db)
         .await?;
+    let can_acknowledge = if kind == "incidents" {
+        sqlx::query_scalar::<_, bool>(&format!(
+            "SELECT EXISTS(SELECT 1 {} AND 'incidents.acknowledge'=ANY(w.actions)
+            AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
+                WHERE g.plant_id=w.plant_id AND g.user_id=w.user_id
+                AND g.module_key='incidents' AND NOT g.can_edit))",
+            adaptive::ACTIVE_SCOPE
+        ))
+        .bind(auth_user.user_id)
+        .bind(&auth_user.role)
+        .fetch_one(&state.db)
+        .await?
+    } else {
+        false
+    };
     let items: Vec<Value> = rows
         .iter()
         .map(|row| {
+            let id: String = row.get("id");
+            let badge: String = row.get("badge");
+            let actions = if can_acknowledge && badge.eq_ignore_ascii_case("OPEN") {
+                vec![json!({
+                    "key":"acknowledge-incident","label":"Acknowledge / Respond",
+                    "style":"outline","input":"reason",
+                    "path":format!("/staff/adaptive-workspace/incidents/{id}/acknowledge")
+                })]
+            } else {
+                Vec::new()
+            };
             json!({
-                "id":row.get::<String,_>("id"),
+                "id":id,
                 "icon":row.get::<String,_>("icon"),
                 "primary":row.get::<String,_>("primary_text"),
                 "secondary":row.get::<Option<String>,_>("secondary_text"),
                 "meta":row.get::<Option<String>,_>("meta_text"),
-                "badge":row.get::<String,_>("badge"),
+                "badge":badge,
                 "badge_status":row.get::<String,_>("badge_status"),
                 "nav":null,
-                "actions":[]
+                "actions":actions
             })
         })
         .collect();
