@@ -687,6 +687,7 @@ pub struct PlantMasterFilter {
     state: Option<String>,
     pincode: Option<String>,
     area: Option<String>,
+    owner: Option<String>,
     status: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
@@ -714,6 +715,10 @@ pub async fn list_plant_master(
     let state_filter = bounded_plant_filter(filters.state, "state")?;
     let pincode = bounded_plant_filter(filters.pincode, "pincode")?;
     let area = bounded_plant_filter(filters.area, "area")?;
+    let owner = filters.owner.as_deref().unwrap_or("all");
+    if !matches!(owner, "all" | "assigned" | "unassigned") {
+        return Err(AppError::BadRequest("Invalid plant owner filter".into()));
+    }
     let status = filters.status.as_deref().unwrap_or("all");
     if !matches!(
         status,
@@ -731,11 +736,25 @@ pub async fn list_plant_master(
     // total, independent of the current page. Never interpolate client input.
     let predicate = r#"
         FROM rmc_plants p
-        JOIN users u ON u.id = p.owner_id
-        WHERE ($1 = '' OR p.name ILIKE '%' || $1 || '%'
-               OR p.code ILIKE '%' || $1 || '%'
-               OR COALESCE(p.pincode, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(p.google_place_id, '') ILIKE '%' || $1 || '%')
+        LEFT JOIN users u ON u.id = p.owner_id AND u.role IN ('owner', 'plant_owner')
+        WHERE ($1 = ''
+               OR strpos(lower(p.name), lower($1)) > 0
+               OR strpos(lower(p.code), lower($1)) > 0
+               OR strpos(lower(p.id::text), lower($1)) > 0
+               OR strpos(lower(COALESCE(p.pincode, '')), lower($1)) > 0
+               OR strpos(lower(COALESCE(p.google_place_id, '')), lower($1)) > 0
+               OR strpos(lower(p.address_line), lower($1)) > 0
+               OR strpos(lower(p.city), lower($1)) > 0
+               OR strpos(lower(COALESCE(u.full_name, '')), lower($1)) > 0
+               OR strpos(lower(COALESCE(u.email, '')), lower($1)) > 0
+               OR ($1 ~ '^[+0-9 ()-]+$'
+                   AND length(regexp_replace($1, '[^0-9]', '', 'g')) >= 7
+                   AND (strpos(regexp_replace(COALESCE(u.phone, ''), '[^0-9]', '', 'g'),
+                               regexp_replace($1, '[^0-9]', '', 'g')) > 0
+                        OR strpos(regexp_replace(p.contact_phone, '[^0-9]', '', 'g'),
+                                  regexp_replace($1, '[^0-9]', '', 'g')) > 0)))
+          AND ($7 = 'all' OR ($7 = 'assigned' AND u.id IS NOT NULL)
+               OR ($7 = 'unassigned' AND u.id IS NULL))
           AND ($2 = '' OR p.city ILIKE '%' || $2 || '%')
           AND ($3 = '' OR p.state ILIKE '%' || $3 || '%')
           AND ($5 = '' OR COALESCE(p.pincode, '') ILIKE '%' || $5 || '%')
@@ -767,6 +786,7 @@ pub async fn list_plant_master(
         .bind(status)
         .bind(&pincode)
         .bind(&area)
+        .bind(owner)
         .fetch_one(&state.db)
         .await?;
     let rows: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
@@ -779,14 +799,14 @@ pub async fn list_plant_master(
             'google_place_blocked',EXISTS(SELECT 1 FROM google_plant_visibility_exclusions x
                 WHERE x.place_id=p.google_place_id AND NOT x.is_visible),
             'owner_id',u.id,'owner_name',u.full_name,'owner_email',u.email,
-            'owner_active',u.is_active,
+            'owner_active',COALESCE(u.is_active,FALSE),
             'onboarding_approved',EXISTS(
                 SELECT 1 FROM plant_listing_requests lr
                 WHERE lr.plant_id=p.id AND lr.status='APPROVED'),
             'intake_mode',COALESCE((SELECT order_intake_mode FROM plant_admin_controls WHERE plant_id=p.id),'DIRECT'),
             'staff_count',(SELECT COUNT(*) FROM plant_staff ps
                 WHERE ps.plant_id=p.id AND ps.is_active AND ps.removed_at IS NULL))
-        {predicate} ORDER BY p.updated_at DESC,p.id LIMIT $7 OFFSET $8
+        {predicate} ORDER BY p.updated_at DESC,p.id LIMIT $8 OFFSET $9
     "#
     ))
     .bind(&q)
@@ -795,6 +815,7 @@ pub async fn list_plant_master(
     .bind(status)
     .bind(&pincode)
     .bind(&area)
+    .bind(owner)
     .bind(limit)
     .bind(offset)
     .fetch_all(&state.db)
@@ -825,12 +846,12 @@ pub async fn get_plant_master(
                 WHERE x.place_id=p.google_place_id AND NOT x.is_visible),
             'capacity_m3_per_hr',p.capacity_m3_per_hr,
             'owner_id',u.id,'owner_name',u.full_name,'owner_email',u.email,
-            'owner_active',u.is_active,'owner_verified',u.is_verified,
+            'owner_active',COALESCE(u.is_active,FALSE),'owner_verified',COALESCE(u.is_verified,FALSE),
             'onboarding_approved',EXISTS(
                 SELECT 1 FROM plant_listing_requests lr
                 WHERE lr.plant_id=p.id AND lr.status='APPROVED'),
             'intake_mode',COALESCE((SELECT order_intake_mode FROM plant_admin_controls WHERE plant_id=p.id),'DIRECT'))
-        FROM rmc_plants p JOIN users u ON u.id=p.owner_id WHERE p.id=$1
+        FROM rmc_plants p LEFT JOIN users u ON u.id=p.owner_id AND u.role IN ('owner', 'plant_owner') WHERE p.id=$1
     "#,
     )
     .bind(plant_id)

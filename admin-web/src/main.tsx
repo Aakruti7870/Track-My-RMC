@@ -72,7 +72,7 @@ type MarketingStats = {
 };
 type PlantMasterItem = {
   id: string; name: string; code: string; city: string; state: string;
-  address: string; owner_name: string; owner_email: string | null;
+  address: string; owner_name: string | null; owner_email: string | null;
   owner_active: boolean; active: boolean; google_place_id: string | null;
   onboarding_approved: boolean; staff_count: number;
 };
@@ -280,6 +280,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [masterCity,setMasterCity]=useState('');
   const [masterState,setMasterState]=useState('');
   const [masterStatus,setMasterStatus]=useState('all');
+  const [masterOwner,setMasterOwner]=useState<'all'|'assigned'|'unassigned'>('all');
   const [masterItems,setMasterItems]=useState<PlantMasterItem[]>([]);
   const [masterTotal,setMasterTotal]=useState(0);
   const [masterOffset,setMasterOffset]=useState(0);
@@ -501,7 +502,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     setMasterDetail(null);setMasterDetailError('');setMasterItems([]);
     try{
       const response=await apiClient.get('/api/control-center/plants/master',{params:{
-        q:masterSearch,city:masterCity,state:masterState,status:masterStatus,limit:20,offset
+        q:masterSearch,city:masterCity,state:masterState,status:masterStatus,owner:masterOwner,limit:20,offset
       }});
       setMasterItems(response.data?.items||[]);
       setMasterTotal(Number(response.data?.total||0));
@@ -540,7 +541,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   async function locateRegisteredPlace(placeId:string, candidate?:GooglePlace) {
     if(!/^[A-Za-z0-9_-]{3,100}$/.test(placeId)){setMapFeedback('Invalid Google Place ID.');return;}
     setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setOnboardError('');
-    setShowPlantMaster(true);setMasterSearch(placeId);setMasterCity('');setMasterState('');setMasterStatus('all');
+    setShowPlantMaster(true);setMasterSearch(placeId);setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');
     setMasterLoading(true);setMasterError('');setMapFeedback('');setMasterDetail(null);setMasterDetailError('');
     setMasterItems([]);setMasterTotal(0);setMasterOffset(0);
     try{
@@ -1887,7 +1888,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 </button>
                 {showPlantMaster && <>
                   <form onSubmit={event=>{event.preventDefault();void loadPlantMaster(0);}} style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,170px),1fr))',gap:9,marginTop:12}}>
-                    <label style={{fontSize:12}}>Name, code or Place ID
+                    <label style={{fontSize:12}}>Plant, address, owner email, phone or Place ID
                       <input aria-label="Plant Master search" maxLength={100} value={masterSearch} onChange={e=>setMasterSearch(e.target.value)} style={inputStyle} />
                     </label>
                     <label style={{fontSize:12}}>City
@@ -1902,6 +1903,11 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                         <option value="unverified">Awaiting onboarding approval</option><option value="inactive">Inactive</option>
                       </select>
                     </label>
+                    <label style={{fontSize:12}}>Owner assignment
+                      <select aria-label="Owner assignment filter" value={masterOwner} onChange={e=>setMasterOwner(e.target.value as typeof masterOwner)} style={inputStyle}>
+                        <option value="all">All owners</option><option value="assigned">Assigned owner</option><option value="unassigned">Unassigned owner</option>
+                      </select>
+                    </label>
                     <button type="submit" style={{...buttonStyle,alignSelf:'end',marginTop:0}} disabled={masterLoading||onboardBusy||staffInviteBusy||ownerAssignmentBusy||plantRecordBusy||geocodeBusy}>Search plants</button>
                   </form>
                   {masterLoading && <p role="status">Loading Plant Master…</p>}
@@ -1914,7 +1920,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                         <strong>{item.name}</strong>
                         <p style={{fontSize:12,color:'var(--tm-muted)',margin:'6px 0'}}>{item.code} · {item.city}, {item.state}</p>
                         <p style={{fontSize:12,margin:'6px 0'}}>{item.onboarding_approved?'Onboarding approved':item.active?'Approval not confirmed':'Inactive'} · {item.staff_count} active staff</p>
-                        <p style={{fontSize:12,color:'var(--tm-muted)',margin:'6px 0'}}>Owner: {item.owner_name} · {item.owner_email||'No email'}</p>
+                        <p style={{fontSize:12,color:'var(--tm-muted)',margin:'6px 0'}}>Owner: {item.owner_name ? <>{item.owner_name} · {item.owner_email||'No email'} · {item.owner_active?'Active':'Inactive'}</> : 'Unassigned Owner'}</p>
                         <button type="button" disabled={plantRecordBusy||onboardBusy||staffInviteBusy||ownerAssignmentBusy} onClick={()=>void openPlantMaster(item.id)} style={{...buttonStyle,marginTop:6}}>Open plant record</button>
                       </article>)}
                     </div>
@@ -1928,7 +1934,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   {masterDetail&&<section aria-label="Selected plant details" style={{border:'1px solid var(--tm-control-outline)',background:'var(--tm-raised)',borderRadius:10,padding:14,marginTop:14}}>
                     <h3 style={{margin:'0 0 6px',fontSize:17}}>{masterDetail.plant.name} · Plant record</h3>
                     <p style={{fontSize:12,color:'var(--tm-muted)'}}>{masterDetail.plant.address}, {masterDetail.plant.city}, {masterDetail.plant.state} {masterDetail.plant.pincode||''}</p>
-                    <p style={{fontSize:13}}><strong>Owner:</strong> {masterDetail.plant.owner_name} · {masterDetail.plant.owner_email||'No email'}</p>
+                    <p style={{fontSize:13}}><strong>Owner:</strong> {masterDetail.plant.owner_name ? <>{masterDetail.plant.owner_name} · {masterDetail.plant.owner_email||'No email'} · {masterDetail.plant.owner_active?'Active':'Inactive'}</> : 'Unassigned Owner'}</p>
                     <p style={{fontSize:12}}><strong>Status:</strong> {masterDetail.plant.onboarding_approved?'Onboarding approved':'Onboarding approval not confirmed'} · {masterDetail.plant.active?'Active':'Inactive'}</p>
 
                     <div style={{marginTop:14,padding:12,border:'1px solid var(--tm-border)',borderRadius:10,background:'var(--tm-canvas)'}}>

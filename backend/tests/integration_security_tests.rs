@@ -1471,3 +1471,88 @@ async fn reviewer_shared_code_ceiling_expires_across_fixture_roles(db: PgPool) {
         StatusCode::OK
     );
 }
+
+#[sqlx::test]
+async fn plant_master_search_and_owner_filter_preserve_permissions(db: PgPool) {
+    let router = trackmyrmc_backend::routes::build_app_router(state(db.clone()));
+    let (_, email, secret) =
+        identity(&db, "central_admin", true, vec!["plant.view", "user.view"]).await;
+    let login =
+        login_before_step_up(&router, "/api/admin/auth/verify-totp", &db, &email, &secret).await;
+    let token = login["token"].as_str().unwrap();
+    let (owner, owner_email, _) = identity(&db, "owner", false, vec![]).await;
+    let (non_owner, _, _) = identity(&db, "customer", false, vec![]).await;
+    sqlx::query("UPDATE users SET phone='12025550123' WHERE id=$1")
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (user, code) in [(owner, "DIR-ASSIGNED"), (non_owner, "DIR-UNASSIGNED")] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,
+                address_line,city,state,pincode,contact_phone)
+             VALUES($1,'Directory CI',$2,19,73,'Fixture batching lane','Panvel',
+                'MH','410206','0000000000') RETURNING id",
+        )
+        .bind(user)
+        .bind(code)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    let path = "/api/control-center/plants/master";
+    for query in [
+        format!("q={}", owner_email.replace('@', "%40")),
+        "q=%2B1%20%28202%29%20555-0123".to_string(),
+        format!("q={}", ids[0]),
+        "q=Directory%20CI&owner=assigned".to_string(),
+    ] {
+        let (status, result) =
+            request(&router, &format!("{path}?{query}"), Some(token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["items"][0]["id"], json!(ids[0]));
+    }
+    let (status, result) = request(
+        &router,
+        &format!("{path}?q=Fixture%20batching%20lane&owner=unassigned"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["items"][0]["id"], json!(ids[1]));
+    assert!(result["items"][0]["owner_id"].is_null());
+    assert_eq!(result["items"][0]["owner_active"], false);
+    let detail = format!("/api/control-center/plants/{}/master", ids[1]);
+    let (status, record) = request(&router, &detail, Some(token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(record["plant"]["owner_email"].is_null());
+    assert_eq!(record["plant"]["owner_active"], false);
+    assert_eq!(
+        request(&router, &format!("{path}?owner=invalid"), Some(token), None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, limited_email, limited_secret) =
+        identity(&db, "central_admin", true, vec!["plant.view"]).await;
+    let limited = login_before_step_up(
+        &router,
+        "/api/admin/auth/verify-totp",
+        &db,
+        &limited_email,
+        &limited_secret,
+    )
+    .await;
+    let limited_token = limited["token"].as_str().unwrap();
+    for uri in [path, detail.as_str()] {
+        assert_eq!(
+            request(&router, uri, Some(limited_token), None).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
