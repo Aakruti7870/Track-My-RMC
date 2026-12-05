@@ -1502,6 +1502,56 @@ async fn plant_master_search_and_owner_filter_preserve_permissions(db: PgPool) {
         .unwrap();
         ids.push(id);
     }
+    let listing: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id)
+         VALUES('Welcome fixture','Fixture',19,73,'APPROVED',$1) RETURNING id",
+    )
+    .bind(ids[0])
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO plant_owner_welcome_deliveries
+         (request_id,channel,owner_id,status,attempts,provider_id,last_error)
+         VALUES ($1,'email',$2,'FAILED',1,'private-fixture-id','provider_reported_bounce'),
+                ($1,'whatsapp',$3,'DELIVERED',1,'other-owner-id',NULL)",
+    )
+    .bind(listing)
+    .bind(owner)
+    .bind(non_owner)
+    .execute(&db)
+    .await
+    .unwrap();
+    let welcome_detail = format!("/api/control-center/plants/{}/master", ids[0]);
+    let (status, record) = request(&router, &welcome_detail, Some(token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(record.get("welcome_deliveries").is_none());
+
+    let (_, delivery_email, delivery_secret) = identity(
+        &db,
+        "central_admin",
+        true,
+        vec!["plant.view", "user.view", "plant_owners.manage"],
+    )
+    .await;
+    let delivery_login = login_before_step_up(
+        &router,
+        "/api/admin/auth/verify-totp",
+        &db,
+        &delivery_email,
+        &delivery_secret,
+    )
+    .await;
+    let delivery_token = delivery_login["token"].as_str().unwrap();
+    let (status, record) = request(&router, &welcome_detail, Some(delivery_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        record["welcome_deliveries"],
+        json!([{
+            "channel":"email","status":"FAILED","attempts":1,
+            "failure":"provider_reported_bounce"
+        }])
+    );
     let path = "/api/control-center/plants/master";
     for query in [
         format!("q={}", owner_email.replace('@', "%40")),

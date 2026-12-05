@@ -85,7 +85,27 @@ type PlantMasterStaff = {
 type PlantMasterDetail = { plant: PlantMasterItem & {
   pincode?: string; contact_phone?: string; contact_email?: string;
   capacity_m3_per_hr?: number; owner_verified?: boolean;
-}; staff: PlantMasterStaff[] };
+}; staff: PlantMasterStaff[]; welcome_deliveries?: Array<{
+  channel: 'email' | 'whatsapp'; status: string; attempts: number; failure: string | null;
+}> };
+const WELCOME_DELIVERY_STATUS: Record<string, string> = {
+  PENDING: 'Queued', SENDING: 'Sending', ACCEPTED: 'Accepted by provider',
+  SENT: 'Sent by provider', DELIVERED: 'Delivered', READ: 'Read',
+  FAILED: 'Failed', CANCELLED: 'Cancelled', UNCERTAIN: 'Provider outcome unknown',
+};
+const WELCOME_DELIVERY_FAILURE: Record<string, string> = {
+  provider_reported_bounce: 'Recipient mail server bounced the message',
+  provider_reported_failure: 'Provider reported delivery failure',
+  provider_outcome_unknown: 'Provider outcome could not be confirmed',
+  recipient_ineligible: 'Recipient is no longer eligible',
+  idempotency_window_expired: 'Safe retry window expired',
+  provider_rate_limited: 'Provider rate limited the request',
+  provider_retryable: 'Provider returned a temporary error',
+  provider_rejected: 'Provider rejected the request',
+  provider_unreachable: 'Provider connection failed',
+  invalid_receipt: 'Provider response could not be verified',
+  delivery_error: 'Delivery error',
+};
 type AdminNotice = { id: string; event: string; title: string; body: string; read: boolean; created_at: string };
 type GooglePlace = { place_id: string; name: string; address: string; business_status?: string; city?: string|null; state?: string|null; pincode?: string|null };
 const STAFF_INVITE_ROLES = [['dispatcher','Dispatcher'],['supervisor','Supervisor'],['operator','Plant Operator'],['quality_engineer','Quality Engineer'],['accountant','Accountant'],['store_manager','Store Manager'],['fleet_manager','Fleet Manager']] as const;
@@ -1956,6 +1976,16 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     <p style={{fontSize:13}}><strong>Owner:</strong> {masterDetail.plant.owner_name ? <>{masterDetail.plant.owner_name} · {masterDetail.plant.owner_email||'No email'} · {masterDetail.plant.owner_active?'Active':'Inactive'}</> : 'Unassigned Owner'}</p>
                     <p style={{fontSize:12}}><strong>Status:</strong> {masterDetail.plant.onboarding_approved?'Onboarding approved':'Onboarding approval not confirmed'} · {masterDetail.plant.active?'Active':'Inactive'}</p>
 
+                    {masterDetail.welcome_deliveries && <section aria-label="Owner welcome delivery">
+                      <h4>Owner welcome delivery</h4>
+                      {masterDetail.welcome_deliveries.length > 0 ? <ul>
+                        {masterDetail.welcome_deliveries.map(delivery=><li key={delivery.channel}>
+                          <strong>{delivery.channel === 'email' ? 'Email' : 'WhatsApp'}</strong>{' '}
+                          {WELCOME_DELIVERY_STATUS[delivery.status] ?? 'Status unavailable'} · {delivery.attempts} {delivery.attempts === 1 ? 'attempt' : 'attempts'}
+                          {delivery.failure && <> · {WELCOME_DELIVERY_FAILURE[delivery.failure] ?? 'Delivery error'}</>}
+                        </li>)}
+                      </ul> : <p>No welcome delivery recorded for the current owner.</p>}
+                    </section>}
                     <div style={{marginTop:14,padding:12,border:'1px solid var(--tm-border)',borderRadius:10,background:'var(--tm-canvas)'}}>
                       <h4 style={{margin:'0 0 5px'}}>Verification & order intake</h4>
                       <p style={{fontSize:12,color:'var(--tm-muted)',margin:'0 0 8px'}}>

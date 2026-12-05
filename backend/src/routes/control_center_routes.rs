@@ -890,7 +890,35 @@ pub async fn get_plant_master(
     .bind(plant_id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!({"plant":plant,"staff":staff})))
+    let mut response = json!({"plant":plant,"staff":staff});
+    if admin.require("plant_owners.manage").is_ok() {
+        let deliveries: Vec<serde_json::Value> = sqlx::query_scalar(
+            r#"
+            SELECT DISTINCT ON (d.channel) jsonb_build_object(
+                'channel',d.channel,'status',d.status,'attempts',d.attempts,
+                'failure',CASE
+                    WHEN d.last_error IN (
+                        'provider_reported_bounce','provider_reported_failure',
+                        'provider_outcome_unknown','recipient_ineligible',
+                        'idempotency_window_expired','provider_rate_limited',
+                        'provider_retryable','provider_rejected','provider_unreachable',
+                        'invalid_receipt'
+                    ) THEN d.last_error
+                    WHEN d.last_error IS NOT NULL THEN 'delivery_error'
+                END)
+            FROM plant_owner_welcome_deliveries d
+            JOIN plant_listing_requests lr ON lr.id=d.request_id AND lr.status='APPROVED'
+            JOIN rmc_plants p ON p.id=lr.plant_id AND p.owner_id=d.owner_id
+            WHERE p.id=$1
+            ORDER BY d.channel,d.created_at DESC,d.request_id DESC
+            "#,
+        )
+        .bind(plant_id)
+        .fetch_all(&state.db)
+        .await?;
+        response["welcome_deliveries"] = json!(deliveries);
+    }
+    Ok(Json(response))
 }
 
 #[cfg(test)]
