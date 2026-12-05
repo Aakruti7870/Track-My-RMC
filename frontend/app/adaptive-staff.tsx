@@ -62,7 +62,7 @@ function Workspace({ me }: { me:Me }) {
       <AppText variant="caption">Staff workspace</AppText>
       <AppText variant="title">{me.adaptive_workspace?.label || "My workspace"}</AppText>
       <AppText variant="body">{me.name}</AppText>
-      <AppText variant="caption">Assigned collections are read-only. Open your standard modules for actions already authorized by your Plant Owner.</AppText>
+      <AppText variant="caption">Assigned collections show explicitly approved actions when available. Other cross-role modules remain read-only. Open standard modules for your existing duties.</AppText>
       <Button label="Standard duties" variant="outline" onPress={()=>router.push(roleRouteFor(me.role) as Href)}/>
     </Card>
     <HomeAttendanceCard attendance={attendance}/>
