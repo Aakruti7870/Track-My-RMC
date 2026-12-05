@@ -1211,24 +1211,23 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .await,
         Err(AppError::Forbidden(_))
     ));
-    let Json(acknowledged) = supervisor_incidents::acknowledge_adaptive(
-        State(app.clone()),
-        user(staff, "accountant"),
-        Path(alerts[0]),
-        request(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(acknowledged["status"], "RESPONDING");
-    let Json(repeated) = supervisor_incidents::acknowledge_adaptive(
-        State(app.clone()),
-        user(staff, "accountant"),
-        Path(alerts[0]),
-        request(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(repeated["already_acknowledged"], true);
+    let acknowledge = || {
+        supervisor_incidents::acknowledge_adaptive(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(alerts[0]),
+            request(),
+        )
+    };
+    let (first, second) = tokio::join!(acknowledge(), acknowledge());
+    let first = first.unwrap().0;
+    let second = second.unwrap().0;
+    assert_eq!(first["status"], "RESPONDING");
+    assert_eq!(second["status"], "RESPONDING");
+    assert_ne!(
+        first["already_acknowledged"] == true,
+        second["already_acknowledged"] == true,
+    );
     let audit_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM audit_logs WHERE user_id=$1 AND action='adaptive.incident.acknowledge'
          AND resource_id=$2",
@@ -1239,6 +1238,16 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     .await
     .unwrap();
     assert_eq!(audit_count, 1);
+    let notifications: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM notifications WHERE user_id=$1
+         AND notification_type='incident_responding' AND reference_id=$2",
+    )
+    .bind(owner)
+    .bind(alerts[0].to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(notifications, 1);
     assert!(matches!(
         owner_routes::resolve_incident(
             State(app.clone()),
