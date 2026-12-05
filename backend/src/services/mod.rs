@@ -15,6 +15,7 @@ pub mod order_service;
 pub mod otp_delivery;
 pub mod payroll_service;
 pub mod plant_owner_alert;
+pub mod plant_owner_welcome;
 pub mod play_review;
 pub mod push_delivery;
 pub mod tracking_service;

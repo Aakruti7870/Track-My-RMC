@@ -1556,3 +1556,123 @@ async fn plant_master_search_and_owner_filter_preserve_permissions(db: PgPool) {
         );
     }
 }
+
+#[sqlx::test]
+async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
+    let router = trackmyrmc_backend::routes::build_app_router(state(db.clone()));
+    let (_, email, secret) = identity(
+        &db,
+        "central_admin",
+        true,
+        vec!["plant.view", "user.view", "plant_owners.manage"],
+    )
+    .await;
+    let login =
+        login_before_step_up(&router, "/api/admin/auth/verify-totp", &db, &email, &secret).await;
+    let token = login["token"].as_str().unwrap();
+    let (_, limited_email, limited_secret) =
+        identity(&db, "central_admin", true, vec!["plant.view", "user.view"]).await;
+    let limited = login_before_step_up(
+        &router,
+        "/api/admin/auth/verify-totp",
+        &db,
+        &limited_email,
+        &limited_secret,
+    )
+    .await;
+    let limited_token = limited["token"].as_str().unwrap();
+    let (_, other_email, other_secret) = identity(
+        &db,
+        "central_admin",
+        true,
+        vec!["plant.view", "user.view", "plant_owners.manage"],
+    )
+    .await;
+    let other = login_before_step_up(
+        &router,
+        "/api/admin/auth/verify-totp",
+        &db,
+        &other_email,
+        &other_secret,
+    )
+    .await;
+    let other_token = other["token"].as_str().unwrap();
+
+    let plants = "/api/control-center/plants/onboarding-imports";
+    let row = json!({
+        "kind":"plant","confirm_location":true,"plant_name":"Bulk plant fixture",
+        "address":"Synthetic batch lane","lat":19.4,"lng":73.4,"owner_name":"Fixture Owner",
+        "email":"import-owner@example.invalid","mobile":"12025550161","city":"Fixture City",
+        "state":"Fixture State","pincode":"410206","reason":"Fixture owner authorization confirmed"
+    });
+    let payload = json!({"rows":[row, row, {"kind":"staff"}]});
+    assert_eq!(
+        request(&router, plants, Some(limited_token), Some(payload.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (code, preview) = request(&router, plants, Some(token), Some(payload.clone())).await;
+    assert_eq!(code, StatusCode::OK, "{preview}");
+    assert_eq!(preview["rows"][0]["status"], "READY");
+    assert_eq!(preview["rows"][1]["status"], "REJECTED");
+    assert_eq!(preview["rows"][2]["status"], "REJECTED");
+    for table in ["rmc_plants", "plant_owner_welcome_deliveries"] {
+        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    let path = format!("{plants}/{}", preview["id"].as_str().unwrap());
+    assert_eq!(
+        request(&router, &path, Some(other_token), None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&router, &path, Some(token), Some(json!({"rows":[row]})))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let (first, second) = tokio::join!(
+        request(&router, &path, Some(token), Some(payload.clone())),
+        request(&router, &path, Some(token), Some(payload)),
+    );
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(first, second);
+    let committed = first.1;
+    assert_eq!(committed["status"], "COMPLETED");
+    assert_eq!(committed["rows"][0]["status"], "COMMITTED");
+    assert_eq!(committed["rows"][1]["status"], "REJECTED");
+    let (plant, intake, welcome): (Uuid, String, String) = sqlx::query_as(
+        "SELECT p.id,c.order_intake_mode,w.status FROM rmc_plants p
+         JOIN plant_admin_controls c ON c.plant_id=p.id
+         JOIN plant_listing_requests r ON r.plant_id=p.id
+         JOIN plant_owner_welcome_deliveries w ON w.request_id=r.id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(intake, "RFQ_ONLY");
+    assert_eq!(welcome, "PENDING");
+
+    let staff = json!({"rows":[{
+        "kind":"staff","plant_id":plant,"email":"import-staff@example.invalid",
+        "full_name":"Fixture Staff","role":"operator","reason":"Synthetic plant assignment"
+    }]});
+    let (code, preview) = request(&router, plants, Some(token), Some(staff.clone())).await;
+    assert_eq!(code, StatusCode::OK, "{preview}");
+    assert_eq!(preview["rows"][0]["status"], "READY");
+    let path = format!("{plants}/{}", preview["id"].as_str().unwrap());
+    let (code, result) = request(&router, &path, Some(token), Some(staff)).await;
+    assert_eq!(code, StatusCode::OK, "{result}");
+    assert_eq!(result["rows"][0]["status"], "COMMITTED");
+    let assignment: (String, bool) =
+        sqlx::query_as("SELECT employment_status,is_active FROM plant_staff WHERE plant_id=$1")
+            .bind(plant)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(assignment, ("PENDING".into(), false));
+}

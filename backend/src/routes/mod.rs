@@ -7,6 +7,7 @@ pub mod assistant_routes;
 pub mod auth_routes;
 pub mod authority_governance;
 pub mod automation_routes;
+mod bulk_onboarding;
 pub mod business_routes;
 pub mod cashfree_rmc_prepaid;
 pub mod cashfree_sandbox;
@@ -134,6 +135,16 @@ pub fn build_app_router(state: AppState) -> Router {
             "/api/owner/plants/:plant_id/transit-risk",
             get(concrete_transit_ai::plant_transit_risk),
         )
+        .route(
+            "/api/control-center/plants/onboarding-imports",
+            post(bulk_onboarding::preview).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/control-center/plants/onboarding-imports/:id",
+            get(bulk_onboarding::status)
+                .post(bulk_onboarding::commit)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         // Central Admin Plant Master is a distinct, permission-gated read model.
         .route(
             "/api/control-center/plants/master",
@@ -222,6 +233,10 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/control-center/marketing/campaigns/:id/cancel",
             post(admin_campaign::cancel),
+        )
+        .route(
+            "/api/control-center/marketing/campaigns/:id/:operation",
+            post(admin_campaign::sending_state),
         )
         .route(
             "/api/admin/auth/method",

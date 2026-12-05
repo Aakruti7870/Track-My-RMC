@@ -10,6 +10,7 @@ import { PlantVisibility } from './PlantVisibility';
 import { WhatsAppChats } from './WhatsAppChats';
 import { MarketingVcfChannel } from './MarketingVcfChannel';
 import { AdminSecurity } from './AdminSecurity';
+import { BulkOnboarding } from './BulkOnboarding';
 import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
 import apiClient, { markCentralSignedOut, rememberCentralSession, restoreCentralSession, setAccessToken } from './api';
 
@@ -88,7 +89,7 @@ type PlantMasterDetail = { plant: PlantMasterItem & {
 type AdminNotice = { id: string; event: string; title: string; body: string; read: boolean; created_at: string };
 type GooglePlace = { place_id: string; name: string; address: string; business_status?: string; city?: string|null; state?: string|null; pincode?: string|null };
 const STAFF_INVITE_ROLES = [['dispatcher','Dispatcher'],['supervisor','Supervisor'],['operator','Plant Operator'],['quality_engineer','Quality Engineer'],['accountant','Accountant'],['store_manager','Store Manager'],['fleet_manager','Fleet Manager']] as const;
-const emptyOnboard = {owner_name:'',email:'',mobile:'',city:'',state:'',pincode:'',reason:''};
+const emptyOnboard = {owner_name:'',email:'',mobile:'',city:'',state:'',pincode:'',reason:'',welcome_whatsapp:false};
 type AuthorityAccount = {
   id: string; email: string; full_name: string; enabled: boolean;
   mfa_enrolled: boolean; permissions: string[];
@@ -733,6 +734,19 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       await loadMarketing();
     }catch(e){setMarketingError(errorMessage(e));}
     finally{setMarketingBusy(false);}
+  }
+
+  async function changeCampaignSending(id:string, operation:'pause'|'resume') {
+    if (marketingBusy) return;
+    setMarketingBusy(true);setMarketingError('');setNotice('');
+    try {
+      await apiClient.post('/api/control-center/marketing/campaigns/' + encodeURIComponent(id) + '/' + operation, {
+        reason: 'Operator requested campaign ' + operation + ' from Marketing CRM',
+      });
+      setNotice(operation==='pause' ? 'Campaign paused. Messages already in flight may still arrive.' : 'Campaign sending resumed.');
+      await loadMarketing();
+    } catch(e) { setMarketingError(errorMessage(e)); }
+    finally { setMarketingBusy(false); }
   }
 
   async function cancelMarketingCampaign(id:string) {
@@ -1833,6 +1847,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
             )}
             {user.role === 'central_admin' && adminScreen==='plants' && permissions.includes('plant.view') && permissions.includes('user.view') && (
               <section id="plant-master" aria-label="Central Admin Plant Master" style={{marginTop:18,padding:14,border:'1px solid var(--tm-border)',borderRadius:12}}>
+                {user?.role==='central_admin' && permissions.includes('plant_owners.manage') &&
+                  permissions.includes('plant.view') && permissions.includes('user.view') && <BulkOnboarding />}
                 <div style={{display:'flex',alignItems:'center',gap:10}}>
                   <TrackIcon name="plants" size={24} />
                   <div>
@@ -1879,6 +1895,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     </div>
                     {!selectedGooglePlant.place_id&&<label style={{display:'flex',gap:8,alignItems:'start'}}><input type="checkbox" required checked={manualConfirmed} onChange={e=>setManualConfirmed(e.target.checked)} disabled={onboardBusy||geocodeBusy}/> I confirmed these coordinates belong to this plant.</label>}
                     <label>Owner authorization and onboarding reason<input required minLength={10} maxLength={500} value={onboardForm.reason} onChange={e=>setOnboardForm(old=>({...old,reason:e.target.value}))} style={inputStyle} disabled={onboardBusy} placeholder="Record confirmed owner consent and evidence"/></label>
+                    <label><input type="checkbox" checked={onboardForm.welcome_whatsapp} disabled={onboardBusy}
+                      onChange={event=>setOnboardForm(old=>({...old,welcome_whatsapp:event.target.checked}))} /> The owner agreed to receive the onboarding confirmation on WhatsApp.</label>
                     <button type="submit" disabled={onboardBusy||geocodeBusy} style={{...buttonStyle,marginTop:0}}>{onboardBusy?'Registering…':'Register Plant & Owner'}</button>
                     {onboardError&&<p role="alert">{onboardError}</p>}
                   </form>:<p>Plant onboarding permission required.</p>}
@@ -2156,7 +2174,11 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                             <strong>{draft.name}</strong> · {draft.segment}
                             <div style={{color:'var(--tm-muted)',fontSize:12}}>Template {draft.template} · {draft.status}</div>
                           </div>
-                          {['DRAFT','APPROVED','SENDING'].includes(draft.status)&&<button type="button" disabled={marketingBusy}
+                          {draft.status==='SENDING' && <button type="button" disabled={marketingBusy}
+                            onClick={()=>void changeCampaignSending(draft.id,'pause')}>Pause campaign</button>}
+                          {draft.status==='PAUSED' && <button type="button" disabled={marketingBusy}
+                            onClick={()=>void changeCampaignSending(draft.id,'resume')}>Resume campaign</button>}
+                          {['DRAFT','APPROVED','SENDING','PAUSED'].includes(draft.status)&&<button type="button" disabled={marketingBusy}
                             onClick={()=>void cancelMarketingCampaign(draft.id)}
                             style={{...buttonStyle,width:'auto',marginTop:0,padding:'7px 12px',background:'var(--tm-raised)',color:'var(--tm-text)',border:'1px solid var(--tm-border)'}}>
                             Cancel

@@ -749,6 +749,13 @@ pub async fn receive_meta_webhook(
                     (notification["id"].as_str(), notification["status"].as_str())
                 {
                     fanout_provider_status(&state, id, status).await;
+                    crate::services::plant_owner_welcome::mark_whatsapp_status(
+                        &state,
+                        id,
+                        status,
+                        notification["biz_opaque_callback_data"].as_str(),
+                    )
+                    .await?;
                 }
             }
         }
