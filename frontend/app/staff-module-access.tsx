@@ -17,7 +17,7 @@ type Flags = { view: boolean; create:boolean; edit: boolean; approve: boolean; e
 type Grant = Flags & { key: string; label: string; ceiling: Flags; overridden: boolean };
 type GrantsResponse = { permissions: Grant[] };
 type GrantEdit = Flags & { key: string };
-type AdaptiveReview = {version:number;requested_mode:string;active_workspaces:number;approved_workspaces:number;assignments:{staff_user_id:string|null;label:string;planned_email:string;modules:string[]}[];employees:{id:string;name:string;role:string}[]};
+type AdaptiveReview = {version:number;requested_mode:string;active_workspaces:number;approved_workspaces:number;assignments:{staff_user_id:string|null;label:string;planned_email:string;modules:string[];actions?:string[]}[];employees:{id:string;name:string;role:string}[]};
 const MODULE_SYMBOLS: Record<string, VectorSymbolName> = {
   dispatch_queue: "dispatch-queue",
   fleet_availability: "fleet-availability",
@@ -197,7 +197,7 @@ export default function StaffModuleAccess() {
         </OwnerGlass>
         {isOwner && plant ? <OwnerGlass style={{padding:14,gap:10}}>
           <AppText style={{color:p.text,fontWeight:"700"}}>Adaptive staff workspace approval</AppText>
-          <AppText style={{color:p.muted}}>Review the exact saved allocation. Approving grants read-only access after Central Admin activation. Existing module denials take precedence. Revocation removes adaptive access.</AppText>
+          <AppText style={{color:p.muted}}>Review the exact saved allocation, including any requested actions. Approval permits only the listed collections and explicit actions after Central Admin activation. Existing module denials take precedence. Revocation removes adaptive access.</AppText>
           <Button label="Review saved allocation" loading={adaptiveBusy} onPress={()=>void reviewAdaptive()}/>
           {adaptiveError ? <AppText style={{color:"#CF342A"}}>{adaptiveError}</AppText>:null}
           {adaptive && adaptivePlant===plant ? <>
@@ -205,6 +205,7 @@ export default function StaffModuleAccess() {
             {adaptive.assignments.map((a,i)=><View key={i} style={{gap:4}}>
               <AppText style={{color:p.text,fontWeight:"700"}}>{a.label} · {adaptive.employees.find(e=>e.id===a.staff_user_id)?.name||a.planned_email||"Unlinked employee"}</AppText>
               <AppText style={{color:p.muted}}>{a.modules.map(m=>m.replace(/_/g," ")).join(" · ")}</AppText>
+              <AppText style={{color:p.text}}>Requested actions: {a.actions?.length ? a.actions.map(action=>action==="incidents.acknowledge"?"Acknowledge incident (not resolve)":action).join(" · ") : "None (read-only)"}</AppText>
             </View>)}
             <TextInput value={adaptiveReason} onChangeText={setAdaptiveReason} maxLength={500} placeholder="Audit reason (10–500 characters)" placeholderTextColor={p.muted} style={{color:p.text,borderWidth:1,borderColor:p.border,padding:10,borderRadius:8}}/>
             <Button label="Approve exact saved allocation" disabled={adaptiveBusy||adaptiveReason.trim().length<10||adaptive.requested_mode!=="MULTI_ROLE"||!adaptive.assignments.length||adaptive.assignments.some(a=>!a.staff_user_id||!a.modules.length)} onPress={()=>void decideAdaptive(true)}/>
