@@ -26,6 +26,26 @@ pub async fn acknowledge(
     Json(request): Json<AcknowledgeRequest>,
 ) -> Result<Json<Value>, AppError> {
     check_role(&auth, &["supervisor"])?;
+    acknowledge_impl(state, auth, id, request, false).await
+}
+
+/// Separate action contract: an adaptive allocation alone is never sufficient.
+pub async fn acknowledge_adaptive(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AcknowledgeRequest>,
+) -> Result<Json<Value>, AppError> {
+    acknowledge_impl(state, auth, id, request, true).await
+}
+
+async fn acknowledge_impl(
+    state: AppState,
+    auth: AuthUser,
+    id: Uuid,
+    request: AcknowledgeRequest,
+    adaptive: bool,
+) -> Result<Json<Value>, AppError> {
     let reason = request.reason.trim();
     if !(10..=500).contains(&reason.chars().count()) {
         return Err(AppError::BadRequest(
@@ -33,26 +53,61 @@ pub async fn acknowledge(
         ));
     }
 
-    let plant: Uuid = sqlx::query_scalar("SELECT plant_id FROM driver_sos_plant_scope WHERE id=$1")
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| AppError::NotFound("Incident not found in one plant".into()))?;
-    super::staff_module_permissions::require(
-        &state,
-        &auth,
-        plant,
-        "incidents",
-        super::staff_module_permissions::Action::Edit,
-    )
-    .await?;
-
     let mut tx = state.db.begin().await?;
-    let status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM driver_sos_alerts WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let row: Option<(String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT status,plant_id,load_id FROM driver_sos_alerts WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (status, explicit_plant, load) =
+        row.ok_or_else(|| AppError::NotFound("Incident not found".into()))?;
+    let plant = if let Some(plant) = explicit_plant {
+        plant
+    } else {
+        let load = load.ok_or_else(|| AppError::NotFound("Incident not found in one plant".into()))?;
+        sqlx::query_scalar(
+            "SELECT o.plant_id FROM order_loads l JOIN orders o ON o.id=l.order_id
+             WHERE l.id=$1 FOR SHARE OF l,o",
+        )
+        .bind(load)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Incident not found in one plant".into()))?
+    };
+    let workspace_version = if adaptive {
+        Some(
+            super::staff_adaptive_workspace::require_incident_acknowledge(&mut tx, &auth, plant)
+                .await?,
+        )
+    } else {
+        // Keep membership stable until the mutation and audit commit.
+        let assigned: Option<Uuid> = sqlx::query_scalar(
+            "SELECT ps.user_id FROM plant_staff ps JOIN users u ON u.id=ps.user_id
+             JOIN rmc_plants p ON p.id=ps.plant_id
+             WHERE ps.plant_id=$1 AND ps.user_id=$2 AND ps.role=$3 AND u.role=ps.role
+             AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE'
+             AND u.is_active AND p.is_active FOR SHARE OF ps,u,p",
+        )
+        .bind(plant)
+        .bind(auth.user_id)
+        .bind(&auth.role)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if assigned.is_none() {
+            return Err(AppError::Forbidden("Active plant staff assignment required".into()));
+        }
+        super::staff_module_permissions::require_staff_permission(
+            &mut tx,
+            &auth,
+            plant,
+            "incidents",
+            super::staff_module_permissions::Action::Edit,
+        )
+        .await?;
+        None
+    };
+    let status = Some(status);
     match status.as_deref() {
         Some("RESPONDING") => {
             tx.commit().await?;
@@ -75,17 +130,23 @@ pub async fn acknowledge(
         .await?;
     sqlx::query(
         "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
-         VALUES($1,'supervisor.incident.acknowledge','driver_sos_alert',$2,$3)",
+         VALUES($1,$2,'driver_sos_alert',$3,$4)",
     )
     .bind(auth.user_id)
+    .bind(if adaptive {
+        "adaptive.incident.acknowledge"
+    } else {
+        "supervisor.incident.acknowledge"
+    })
     .bind(id.to_string())
-    .bind(json!({"plant_id":plant,"reason":reason,"status":"RESPONDING"}))
+    .bind(json!({"plant_id":plant,"reason":reason,"status":"RESPONDING",
+        "canonical_role":auth.role,"workspace_version":workspace_version}))
     .execute(&mut *tx)
     .await?;
     sqlx::query(
         "INSERT INTO notifications(user_id,title,body,notification_type,reference_id)
          SELECT p.owner_id,'Incident response in progress',
-           'A supervisor acknowledged a safety incident. Review and resolve it in the incident register.',
+           'An authorized staff member acknowledged a safety incident. Review and resolve it in the incident register.',
            'incident_responding',$2
          FROM rmc_plants p WHERE p.id=$1 AND p.owner_id IS NOT NULL",
     )
