@@ -153,7 +153,10 @@ try {
         id:'synthetic-plant',name:'Synthetic Plant A',code:'PLANT-TEST',city:'Panvel',state:'Maharashtra',
         address:'Example test address',owner_name:'Fixture Owner',owner_email:'fixture-owner@example.invalid',
         owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:1
-      },staff:[{user_id:'staff-fixture',name:'Test Supervisor',email:'supervisor@example.invalid',role:'supervisor',active:true,employment_status:'ACTIVE'}]});
+      },staff:[{user_id:'staff-fixture',name:'Test Supervisor',email:'supervisor@example.invalid',role:'supervisor',active:true,employment_status:'ACTIVE'}],welcome_deliveries:[
+        {channel:'email',status:'FAILED',attempts:1,failure:'provider_reported_bounce'},
+        {channel:'whatsapp',status:'ACCEPTED',attempts:2,failure:null},
+      ]});
       if(path==='/health')return reply({status:'ok',database:'connected',environment:'test'});
       if(path.endsWith('/collections/users'))return reply({items:[{id:'synthetic-user',full_name:'Previous workspace record'}]});
       if(path.endsWith('/collections/orders')){
@@ -330,6 +333,9 @@ try {
     await page.getByText('Fixture Owner').first().waitFor();
     await button('Open plant record').click();
     await page.getByText('Test Supervisor').waitFor();
+    const welcomeDelivery=page.getByRole('region',{name:'Owner welcome delivery'});
+    await welcomeDelivery.getByText(/Recipient mail server bounced the message/).waitFor();
+    await welcomeDelivery.getByText(/Accepted by provider/).waitFor();
     await button('Review plant governance').click();
     await page.getByText('Not verified or expired').waitFor();
     await goAdmin('Marketing CRM');

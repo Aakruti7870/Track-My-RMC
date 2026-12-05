@@ -265,7 +265,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     setModuleQuery('');
     setShowAdminNotices(false);
     if (currentScreen() === page) { setAdminScreen(page); return; }
-    window.location.hash='#/admin/'+page;
+    // This click already resets the workspace controls. A second hashchange
+    // reset can discard search input entered immediately after navigation.
+    window.history.pushState(null,'','#/admin/'+page);
     setAdminScreen(page);
   }
   useEffect(()=>{
