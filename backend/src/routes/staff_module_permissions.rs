@@ -128,7 +128,7 @@ pub const ALL_KEYS: [&str; 20] = [
 pub fn known_module(key: &str) -> bool {
     ALL_KEYS.contains(&key)
 }
-const ALL_LABELS: [&str; 20] = [
+pub(crate) const ALL_LABELS: [&str; 20] = [
     "Dispatch Queue",
     "Fleet Availability",
     "Challan & Gate Pass",

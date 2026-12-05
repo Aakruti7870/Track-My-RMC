@@ -584,3 +584,21 @@ body { margin: 0; }
 @media (max-width: 760px) {
   .tm-sidebar .tm-nav-search .tm-module-search,.tm-nav-group-toggle,.tm-nav-clear { min-height: 48px; }
 }
+
+/* Plant Master staff workspace planning uses existing Admin theme tokens. */
+.staff-workspace-config{margin-top:14px;padding:12px;border:1px solid var(--tm-border);border-radius:10px;background:var(--tm-canvas);display:grid;gap:10px;min-width:0}
+.staff-workspace-config h4,.staff-workspace-config h5,.staff-workspace-config p{margin:0}
+.staff-workspace-config p{font-size:12px;color:var(--tm-muted);overflow-wrap:anywhere}
+.staff-workspace-config label{display:grid;gap:5px;font-size:12px;min-width:0}
+.staff-workspace-config input,.staff-workspace-config select{width:100%;box-sizing:border-box;min-width:0;padding:9px;background:var(--tm-panel);color:var(--tm-text);border:1px solid var(--tm-control-outline);border-radius:7px}
+.swc-heading,.swc-row,.swc-stats{display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:space-between}
+.swc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:8px}
+.swc-employee{display:grid;gap:8px;padding:10px;min-width:0;border:1px solid var(--tm-border);border-radius:8px;background:var(--tm-raised)}
+.swc-status,.swc-success{color:var(--tm-success-text)!important}
+.swc-warning{color:var(--tm-warning-text)!important}
+.swc-error{color:var(--tm-error-text)!important}
+.swc-stats{font-size:12px}
+.staff-workspace-config button{padding:9px 12px;border:1px solid var(--tm-control-outline);border-radius:7px;background:var(--tm-raised);color:var(--tm-text);cursor:pointer}
+.staff-workspace-config button.swc-primary{background:var(--tm-orange-action);color:var(--tm-on-action)}
+.staff-workspace-config button:disabled{opacity:.6;cursor:not-allowed}
+.staff-workspace-config :focus-visible{outline:2px solid var(--tm-focus);outline-offset:2px}

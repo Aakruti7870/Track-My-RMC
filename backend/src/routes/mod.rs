@@ -49,10 +49,12 @@ pub mod plant_staff_manager;
 pub mod play_review;
 pub mod provisional_requests;
 pub mod rmc_rfq_leads;
+pub mod staff_adaptive_workspace;
 pub mod staff_collections;
 pub mod staff_lifecycle;
 pub mod staff_module_permissions;
 pub mod staff_routes;
+pub mod staff_workspace_drafts;
 pub mod storage_routes;
 pub mod supervisor_incidents;
 pub mod well_known;
@@ -140,6 +142,27 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/control-center/plants/:plant_id/master",
             get(control_center_routes::get_plant_master),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/staff-workspace-draft",
+            get(staff_workspace_drafts::get_draft).put(staff_workspace_drafts::save_draft),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/staff-workspace-draft/register",
+            post(staff_workspace_drafts::register_planned),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/staff-workspace-draft/activation",
+            post(staff_adaptive_workspace::set_activation),
+        )
+        .route(
+            "/api/owner/plants/:plant_id/adaptive-workspace",
+            get(staff_adaptive_workspace::owner_review)
+                .post(staff_adaptive_workspace::owner_decision),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/collection/:kind",
+            get(staff_collections::get_adaptive_collection),
         )
         // Exact Google Place ID hold for linked and unregistered map listings.
         .route(

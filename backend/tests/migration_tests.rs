@@ -170,8 +170,9 @@ async fn migrations_apply_from_an_empty_database() {
     pool.close().await;
 }
 
-// The SOS migration reads assignment history added by migrations 46 and 47.
-const MIGRATIONS_PENDING_AFTER_RFQ_44: [i64; 6] = [42, 43, 45, 46, 47, 20261119013000];
+// The SOS and adaptive activation migrations depend on assignment history added
+// by migrations 46 and 47. They must remain pending in the legacy fixture.
+const PENDING_AFTER_RFQ_44: [i64; 7] = [42, 43, 45, 46, 47, 20261119013000, 20261205030100];
 
 /// A previous production deployment may have already applied migration 44
 /// before the security PR that introduces 42/43/45 is merged. Prove SQLx can
@@ -184,7 +185,7 @@ async fn late_session_migrations_apply_after_existing_rfq_version_44(pool: sqlx:
     let deployed = sqlx::migrate::Migrator {
         migrations: Cow::Owned(
             all.iter()
-                .filter(|migration| !MIGRATIONS_PENDING_AFTER_RFQ_44.contains(&migration.version))
+                .filter(|migration| !PENDING_AFTER_RFQ_44.contains(&migration.version))
                 .cloned()
                 .collect(),
         ),
@@ -229,7 +230,7 @@ async fn late_session_migrations_apply_after_existing_rfq_version_44(pool: sqlx:
     all.run(&pool)
         .await
         .expect("pending session and refresh migrations must apply after version 44");
-    for version in MIGRATIONS_PENDING_AFTER_RFQ_44 {
+    for version in PENDING_AFTER_RFQ_44 {
         let applied: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=$1 AND success=TRUE)",
         )
@@ -256,7 +257,7 @@ async fn late_session_migrations_apply_after_existing_rfq_version_44(pool: sqlx:
     let history_after: Vec<(i64, Vec<u8>)> = sqlx::query_as(
         "SELECT version,checksum FROM _sqlx_migrations WHERE NOT (version = ANY($1)) ORDER BY version",
     )
-    .bind(&MIGRATIONS_PENDING_AFTER_RFQ_44[..])
+    .bind(&PENDING_AFTER_RFQ_44[..])
     .fetch_all(&pool)
     .await
     .unwrap();
@@ -279,7 +280,7 @@ async fn duplicate_slots_abort_upgrade_without_record_loss(pool: sqlx::PgPool) {
     let baseline = sqlx::migrate::Migrator {
         migrations: Cow::Owned(
             all.iter()
-                .filter(|migration| !MIGRATIONS_PENDING_AFTER_RFQ_44.contains(&migration.version))
+                .filter(|migration| !PENDING_AFTER_RFQ_44.contains(&migration.version))
                 .cloned()
                 .collect(),
         ),

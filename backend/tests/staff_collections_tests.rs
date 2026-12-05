@@ -851,3 +851,304 @@ async fn owner_production_view_reflects_operator_write_and_revocation(db: PgPool
     assert_eq!(data["items"][0]["id"], order_id.to_string());
     assert_eq!(data["items"][0]["badge_status"], "in_production");
 }
+
+#[sqlx::test]
+async fn adaptive_collection_grants_only_explicit_plant_reads_and_never_survives_suspension(
+    db: PgPool,
+) {
+    let owner = create_user(&db, "owner").await;
+    let staff = create_user(&db, "accountant").await;
+    let other = create_user(&db, "accountant").await;
+    let customer = create_user(&db, "customer").await;
+    let plant = create_plant(&db, owner).await;
+    let outside = create_plant(&db, owner).await;
+    let order = create_order(&db, customer, plant).await;
+    create_order(&db, customer, outside).await;
+    sqlx::query("INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id) VALUES('CI','CI',19,73,'APPROVED',$1)")
+        .bind(plant).execute(&db).await.unwrap();
+    sqlx::query("UPDATE users SET work_email_verified_at=clock_timestamp() WHERE id=$1")
+        .bind(staff)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO user_totp_credentials(user_id,secret_key,is_enabled) VALUES($1,'fixture-only',TRUE)")
+        .bind(staff).execute(&db).await.unwrap();
+    let assignment: Uuid = sqlx::query_scalar("INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE) RETURNING assignment_id")
+        .bind(plant).bind(staff).fetch_one(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_adaptive_owner_approvals(plant_id,draft_version,user_id,assignment_id,owner_id,modules) VALUES($1,1,$2,$3,$4,ARRAY['dispatch_queue']::text[])")
+        .bind(plant).bind(staff).bind(assignment).bind(owner).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_adaptive_workspaces(plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by) VALUES($1,$2,$3,$4,1,'Fixture combined',ARRAY['dispatch_queue']::text[],$4)")
+        .bind(plant).bind(staff).bind(assignment).bind(owner).execute(&db).await.unwrap();
+    let app = state(db.clone());
+    let data = staff_collections::get_adaptive_collection(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path("dispatch".into()),
+    )
+    .await
+    .unwrap()
+    .0;
+    let items = data["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], order.to_string());
+    assert!(items[0]["nav"].is_null());
+    assert!(items[0]["actions"].as_array().unwrap().is_empty());
+    assert!(trackmyrmc_backend::auth::middleware::check_role(
+        &user(staff, "accountant"),
+        &["dispatcher"]
+    )
+    .is_err());
+    for kind in ["invoices", "quality", "users", "kyc", "drivers"] {
+        assert!(matches!(
+            staff_collections::get_adaptive_collection(
+                State(app.clone()),
+                user(staff, "accountant"),
+                Path(kind.into())
+            )
+            .await,
+            Err(AppError::Forbidden(_))
+        ));
+    }
+    assert!(matches!(
+        staff_collections::get_adaptive_collection(
+            State(app.clone()),
+            user(other, "accountant"),
+            Path("dispatch".into())
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_edit,can_approve,updated_by) VALUES($1,$2,'dispatch_queue',FALSE,FALSE,FALSE,$3) ON CONFLICT(plant_id,user_id,module_key) DO UPDATE SET can_view=FALSE,can_edit=FALSE,can_approve=FALSE,can_create=FALSE,can_export=FALSE")
+        .bind(plant).bind(staff).bind(owner).execute(&db).await.unwrap();
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plant_staff_adaptive_workspaces WHERE plant_id=$1 AND user_id=$2",
+    )
+    .bind(plant)
+    .bind(staff)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 0);
+    sqlx::query("DELETE FROM plant_staff_module_permissions WHERE plant_id=$1 AND user_id=$2 AND module_key='dispatch_queue'")
+        .bind(plant).bind(staff).execute(&db).await.unwrap();
+    assert!(matches!(
+        staff_collections::get_adaptive_collection(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path("dispatch".into())
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    sqlx::query("INSERT INTO plant_staff_adaptive_owner_approvals(plant_id,draft_version,user_id,assignment_id,owner_id,modules) VALUES($1,2,$2,$3,$4,ARRAY['dispatch_queue']::text[])")
+        .bind(plant).bind(staff).bind(assignment).bind(owner).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_adaptive_workspaces(plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by) VALUES($1,$2,$3,$4,2,'Fixture combined',ARRAY['dispatch_queue']::text[],$4)")
+        .bind(plant).bind(staff).bind(assignment).bind(owner).execute(&db).await.unwrap();
+    sqlx::query("UPDATE plant_staff SET employment_status='SUSPENDED',is_active=FALSE WHERE plant_id=$1 AND user_id=$2")
+        .bind(plant).bind(staff).execute(&db).await.unwrap();
+    sqlx::query("UPDATE plant_staff SET employment_status='ACTIVE',is_active=TRUE WHERE plant_id=$1 AND user_id=$2")
+        .bind(plant).bind(staff).execute(&db).await.unwrap();
+    assert!(matches!(
+        staff_collections::get_adaptive_collection(
+            State(app),
+            user(staff, "accountant"),
+            Path("dispatch".into())
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+}
+
+#[sqlx::test]
+async fn adaptive_collection_catalog_queries_all_twenty_modules(db: PgPool) {
+    let owner = create_user(&db, "owner").await;
+    let staff = create_user(&db, "accountant").await;
+    let plant = create_plant(&db, owner).await;
+    let outside = create_plant(&db, owner).await;
+    sqlx::query("INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id) VALUES('CI','CI',19,73,'APPROVED',$1)")
+        .bind(plant).execute(&db).await.unwrap();
+    sqlx::query("UPDATE users SET work_email_verified_at=clock_timestamp() WHERE id=$1")
+        .bind(staff)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO user_totp_credentials(user_id,secret_key,is_enabled) VALUES($1,'fixture-only',TRUE)")
+        .bind(staff).execute(&db).await.unwrap();
+    let assignment: Uuid = sqlx::query_scalar("INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE) RETURNING assignment_id")
+        .bind(plant).bind(staff).fetch_one(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_adaptive_owner_approvals(plant_id,draft_version,user_id,assignment_id,owner_id,modules) VALUES($1,1,$2,$3,$4,ARRAY['dispatch_queue','fleet_availability','challan_gate_pass','material_inventory','billing_ledger','payroll','production_queue','quality_register','mix_designs','diesel_ledger','suppliers','purchases','quotations','expenses','rate_cards','workforce','incidents','plant_reports','driver_roster','employee_master']::text[])")
+        .bind(plant).bind(staff).bind(assignment).bind(owner).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_adaptive_workspaces(plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by) SELECT plant_id,user_id,assignment_id,owner_id,draft_version,'Fixture',modules,owner_id FROM plant_staff_adaptive_owner_approvals WHERE plant_id=$1")
+        .bind(plant).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_suppliers(plant_id,name) VALUES($1,'Inside supplier'),($2,'Outside supplier')")
+        .bind(plant).bind(outside).execute(&db).await.unwrap();
+    let app = state(db.clone());
+    for kind in [
+        "dispatch",
+        "production",
+        "quality",
+        "fleet",
+        "inventory",
+        "invoices",
+        "ledger",
+        "challans",
+        "payroll",
+        "mix-designs",
+        "diesel",
+        "suppliers",
+        "purchases",
+        "quotations",
+        "expenses",
+        "rate-cards",
+        "workforce",
+        "incidents",
+        "reports",
+        "driver-roster",
+        "employees",
+    ] {
+        let data = staff_collections::get_adaptive_collection(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(kind.into()),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("collection {kind}: {e:?}"))
+        .0;
+        let items = data["items"].as_array().unwrap();
+        assert!(items
+            .iter()
+            .all(|item| item["nav"].is_null()
+                && item["actions"].as_array().is_some_and(Vec::is_empty)));
+        if kind == "suppliers" {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["primary"], "Inside supplier");
+        }
+    }
+}
+
+#[sqlx::test]
+async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_final(db: PgPool) {
+    use trackmyrmc_backend::{
+        auth::control_center::WebAdmin, routes::staff_adaptive_workspace as adaptive,
+    };
+
+    let owner = create_user(&db, "owner").await;
+    let outsider = create_user(&db, "owner").await;
+    let staff = create_user(&db, "accountant").await;
+    let admin_id = create_user(&db, "central_admin").await;
+    let plant = create_plant(&db, owner).await;
+    sqlx::query("INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id) VALUES('CI','CI',19,73,'APPROVED',$1)")
+        .bind(plant).execute(&db).await.unwrap();
+    for id in [owner, outsider, staff, admin_id] {
+        sqlx::query("INSERT INTO user_totp_credentials(user_id,secret_key,is_enabled) VALUES($1,'fixture-only',TRUE)")
+            .bind(id).execute(&db).await.unwrap();
+    }
+    sqlx::query("UPDATE users SET work_email_verified_at=clock_timestamp() WHERE id=$1")
+        .bind(staff)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE)",
+    )
+    .bind(plant)
+    .bind(staff)
+    .execute(&db)
+    .await
+    .unwrap();
+    let permissions = vec![
+        "plant.view".to_string(),
+        "user.view".to_string(),
+        "plant_owners.manage".to_string(),
+    ];
+    let token_hash = "a".repeat(64);
+    sqlx::query(
+        "INSERT INTO control_center_access(user_id,approved,permissions) VALUES($1,TRUE,$2)",
+    )
+    .bind(admin_id)
+    .bind(&permissions)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO control_center_sessions(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 hour')")
+        .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
+    let assignments = serde_json::json!([{
+        "staff_user_id":staff,"label":"Combined","planned_email":"","modules":["dispatch_queue"]
+    }]);
+    sqlx::query("INSERT INTO plant_staff_workspace_drafts(plant_id,version,requested_mode,assignments,updated_by) VALUES($1,1,'MULTI_ROLE',$2,$3)")
+        .bind(plant).bind(assignments).bind(admin_id).execute(&db).await.unwrap();
+    let app = state(db.clone());
+    let activate = || {
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "version":1,"reason":"Owner requested combined workspace",
+                "owner_authorized":true,"enabled":true
+            }))
+            .unwrap(),
+        )
+    };
+    let admin = || WebAdmin {
+        user: user(admin_id, "central_admin"),
+        permissions: permissions.clone(),
+        token_hash: token_hash.clone(),
+    };
+    assert!(matches!(
+        adaptive::set_activation(State(app.clone()), admin(), Path(plant), activate()).await,
+        Err(AppError::Forbidden(_))
+    ));
+    let decision = |version, approve| {
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "version":version,"approve":approve,"reason":"Review of exact staff allocation"
+            }))
+            .unwrap(),
+        )
+    };
+    assert!(matches!(
+        adaptive::owner_decision(
+            State(app.clone()),
+            user(outsider, "owner"),
+            Path(plant),
+            decision(1, true)
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    let Json(approval) = adaptive::owner_decision(
+        State(app.clone()),
+        user(owner, "owner"),
+        Path(plant),
+        decision(1, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(approval["success"], true);
+    let Json(activation) =
+        adaptive::set_activation(State(app.clone()), admin(), Path(plant), activate())
+            .await
+            .unwrap();
+    assert_eq!(activation["effective_mode"], "MULTI_ROLE_READ_ONLY");
+    assert_eq!(activation["version"], 2);
+    assert!(adaptive::effective(&db, &user(staff, "accountant"))
+        .await
+        .unwrap()
+        .is_some());
+    let Json(revocation) = adaptive::owner_decision(
+        State(app.clone()),
+        user(owner, "owner"),
+        Path(plant),
+        decision(2, false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(revocation["success"], true);
+    assert!(adaptive::effective(&db, &user(staff, "accountant"))
+        .await
+        .unwrap()
+        .is_none());
+    assert!(
+        adaptive::set_activation(State(app), admin(), Path(plant), activate())
+            .await
+            .is_err()
+    );
+}

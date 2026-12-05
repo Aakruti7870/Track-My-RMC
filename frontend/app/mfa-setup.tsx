@@ -39,7 +39,7 @@ export default function MfaSetup() {
     // A review fixture (and already-enrolled staff) never has a pending
     // first-factor enrollment challenge. Do not treat its login JWT as one.
     if (user.mfa_enabled || user.mfa_configured === false) {
-      router.replace(roleRouteFor(user.role) as any);
+      router.replace(roleRouteFor(user.role, user.adaptive_workspace) as any);
       return;
     }
     let active = true;
@@ -105,7 +105,7 @@ export default function MfaSetup() {
 
   const finish = async () => {
     await refreshMe();
-    router.replace(user ? (roleRouteFor(user.role) as any) : ("/login" as any));
+    router.replace(user ? (roleRouteFor(user.role, user.adaptive_workspace) as any) : ("/login" as any));
   };
 
   if (recoveryCodes) {

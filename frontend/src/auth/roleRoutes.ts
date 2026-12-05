@@ -13,7 +13,10 @@ export const ROLE_ROUTES = {
   store_manager: "/store_manager",
 } as const;
 
-export function roleRouteFor(role?: string | null): string {
+const ADAPTIVE_STAFF_ROLES = new Set(['dispatcher','operator','supervisor','accountant','quality_engineer','fleet_manager','store_manager']);
+
+export function roleRouteFor(role?: string | null, adaptiveWorkspace?: {modules:string[]} | null): string {
   if (!role) return "/role-home";
+  if (ADAPTIVE_STAFF_ROLES.has(role) && adaptiveWorkspace?.modules?.length) return "/adaptive-staff";
   return ROLE_ROUTES[role as keyof typeof ROLE_ROUTES] ?? "/role-home";
 }
