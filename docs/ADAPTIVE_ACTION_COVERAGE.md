@@ -1,0 +1,47 @@
+# Adaptive operational action coverage
+
+Release verdict **NO-GO**. This inventory describes the existing server contracts and the current action catalog. Operational parity, approved operational contexts, and final acceptance remain incomplete.
+
+## Existing collection contracts
+
+Every row uses `GET /api/staff/adaptive-workspace/collection/{kind}` through `staff_collections::get_adaptive_collection` and the embedded `StaffCollection` in `frontend/app/adaptive-staff.tsx`. Reads require the matching module in an active workspace with the exact current owner approval, employee assignment, canonical operational staff role and plant scope. An explicit view denial takes precedence. The read queries have no database mutations or independent approval actions. `adaptive_collection_catalog_queries_all_twenty_modules` exercises the query catalog with a populated supplier isolation assertion. Other populated cases and all action-specific acceptance remain to be established where applicable.
+
+| Module key | Collection kind | Existing adaptive write contract | Operational acceptance |
+| --- | --- | --- | --- |
+| dispatch_queue | dispatch | None | NOT RUN |
+| fleet_availability | fleet | None | NOT RUN |
+| challan_gate_pass | challans | None | NOT RUN |
+| material_inventory | inventory | None | NOT RUN |
+| billing_ledger | invoices, ledger | None | NOT RUN |
+| payroll | payroll | None | NOT RUN |
+| production_queue | production | None | NOT RUN |
+| quality_register | quality | None | NOT RUN |
+| mix_designs | mix-designs | None | NOT RUN |
+| diesel_ledger | diesel | None | NOT RUN |
+| suppliers | suppliers | None | NOT RUN |
+| purchases | purchases | None | NOT RUN |
+| quotations | quotations | None | NOT RUN |
+| expenses | expenses | None | NOT RUN |
+| rate_cards | rate-cards | None | NOT RUN |
+| workforce | workforce | None | NOT RUN |
+| incidents | incidents | `incidents.acknowledge` | See action below |
+| plant_reports | reports | None | NOT RUN |
+| driver_roster | driver-roster | None | NOT RUN |
+| employee_master | employees | None | NOT RUN |
+
+## Action contracts
+
+| Module | Action ID | Method and route | Domain handler | Grant, role and scope | Approval and separation | UI | PostgreSQL effects | Tests and outcome |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| incidents | `incidents.acknowledge` | `POST /api/staff/adaptive-workspace/incidents/:incident_id/acknowledge` | `supervisor_incidents::acknowledge_impl` | Seven operational staff roles, exact approved action and module, active staff assignment, matching incident plant, edit denials prevail | Plant Owner approves the draft, Central Admin activates it. The allowed transition is OPEN to RESPONDING | Embedded incident collection and reason modal | Locks incident and grant rows, updates `driver_sos_alerts`, inserts one audit entry and owner notification | Existing approval/revocation integration test checks activation, wrong-plant denial, direct canonical-action denial, repeat idempotency and audit. Catalog test checks role ceiling. Concurrent acceptance NOT RUN |
+| incidents | `incidents.resolve` | No adaptive route | Existing canonical owner resolution | Excluded from the adaptive catalog | Final resolution remains an owner action | Canonical incident register | No adaptive database effect | INTENTIONALLY FORBIDDEN by the draft validator and catalog |
+
+Standard shortcuts depend on the existing canonical role and plant grants. These shortcuts do not establish adaptive operational parity.
+
+## Verification record
+
+- Consolidated base `b29e2252b3971e42a5fb624d47ae83f707552ff0` contains PRs #279, #280 and #281. [PR #282](https://github.com/Aakruti7870/Track-My-RMC/pull/282)
+- Backend CI on the base failed formatting and two legacy fixture tests on PostgreSQL 16 and 18. Both fixtures ran the explicit-action migration while its activation dependency was omitted. [Failed run](https://github.com/Aakruti7870/Track-My-RMC/actions/runs/47505314417)
+- Repair HEAD `b394ed9bbbc4ea9aeab5e5e62f10accb6fbfd755` fixes formatting and fixture ordering without editing migration SQL. Local module discovery, frontend typecheck, auth routing, 22 API tests, eight map tests, Admin Web build and QR test passed on that head. [Repair PR](https://github.com/Aakruti7870/Track-My-RMC/pull/283) · [Repair Backend CI](https://github.com/Aakruti7870/Track-My-RMC/actions/runs/47517241570)
+- The catalog slice centralizes incident action discovery and eligibility while reusing the existing transaction guard and handler. It introduces no migration and adds no grant. The server-owned role context and default/active role switching are still pending.
+- Full operational action inventory, financial segregation and immutability acceptance, Admin role configuration, bulk onboarding durability, and signed email delivery reconciliation remain open. Staging providers, device acceptance, and exact-head release acceptance remain unverified.

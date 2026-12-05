@@ -18,6 +18,37 @@ use uuid::Uuid;
 
 pub const SUPPORTED: [&str; 20] = super::staff_module_permissions::ALL_KEYS;
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum AdaptiveAction {
+    AcknowledgeIncident,
+}
+
+impl AdaptiveAction {
+    pub(crate) const ALL: [Self; 1] = [Self::AcknowledgeIncident];
+
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            Self::AcknowledgeIncident => "incidents.acknowledge",
+        }
+    }
+
+    pub(crate) const fn module(self) -> &'static str {
+        match self {
+            Self::AcknowledgeIncident => "incidents",
+        }
+    }
+
+    pub(crate) const fn eligible_roles(self) -> &'static [&'static str] {
+        match self {
+            Self::AcknowledgeIncident => staff_lifecycle::ROLES,
+        }
+    }
+
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.id() == id)
+    }
+}
+
 pub(crate) fn collection_module(kind: &str) -> Option<&'static str> {
     match kind {
         "dispatch" => Some("dispatch_queue"),
@@ -104,20 +135,26 @@ pub(crate) async fn require_incident_acknowledge(
     user: &AuthUser,
     plant: Uuid,
 ) -> Result<i64, AppError> {
+    let action = AdaptiveAction::AcknowledgeIncident;
+    if !action.eligible_roles().contains(&user.role.as_str()) {
+        return Err(AppError::Forbidden(
+            "Explicit incident action approval required".into(),
+        ));
+    }
     let query = format!(
         "SELECT w.draft_version {ACTIVE_SCOPE}
-        AND w.plant_id=$3 AND 'incidents.acknowledge'=ANY(w.actions)
-        AND u.role IN ('dispatcher','operator','supervisor','accountant','quality_engineer','fleet_manager','store_manager')
-        AND 'incidents'=ANY(w.modules)
+        AND w.plant_id=$3 AND $4=ANY(w.actions) AND $5=ANY(w.modules)
         AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
           WHERE g.plant_id=w.plant_id AND g.user_id=w.user_id
-          AND g.module_key='incidents' AND NOT g.can_edit)
+          AND g.module_key=$5 AND NOT g.can_edit)
         FOR SHARE OF w,a,ps,u,p,owner"
     );
     sqlx::query_scalar(&query)
         .bind(user.user_id)
         .bind(&user.role)
         .bind(plant)
+        .bind(action.id())
+        .bind(action.module())
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| AppError::Forbidden("Explicit incident action approval required".into()))
@@ -495,6 +532,26 @@ pub async fn set_activation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incident_action_is_explicit_and_limited_to_operational_staff() {
+        let action = AdaptiveAction::AcknowledgeIncident;
+        assert_eq!(AdaptiveAction::from_id(action.id()), Some(action));
+        assert_eq!(action.module(), "incidents");
+        assert_eq!(AdaptiveAction::from_id("incidents.resolve"), None);
+        assert!(action.eligible_roles().contains(&"accountant"));
+        for role in [
+            "owner",
+            "plant_owner",
+            "admin",
+            "central_admin",
+            "authority",
+            "customer",
+            "driver",
+        ] {
+            assert!(!action.eligible_roles().contains(&role), "{role}");
+        }
+    }
+
     fn assignment(modules: &[&str]) -> drafts::Assignment {
         drafts::Assignment {
             staff_user_id: Some(Uuid::new_v4()),

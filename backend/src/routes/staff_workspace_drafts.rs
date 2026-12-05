@@ -1,5 +1,8 @@
 //! Central Admin planning only. No login, role, permission or session is changed.
-use super::staff_module_permissions::{ALL_KEYS, ALL_LABELS};
+use super::{
+    staff_adaptive_workspace::AdaptiveAction,
+    staff_module_permissions::{ALL_KEYS, ALL_LABELS},
+};
 use crate::{auth::control_center::WebAdmin, error::AppError, state::AppState};
 use axum::{
     extract::{Path, State},
@@ -33,10 +36,12 @@ pub struct SaveDraft {
 }
 
 pub(crate) fn valid_actions(modules: &[String], actions: &[String]) -> bool {
-    actions.len() <= 1
-        && actions.iter().all(|action| {
-            action == "incidents.acknowledge" && modules.iter().any(|m| m == "incidents")
+    let mut seen = HashSet::new();
+    actions.iter().all(|id| {
+        AdaptiveAction::from_id(id).is_some_and(|action| {
+            modules.iter().any(|module| module == action.module()) && seen.insert(action)
         })
+    })
 }
 
 fn validate(input: &mut SaveDraft) -> Result<(), AppError> {
@@ -119,7 +124,7 @@ fn response(version: i64, mode: String, assignments: Value) -> Value {
         "version": version, "requested_mode": mode, "assignments": assignments,
         "effective_mode": "STANDARD", "activation_available": true,
         "activation_modules": super::staff_adaptive_workspace::SUPPORTED,
-        "activation_actions": ["incidents.acknowledge"],
+        "activation_actions": AdaptiveAction::ALL.map(AdaptiveAction::id),
         "modules": ALL_KEYS.iter().zip(ALL_LABELS.iter()).map(|(key,label)| json!({"key":key,"label":label})).collect::<Vec<_>>()
     })
 }
