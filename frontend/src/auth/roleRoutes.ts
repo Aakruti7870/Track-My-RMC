@@ -20,3 +20,18 @@ export function roleRouteFor(role?: string | null, adaptiveWorkspace?: {modules:
   if (ADAPTIVE_STAFF_ROLES.has(role) && adaptiveWorkspace?.modules?.length) return "/adaptive-staff";
   return ROLE_ROUTES[role as keyof typeof ROLE_ROUTES] ?? "/role-home";
 }
+
+/** Navigation only: adaptive read allocation never implies canonical write authority. */
+export function canOpenStandardModule(
+  role: string,
+  workspace: { plant_id: string; modules: readonly string[] } | null | undefined,
+  grants: { plant_id?: string; role?: string; permissions: readonly { key: string; view: boolean }[] } | null | undefined,
+  module: string,
+): boolean {
+  return ADAPTIVE_STAFF_ROLES.has(role)
+    && !!workspace?.plant_id
+    && workspace.modules.includes(module)
+    && grants?.plant_id === workspace.plant_id
+    && grants.role === role
+    && grants.permissions.some(grant => grant.key === module && grant.view === true);
+}
