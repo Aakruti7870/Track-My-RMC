@@ -170,9 +170,18 @@ async fn migrations_apply_from_an_empty_database() {
     pool.close().await;
 }
 
-// The SOS and adaptive activation migrations depend on assignment history added
-// by migrations 46 and 47. They must remain pending in the legacy fixture.
-const PENDING_AFTER_RFQ_44: [i64; 7] = [42, 43, 45, 46, 47, 20261119013000, 20261205030100];
+// Keep migrations 46 and 47 pending along with their dependents. The
+// explicit-action migration alters tables created by adaptive activation.
+const PENDING_AFTER_RFQ_44: [i64; 8] = [
+    42,
+    43,
+    45,
+    46,
+    47,
+    20261119013000,
+    20261205030100,
+    20261205030400,
+];
 
 /// A previous production deployment may have already applied migration 44
 /// before the security PR that introduces 42/43/45 is merged. Prove SQLx can

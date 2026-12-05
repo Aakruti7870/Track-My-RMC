@@ -95,7 +95,9 @@ fn validate(input: &mut SaveDraft) -> Result<(), AppError> {
             }
         }
         if !valid_actions(&a.modules, &a.actions) {
-            return Err(invalid("Unsupported action or missing corresponding module"));
+            return Err(invalid(
+                "Unsupported action or missing corresponding module",
+            ));
         }
         for key in &a.modules {
             if !ALL_KEYS.contains(&key.as_str()) || !modules.insert(key.clone()) {
@@ -434,7 +436,9 @@ mod tests {
         let mut d = draft(&["incidents"]);
         d.assignments[0].actions = vec!["incidents.acknowledge".into()];
         assert!(validate(&mut d).is_ok());
-        d.assignments[0].actions.push("incidents.acknowledge".into());
+        d.assignments[0]
+            .actions
+            .push("incidents.acknowledge".into());
         assert!(validate(&mut d).is_err());
         d.assignments[0].actions = vec!["incidents.resolve".into()];
         assert!(validate(&mut d).is_err());

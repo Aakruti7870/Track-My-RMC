@@ -140,8 +140,10 @@ async fn acknowledge_impl(
         "supervisor.incident.acknowledge"
     })
     .bind(id.to_string())
-    .bind(json!({"plant_id":plant,"reason":reason,"status":"RESPONDING",
-        "canonical_role":auth.role,"workspace_version":workspace_version}))
+    .bind(
+        json!({"plant_id":plant,"reason":reason,"status":"RESPONDING",
+        "canonical_role":auth.role,"workspace_version":workspace_version}),
+    )
     .execute(&mut *tx)
     .await?;
     sqlx::query(

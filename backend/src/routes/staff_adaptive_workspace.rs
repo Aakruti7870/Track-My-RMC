@@ -87,8 +87,9 @@ pub async fn effective(
     if !staff_lifecycle::ROLES.contains(&user.role.as_str()) {
         return Ok(None);
     }
-    let query =
-        format!("SELECT w.plant_id,w.label,w.draft_version AS version,w.modules,w.actions {ACTIVE_SCOPE}");
+    let query = format!(
+        "SELECT w.plant_id,w.label,w.draft_version AS version,w.modules,w.actions {ACTIVE_SCOPE}"
+    );
     Ok(sqlx::query_as(&query)
         .bind(user.user_id)
         .bind(&user.role)
@@ -306,7 +307,8 @@ pub async fn owner_decision(
             let user = a
                 .staff_user_id
                 .ok_or_else(|| AppError::Conflict("Employee not linked".into()))?;
-            let assignment = eligible_assignment(&mut tx, plant, user, &a.modules, &a.actions).await?;
+            let assignment =
+                eligible_assignment(&mut tx, plant, user, &a.modules, &a.actions).await?;
             sqlx::query(
                 "INSERT INTO plant_staff_adaptive_owner_approvals
                 (plant_id,draft_version,user_id,assignment_id,owner_id,modules,actions)
@@ -402,7 +404,8 @@ pub async fn set_activation(
             let user = a
                 .staff_user_id
                 .ok_or_else(|| AppError::Conflict("Employee not linked".into()))?;
-            let assignment = eligible_assignment(&mut tx, plant, user, &a.modules, &a.actions).await?;
+            let assignment =
+                eligible_assignment(&mut tx, plant, user, &a.modules, &a.actions).await?;
             let approved: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM plant_staff_adaptive_owner_approvals
                 WHERE plant_id=$1 AND draft_version=$2 AND user_id=$3
