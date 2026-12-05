@@ -159,6 +159,10 @@ pub fn build_app_router(state: AppState) -> Router {
             get(control_center_routes::get_plant_master),
         )
         .route(
+            "/api/control-center/plants/:plant_id/welcome/:request_id/:channel/retry",
+            post(control_center_routes::retry_owner_welcome),
+        )
+        .route(
             "/api/control-center/plants/:plant_id/staff-workspace-draft",
             get(staff_workspace_drafts::get_draft).put(staff_workspace_drafts::save_draft),
         )

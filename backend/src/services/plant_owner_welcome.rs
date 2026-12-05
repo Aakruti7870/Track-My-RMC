@@ -6,11 +6,29 @@ use crate::{
 };
 use uuid::Uuid;
 
+// A negative provider response may be retried using the original queue identity.
+pub(crate) const MANUAL_RETRY: &str = "d.status='FAILED' AND d.last_error='provider_rejected'
+    AND d.provider_id IS NULL AND d.attempts BETWEEN 1 AND 5 AND d.available_at<=NOW()
+    AND d.first_attempt_at>NOW()-INTERVAL '23 hours' AND p.is_active AND u.is_active
+    AND u.role IN ('owner','plant_owner') AND ((d.channel='email' AND lower(u.email)=lr.applicant_email)
+             OR (d.channel='whatsapp' AND u.phone=lr.applicant_mobile
+                 AND lr.welcome_whatsapp_opt_in_at IS NOT NULL
+                 AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o
+                                WHERE o.phone_e164='+'||lr.applicant_mobile)))";
+
 async fn claim(state: &AppState, channel: &str) -> Result<Option<(Uuid, i32, bool)>, AppError> {
+    // A worker can stop after the last allowed send and before saving its receipt.
+    sqlx::query(
+        "UPDATE plant_owner_welcome_deliveries SET status='UNCERTAIN',last_error='provider_outcome_unknown'
+         WHERE channel=$1 AND status IN ('PENDING','SENDING') AND attempts>=6 AND available_at<=NOW()",
+    )
+    .bind(channel)
+    .execute(&state.db)
+    .await?;
     Ok(sqlx::query_as(
         "WITH due AS (
             SELECT request_id FROM plant_owner_welcome_deliveries
-            WHERE channel=$1 AND available_at<=NOW()
+            WHERE channel=$1 AND available_at<=NOW() AND attempts<6
               AND (status='PENDING' OR (channel='email' AND status='SENDING'))
             ORDER BY available_at,request_id LIMIT 1 FOR UPDATE SKIP LOCKED
          )

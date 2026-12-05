@@ -1552,6 +1552,32 @@ async fn plant_master_search_and_owner_filter_preserve_permissions(db: PgPool) {
             "failure":"provider_reported_bounce"
         }])
     );
+    let retry_path = format!("/api/control-center/plants/{}/welcome/{listing}/email/retry", ids[0]);
+    let retry = |session| request(&router, &retry_path, Some(session), Some(json!({"attempts":1})));
+    assert_eq!(retry(token).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(retry(delivery_token).await.0, StatusCode::CONFLICT);
+    sqlx::query("UPDATE plant_listing_requests SET applicant_email=$2 WHERE id=$1")
+        .bind(listing)
+        .bind(&owner_email)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE plant_owner_welcome_deliveries SET provider_id=NULL,last_error='provider_rejected',first_attempt_at=NOW() WHERE request_id=$1 AND channel='email'")
+        .bind(listing).execute(&db).await.unwrap();
+    let (_, detail) = request(&router, &welcome_detail, Some(delivery_token), None).await;
+    assert_eq!(detail["welcome_deliveries"][0]["retry_request_id"], json!(listing));
+    let (one, two) = tokio::join!(retry(delivery_token), retry(delivery_token));
+    let mut statuses = [one.0, two.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    let attempts: i32 = sqlx::query_scalar(
+        "SELECT attempts FROM plant_owner_welcome_deliveries WHERE request_id=$1 AND channel='email' AND status='PENDING'",
+    )
+    .bind(listing)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(attempts, 1);
     let path = "/api/control-center/plants/master";
     for query in [
         format!("q={}", owner_email.replace('@', "%40")),

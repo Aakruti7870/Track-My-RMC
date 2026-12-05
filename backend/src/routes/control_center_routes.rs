@@ -892,7 +892,7 @@ pub async fn get_plant_master(
     .await?;
     let mut response = json!({"plant":plant,"staff":staff});
     if admin.require("plant_owners.manage").is_ok() {
-        let deliveries: Vec<serde_json::Value> = sqlx::query_scalar(
+        let deliveries: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
             r#"
             SELECT DISTINCT ON (d.channel) jsonb_build_object(
                 'channel',d.channel,'status',d.status,'attempts',d.attempts,
@@ -905,20 +905,71 @@ pub async fn get_plant_master(
                         'invalid_receipt'
                     ) THEN d.last_error
                     WHEN d.last_error IS NOT NULL THEN 'delivery_error'
-                END)
+                END) || CASE WHEN {retryable} THEN jsonb_build_object('retry_request_id',d.request_id)
+                    ELSE jsonb_build_object() END
             FROM plant_owner_welcome_deliveries d
             JOIN plant_listing_requests lr ON lr.id=d.request_id AND lr.status='APPROVED'
             JOIN rmc_plants p ON p.id=lr.plant_id AND p.owner_id=d.owner_id
+            JOIN users u ON u.id=p.owner_id
             WHERE p.id=$1
             ORDER BY d.channel,d.created_at DESC,d.request_id DESC
             "#,
-        )
+            retryable = crate::services::plant_owner_welcome::MANUAL_RETRY
+        ))
         .bind(plant_id)
         .fetch_all(&state.db)
         .await?;
         response["welcome_deliveries"] = json!(deliveries);
     }
     Ok(Json(response))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WelcomeRetry {
+    attempts: i32,
+}
+
+pub async fn retry_owner_welcome(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    Path((plant, request, channel)): Path<(Uuid, Uuid, String)>,
+    Json(body): Json<WelcomeRetry>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let mut tx = state.db.begin().await?;
+    super::staff_workspace_drafts::lock_admin(&mut tx, &admin, true).await?;
+    let updated = sqlx::query(&format!(
+        "UPDATE plant_owner_welcome_deliveries d SET status='PENDING',last_error=NULL
+         FROM plant_listing_requests lr JOIN rmc_plants p ON p.id=lr.plant_id
+         JOIN users u ON u.id=p.owner_id
+         WHERE d.request_id=$1 AND d.channel=$2 AND d.attempts=$3 AND p.id=$4
+           AND lr.id=d.request_id AND lr.status='APPROVED' AND p.is_active
+           AND d.owner_id=u.id AND u.is_active AND u.role IN ('owner','plant_owner')
+           AND {retryable}",
+        retryable = crate::services::plant_owner_welcome::MANUAL_RETRY
+    ))
+    .bind(request)
+    .bind(&channel)
+    .bind(body.attempts)
+    .bind(plant)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "Delivery is no longer eligible for retry".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+         VALUES($1,'control_center.welcome_retry','rmc_plant',$2,$3)",
+    )
+    .bind(admin.user_id)
+    .bind(plant.to_string())
+    .bind(json!({"request_id":request,"channel":channel,"previous_attempts":body.attempts}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"status":"PENDING"})))
 }
 
 #[cfg(test)]

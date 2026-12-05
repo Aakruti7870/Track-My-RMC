@@ -86,7 +86,7 @@ type PlantMasterDetail = { plant: PlantMasterItem & {
   pincode?: string; contact_phone?: string; contact_email?: string;
   capacity_m3_per_hr?: number; owner_verified?: boolean;
 }; staff: PlantMasterStaff[]; welcome_deliveries?: Array<{
-  channel: 'email' | 'whatsapp'; status: string; attempts: number; failure: string | null;
+  channel: 'email' | 'whatsapp'; status: string; attempts: number; failure: string | null; retry_request_id?: string;
 }> };
 const WELCOME_DELIVERY_STATUS: Record<string, string> = {
   PENDING: 'Queued', SENDING: 'Sending', ACCEPTED: 'Accepted by provider',
@@ -533,6 +533,19 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       setMasterOffset(offset);
     }catch(e){setMasterError(errorMessage(e));}
     finally{setMasterLoading(false);}
+  }
+
+  async function retryOwnerWelcome(plant:string, delivery:NonNullable<PlantMasterDetail['welcome_deliveries']>[number]) {
+    if (plantRecordBusy || !delivery.retry_request_id) return;
+    setPlantRecordBusy(true);
+    setMasterDetailError('');
+    try {
+      await apiClient.post(`/api/control-center/plants/${plant}/welcome/${delivery.retry_request_id}/${delivery.channel}/retry`, {attempts:delivery.attempts});
+      const response = await apiClient.get<PlantMasterDetail>(`/api/control-center/plants/${plant}/master`);
+      setMasterDetail(current=>current?.plant.id===plant ? response.data : current);
+      setNotice('Owner welcome queued for another attempt.');
+    } catch(error) { setMasterDetailError(errorMessage(error)); }
+    finally { setPlantRecordBusy(false); }
   }
 
   async function openPlantMaster(id:string) {
@@ -1985,6 +1998,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                           <strong>{delivery.channel === 'email' ? 'Email' : 'WhatsApp'}</strong>{' '}
                           {WELCOME_DELIVERY_STATUS[delivery.status] ?? 'Status unavailable'} · {delivery.attempts} {delivery.attempts === 1 ? 'attempt' : 'attempts'}
                           {delivery.failure && <> · {WELCOME_DELIVERY_FAILURE[delivery.failure] ?? 'Delivery error'}</>}
+                          {delivery.retry_request_id && <button type="button" disabled={plantRecordBusy}
+                            onClick={()=>void retryOwnerWelcome(masterDetail.plant.id, delivery)}>Retry {delivery.channel} delivery</button>}
                         </li>)}
                       </ul> : <p>No welcome delivery recorded for the current owner.</p>}
                     </section>}
