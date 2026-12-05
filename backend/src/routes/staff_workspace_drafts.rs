@@ -129,8 +129,9 @@ async fn describe(
     mode: String,
     assignments: Value,
 ) -> Result<Json<Value>, AppError> {
-    let active: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM plant_staff_adaptive_workspaces WHERE plant_id=$1",
+    let (active, active_actions): (i64, bool) = sqlx::query_as(
+        "SELECT COUNT(*),COALESCE(bool_or(cardinality(actions)>0),FALSE)
+        FROM plant_staff_adaptive_workspaces WHERE plant_id=$1",
     )
     .bind(plant)
     .fetch_one(&state.db)
@@ -146,7 +147,9 @@ async fn describe(
     let mut data = response(version, mode, assignments);
     data["owner_approved"] = json!(expected > 0 && approved as usize == expected);
     data["active_workspaces"] = json!(active);
-    data["effective_mode"] = json!(if active > 0 {
+    data["effective_mode"] = json!(if active_actions {
+        "MULTI_ROLE_ACTIONS"
+    } else if active > 0 {
         "MULTI_ROLE_READ_ONLY"
     } else {
         "STANDARD"
