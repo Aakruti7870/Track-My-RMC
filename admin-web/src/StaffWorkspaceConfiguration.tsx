@@ -4,7 +4,7 @@ import apiClient from './api';
 type Staff = { user_id:string; name:string; email:string|null; role:string; active:boolean; employment_status:string };
 type Module = {key:string;label:string};
 type Assignment = {staff_user_id:string|null;label:string;planned_email:string;modules:string[]};
-type Draft = {version:number;requested_mode:'STANDARD'|'MULTI_ROLE';assignments:Assignment[];effective_mode:'STANDARD'|'MULTI_ROLE_READ_ONLY';activation_available:boolean;activation_modules:string[];active_workspaces:number;modules:Module[]};
+type Draft = {version:number;requested_mode:'STANDARD'|'MULTI_ROLE';assignments:Assignment[];effective_mode:'STANDARD'|'MULTI_ROLE_READ_ONLY';activation_available:boolean;owner_approved:boolean;activation_modules:string[];active_workspaces:number;modules:Module[]};
 const roles = ['dispatcher','operator','supervisor','accountant','quality_engineer','fleet_manager','store_manager'];
 const groups = [
   ['production_queue','quality_register','mix_designs','workforce','incidents','plant_reports'],
@@ -33,7 +33,6 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
   const [reason,setReason]=useState('');
   const [count,setCount]=useState(3);
   const [dirty,setDirty]=useState(false);
-  const [ownerAuthorized,setOwnerAuthorized]=useState(false);
   const [registration,setRegistration]=useState<{index:number;full_name:string;role:string}|null>(null);
   const path='/api/control-center/plants/'+encodeURIComponent(plantId)+'/staff-workspace-draft';
   const eligible=staff.filter(s=>roles.includes(s.role)&&(s.active&&s.employment_status==='ACTIVE'||s.employment_status==='PENDING'));
@@ -41,15 +40,15 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
     setBusy(true);setError('');setNotice('');
     try {
       const [{data},{data:record}]=await Promise.all([apiClient.get<Draft>(path),apiClient.get<{staff:Staff[]}>('/api/control-center/plants/'+encodeURIComponent(plantId)+'/master')]);
-      onStaffChanged(record.staff);setDraft(data);setCount(data.assignments.length||3);setReason('');setDirty(false);setOwnerAuthorized(false);setRegistration(null);
+      onStaffChanged(record.staff);setDraft(data);setCount(data.assignments.length||3);setReason('');setDirty(false);setRegistration(null);
     } catch(e){setError(message(e));} finally{setBusy(false);}
   }
   function changeAssignment(index:number, patch:Partial<Assignment>) {
-    setDirty(true);setOwnerAuthorized(false);
+    setDirty(true);
     setDraft(old=>old&&({...old,assignments:old.assignments.map((a,i)=>i===index?{...a,...patch}:a)}));
   }
   function allocate(key:string,value:string) {
-    setDirty(true);setOwnerAuthorized(false);
+    setDirty(true);
     setDraft(old=>old&&({...old,assignments:old.assignments.map((a,i)=>({...a,modules:[...a.modules.filter(k=>k!==key),...(value===String(i)?[key]:[])]}))}));
   }
   async function save() {
@@ -57,7 +56,7 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
     setBusy(true);setError('');setNotice('');
     try {
       const {data}=await apiClient.put<Draft>(path,{version:draft.version,requested_mode:draft.requested_mode,assignments:draft.assignments,reason:reason.trim()});
-      setDraft(data);setReason('');setDirty(false);setOwnerAuthorized(false);setRegistration(null);setNotice('Configuration saved. Active access changes only through activation.');
+      setDraft(data);setReason('');setDirty(false);setRegistration(null);setNotice('Configuration saved. Active access changes only through activation.');
     }catch(e){setError(message(e));}finally{setBusy(false);}
   }
   async function register() {
@@ -70,11 +69,11 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
     }catch(e){setError(message(e));}finally{setBusy(false);}
   }
   async function activate(enabled:boolean) {
-    if(!draft||dirty||busy||reason.trim().length<10||enabled&&!ownerAuthorized)return;
+    if(!draft||dirty||busy||reason.trim().length<10||enabled&&!draft.owner_approved)return;
     if(!window.confirm(enabled?'Activate the saved read-only allocation? Affected staff must sign in again.':'Deactivate adaptive access? Affected staff must sign in again.'))return;
     setBusy(true);setError('');setNotice('');
     try {
-      await apiClient.post(path+'/activation',{version:draft.version,enabled,reason:reason.trim(),owner_authorized:ownerAuthorized});
+      await apiClient.post(path+'/activation',{version:draft.version,enabled,reason:reason.trim(),owner_authorized:draft.owner_approved});
       await load();
       setNotice(enabled?'Read-only multi-role workspace activated. Standard duties remain unchanged.':'Adaptive access deactivated. Existing standard role permissions are unchanged.');
     }catch(e){setError(message(e));}finally{setBusy(false);}
@@ -89,16 +88,16 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
     {error&&<p role="alert" className="swc-error">{error}</p>}
     {notice&&<p role="status" className="swc-success">{notice}</p>}
     {draft&&<>
-      <p className="swc-warning">Six collection modules support read-only multi-role activation. Other modules remain planning-only. Existing role-specific duties, permissions and login remain unchanged.</p>
+      <p className="swc-warning">All 20 modules have read-only collection contracts. The Plant Owner must approve the exact saved allocation. Existing role-specific duties and login remain unchanged.</p>
       <label>Requested staff model<select disabled={busy} value={draft.requested_mode} onChange={e=>{
         const mode=e.target.value as Draft['requested_mode'];
-        setDirty(true);setOwnerAuthorized(false);setRegistration(null);
-        setDraft({...draft,requested_mode:mode,assignments:mode==='MULTI_ROLE'?template(Math.min(count,6),draft.modules.filter(m=>supported.has(m.key))):[]});
+        setDirty(true);setRegistration(null);
+        setDraft({...draft,requested_mode:mode,assignments:mode==='MULTI_ROLE'?template(count,draft.modules.filter(m=>supported.has(m.key))):[]});
       }}><option value="STANDARD">Standard dedicated roles</option><option value="MULTI_ROLE">Multi-role staff</option></select></label>
       {draft.requested_mode==='MULTI_ROLE'&&<>
         <div className="swc-row"><label>Number of staff workspaces<select disabled={busy} value={count} onChange={e=>setCount(Number(e.target.value))}>{Array.from({length:20},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></label>
-          <button type="button" disabled={busy} onClick={()=>{if(draft.assignments.some(a=>a.staff_user_id||a.planned_email)&&!window.confirm('Replace the current draft assignments with a new template?'))return;setDirty(true);setOwnerAuthorized(false);setRegistration(null);setDraft({...draft,assignments:template(count,draft.modules)});}}>Generate full planning allocation</button>
-          <button type="button" disabled={busy||count>6} onClick={()=>{if(draft.assignments.some(a=>a.staff_user_id||a.planned_email)&&!window.confirm('Replace the current draft assignments?'))return;setDirty(true);setOwnerAuthorized(false);setRegistration(null);setDraft({...draft,assignments:template(count,draft.modules.filter(m=>supported.has(m.key)))});}}>Generate activatable allocation</button></div>
+          <button type="button" disabled={busy} onClick={()=>{if(draft.assignments.some(a=>a.staff_user_id||a.planned_email)&&!window.confirm('Replace the current draft assignments with a new template?'))return;setDirty(true);setRegistration(null);setDraft({...draft,assignments:template(count,draft.modules)});}}>Generate full planning allocation</button>
+          <button type="button" disabled={busy} onClick={()=>{if(draft.assignments.some(a=>a.staff_user_id||a.planned_email)&&!window.confirm('Replace the current draft assignments?'))return;setDirty(true);setRegistration(null);setDraft({...draft,assignments:template(count,draft.modules.filter(m=>supported.has(m.key)))});}}>Generate activatable allocation</button></div>
         <div className="swc-stats"><span>{allocated.size}/{draft.modules.length} allocated</span><span>{draft.modules.length-allocated.size} unassigned</span><span>{draft.assignments.length} workspaces</span></div>
         <div className="swc-grid">{draft.assignments.map((a,i)=><article key={i} className="swc-employee">
           <strong>Staff {i+1} · {a.modules.length} modules</strong>
@@ -128,10 +127,10 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
       <button type="button" disabled={busy} onClick={()=>{if(window.confirm('Reload saved configuration and discard unsaved edits?'))void load();}}>Reload</button></div>
       <div className="swc-employee">
         <h5>Activate or deactivate</h5>
-        <p>Save first, link verified active employees and allocate supported modules only. Activation requires a recent existing admin MFA sign-in and recorded owner permission.</p>
-        {draft.requested_mode==='MULTI_ROLE'&&<label style={{display:'flex',alignItems:'center'}}><input type="checkbox" style={{width:'auto'}} disabled={busy||dirty} checked={ownerAuthorized} onChange={e=>setOwnerAuthorized(e.target.checked)}/> Plant owner authorized this allocation</label>}
+        <p>Save first, link verified active employees and allocate supported modules only. Activation requires a recent admin MFA sign-in and approval of this version by the Plant Owner in Staff Module Access.</p>
+        {draft.requested_mode==='MULTI_ROLE'&&<p role="status">{draft.owner_approved&&!dirty?'Plant Owner approved this saved version.':'Awaiting Plant Owner approval of the saved version. Reload after approval.'}</p>}
         <div className="swc-row">
-          {draft.requested_mode==='MULTI_ROLE'&&<button type="button" className="swc-primary" disabled={busy||dirty||!ready||!ownerAuthorized||reason.trim().length<10||draft.version<1} onClick={()=>void activate(true)}>Activate read-only multi-role</button>}
+          {draft.requested_mode==='MULTI_ROLE'&&<button type="button" className="swc-primary" disabled={busy||dirty||!ready||!draft.owner_approved||reason.trim().length<10||draft.version<1} onClick={()=>void activate(true)}>Activate read-only multi-role</button>}
           {draft.active_workspaces>0&&<button type="button" disabled={busy||dirty||reason.trim().length<10} onClick={()=>void activate(false)}>Deactivate multi-role</button>}
         </div>
       </div>
