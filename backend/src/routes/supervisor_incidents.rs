@@ -1,12 +1,13 @@
 //! Supervisors and explicitly authorized adaptive staff may acknowledge an incident, never close it.
 //! Plant Owners retain final resolution and can see the RESPONDING state.
 use crate::{
-    auth::{middleware::check_role, AuthUser},
+    auth::{account_sessions::header_session_jti, middleware::check_role, AuthUser},
     error::AppError,
     state::AppState,
 };
 use axum::{
     extract::{Path, State},
+    http::HeaderMap,
     Json,
 };
 use serde::Deserialize;
@@ -26,7 +27,7 @@ pub async fn acknowledge(
     Json(request): Json<AcknowledgeRequest>,
 ) -> Result<Json<Value>, AppError> {
     check_role(&auth, &["supervisor"])?;
-    acknowledge_impl(state, auth, id, request, false).await
+    acknowledge_impl(state, auth, id, request, None).await
 }
 
 /// Separate action contract: an adaptive allocation alone is never sufficient.
@@ -34,9 +35,11 @@ pub async fn acknowledge_adaptive(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
     Json(request): Json<AcknowledgeRequest>,
 ) -> Result<Json<Value>, AppError> {
-    acknowledge_impl(state, auth, id, request, true).await
+    let session = header_session_jti(&headers, &state.config.jwt_secret, auth.user_id)?;
+    acknowledge_impl(state, auth, id, request, Some(session)).await
 }
 
 async fn acknowledge_impl(
@@ -44,7 +47,7 @@ async fn acknowledge_impl(
     auth: AuthUser,
     id: Uuid,
     request: AcknowledgeRequest,
-    adaptive: bool,
+    adaptive_session: Option<Uuid>,
 ) -> Result<Json<Value>, AppError> {
     let reason = request.reason.trim();
     if !(10..=500).contains(&reason.chars().count()) {
@@ -76,10 +79,12 @@ async fn acknowledge_impl(
         .await?
         .ok_or_else(|| AppError::NotFound("Incident not found in one plant".into()))?
     };
-    let workspace_version = if adaptive {
+    let workspace_version = if let Some(session) = adaptive_session {
         Some(
-            super::staff_adaptive_workspace::require_incident_acknowledge(&mut tx, &auth, plant)
-                .await?,
+            super::staff_adaptive_workspace::require_incident_acknowledge(
+                &mut tx, &auth, plant, session,
+            )
+            .await?,
         )
     } else {
         // Keep membership stable until the mutation and audit commit.
@@ -134,7 +139,7 @@ async fn acknowledge_impl(
          VALUES($1,$2,'driver_sos_alert',$3,$4)",
     )
     .bind(auth.user_id)
-    .bind(if adaptive {
+    .bind(if adaptive_session.is_some() {
         "adaptive.incident.acknowledge"
     } else {
         "supervisor.incident.acknowledge"

@@ -1,13 +1,13 @@
 mod support;
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
 use sqlx::PgPool;
 use trackmyrmc_backend::{
-    auth::AuthUser,
+    auth::{account_sessions::header_session_jti, jwt::generate_token, AuthUser},
     config::AppConfig,
     error::AppError,
     routes::{
@@ -1114,11 +1114,34 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     sqlx::query("INSERT INTO plant_staff_workspace_drafts(plant_id,version,requested_mode,assignments,updated_by) VALUES($1,1,'MULTI_ROLE',$2,$3)")
         .bind(plant).bind(assignments).bind(admin_id).execute(&db).await.unwrap();
     let app = state(db.clone());
+    let bearer = || {
+        let token =
+            generate_token(staff, "accountant", "", None, &app.config.jwt_secret, 1).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        headers
+    };
+    let stale = bearer();
+    let install_session = |headers: &HeaderMap| {
+        let db = db.clone();
+        let jti = header_session_jti(headers, &app.config.jwt_secret, staff).unwrap();
+        async move {
+            sqlx::query("UPDATE users SET active_session_jti=$2 WHERE id=$1")
+                .bind(staff)
+                .bind(jti)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    };
+    install_session(&stale).await;
+
     assert!(matches!(
         supervisor_incidents::acknowledge_adaptive(
             State(app.clone()),
             user(staff, "accountant"),
             Path(alerts[0]),
+            stale.clone(),
             request(),
         )
         .await,
@@ -1175,6 +1198,20 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
             .unwrap();
     assert_eq!(activation["effective_mode"], "MULTI_ROLE_ACTIONS");
     assert_eq!(activation["version"], 2);
+    let current = bearer();
+    install_session(&current).await;
+    assert!(matches!(
+        supervisor_incidents::acknowledge_adaptive(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(alerts[0]),
+            stale,
+            request(),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+
     assert!(adaptive::effective(&db, &user(staff, "accountant"))
         .await
         .unwrap()
@@ -1196,6 +1233,7 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
             State(app.clone()),
             user(staff, "accountant"),
             Path(alerts[1]),
+            current.clone(),
             request(),
         )
         .await,
@@ -1216,6 +1254,7 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
             State(app.clone()),
             user(staff, "accountant"),
             Path(alerts[0]),
+            current.clone(),
             request(),
         )
     };
@@ -1275,6 +1314,7 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
             State(app.clone()),
             user(staff, "accountant"),
             Path(alerts[0]),
+            current.clone(),
             request(),
         )
         .await,

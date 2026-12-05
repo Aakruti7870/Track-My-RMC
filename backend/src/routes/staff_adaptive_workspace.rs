@@ -134,6 +134,7 @@ pub(crate) async fn require_incident_acknowledge(
     tx: &mut Transaction<'_, Postgres>,
     user: &AuthUser,
     plant: Uuid,
+    session: Uuid,
 ) -> Result<i64, AppError> {
     let action = AdaptiveAction::AcknowledgeIncident;
     if !action.eligible_roles().contains(&user.role.as_str()) {
@@ -144,6 +145,7 @@ pub(crate) async fn require_incident_acknowledge(
     let query = format!(
         "SELECT w.draft_version {ACTIVE_SCOPE}
         AND w.plant_id=$3 AND $4=ANY(w.actions) AND $5=ANY(w.modules)
+        AND u.active_session_jti=$6
         AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
           WHERE g.plant_id=w.plant_id AND g.user_id=w.user_id
           AND g.module_key=$5 AND NOT g.can_edit)
@@ -155,6 +157,7 @@ pub(crate) async fn require_incident_acknowledge(
         .bind(plant)
         .bind(action.id())
         .bind(action.module())
+        .bind(session)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| AppError::Forbidden("Explicit incident action approval required".into()))
