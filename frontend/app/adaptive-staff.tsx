@@ -3,7 +3,8 @@ import { ActivityIndicator, ScrollView, View } from "react-native";
 import { Redirect, useFocusEffect, useRouter, type Href } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth, type Me } from "@/src/auth/AuthContext";
-import { roleRouteFor } from "@/src/auth/roleRoutes";
+import { canOpenStandardModule, roleRouteFor } from "@/src/auth/roleRoutes";
+import { staffModulesForScope, STAFF_MODULE_PERMISSIONS, type StaffModuleGrant } from "@/src/screens/StaffModuleDirectory";
 import { useGet } from "@/src/hooks/useApi";
 import { useHomeAttendance } from "@/src/hooks/useHomeAttendance";
 import { HomeAttendanceCard } from "@/src/components/HomeAttendanceCard";
@@ -48,13 +49,20 @@ function Workspace({ me }: { me:Me }) {
   const [selected, setSelected] = useState<string>("");
   const allowed = collections.filter(c=>me.adaptive_workspace?.modules.includes(c.key));
   const current = allowed.find(c=>c.kind===selected) ?? allowed[0];
+  const { data: grants, loading: grantsLoading, error: grantsError, reload: reloadGrants } =
+    useGet<{ plant_id: string; role: string; permissions: StaffModuleGrant[] }>("/staff/module-permissions");
+  useFocusEffect(useCallback(() => { void reloadGrants(); }, [reloadGrants]));
+  const standardModules = current && !grantsLoading && !grantsError
+    && canOpenStandardModule(me.role, me.adaptive_workspace, grants, current.key)
+    ? staffModulesForScope(me.role, "all").filter(module => STAFF_MODULE_PERMISSIONS[module.key] === current.key)
+    : [];
   return <ScrollView testID="adaptive-staff-home" style={{flex:1,backgroundColor:colors.surface}}
     contentContainerStyle={{padding:spacing.lg,paddingTop:Math.max(insets.top,spacing.lg),paddingBottom:insets.bottom+spacing.lg,gap:spacing.md,width:"100%",maxWidth:980,alignSelf:"center"}}>
     <Card style={{gap:spacing.sm}}>
       <AppText variant="caption">Staff workspace</AppText>
       <AppText variant="title">{me.adaptive_workspace?.label || "My workspace"}</AppText>
       <AppText variant="body">{me.name}</AppText>
-      <AppText variant="caption">Combined read-only collections. Your existing job duties and permissions are unchanged.</AppText>
+      <AppText variant="caption">Assigned collections are read-only. Open your standard modules for actions already authorized by your Plant Owner.</AppText>
       <Button label="Standard duties" variant="outline" onPress={()=>router.push(roleRouteFor(me.role) as Href)}/>
     </Card>
     <HomeAttendanceCard attendance={attendance}/>
@@ -62,6 +70,20 @@ function Workspace({ me }: { me:Me }) {
       {allowed.map(c=><Button key={c.kind} testID={"adaptive-module-"+c.kind} fullWidth={false}
         label={c.title} variant={current?.kind===c.kind?"primary":"outline"} onPress={()=>setSelected(c.kind)}/>)}
     </View>
+    {current && (grantsLoading || grantsError || standardModules.length > 0) ? (
+      <Card style={{gap: spacing.sm}}>
+        <AppText variant="heading">Standard module access</AppText>
+        {grantsLoading ? <AppText variant="caption">Checking permissions…</AppText> : grantsError ? (
+          <>
+            <AppText variant="caption">Unable to verify standard permissions. Operational shortcuts are hidden.</AppText>
+            <Button label="Retry permissions" variant="outline" onPress={() => { void reloadGrants(); }}/>
+          </>
+        ) : standardModules.map(module => (
+          <Button key={module.key} testID={"adaptive-standard-" + module.key}
+            label={"Open " + module.label} variant="outline" onPress={() => router.push(module.route)}/>
+        ))}
+      </Card>
+    ) : null}
     {current ? <StaffCollection key={current.kind} kind={current.kind} adaptive embedded/> : <AppText>No modules assigned.</AppText>}
     <Button label="Sign out" variant="outline" onPress={()=>void signOut().finally(()=>router.replace("/login"))}/>
   </ScrollView>;
