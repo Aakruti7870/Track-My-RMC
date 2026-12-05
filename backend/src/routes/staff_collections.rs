@@ -539,8 +539,7 @@ pub async fn get_adaptive_collection(
         .ok_or_else(|| AppError::NotFound("Unknown collection".into()))?;
     let query = format!(
         "WITH scope AS (SELECT w.plant_id AS id {} AND $3=ANY(w.modules)) {}",
-        adaptive::ACTIVE_SCOPE,
-        source
+        adaptive::ACTIVE_SCOPE, source
     );
     // A stale or forged route cannot recover unallocated records: the CTE
     // selects no plant unless the exact server-side grant is still effective.

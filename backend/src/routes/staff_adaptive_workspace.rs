@@ -164,9 +164,11 @@ async fn eligible_assignment(
         FOR UPDATE OF u,ps",
     ).bind(plant).bind(user).bind(modules)
         .fetch_optional(&mut **tx).await?;
-    assignment.ok_or_else(|| AppError::Conflict(
-        "Active verified employee, MFA and no conflicting owner view denial required".into()
-    ))
+    assignment.ok_or_else(|| {
+        AppError::Conflict(
+            "Active verified employee, MFA and no conflicting owner view denial required".into(),
+        )
+    })
 }
 
 #[derive(Deserialize)]
@@ -250,18 +252,24 @@ pub async fn owner_decision(
 ) -> Result<Json<Value>, AppError> {
     let reason = body.reason.trim();
     if !(10..=500).contains(&reason.chars().count()) {
-        return Err(AppError::BadRequest("Provide a reason of 10–500 characters".into()));
+        return Err(AppError::BadRequest(
+            "Provide a reason of 10–500 characters".into(),
+        ));
     }
     let mut tx = state.db.begin().await?;
     require_owner(&mut tx, &auth, plant).await?;
     if body.approve {
         let (mode, assignments) = drafts::locked_draft(&mut tx, plant, body.version).await?;
         if mode != "MULTI_ROLE" {
-            return Err(AppError::Conflict("Select a multi-role draft first".into()));
+            return Err(AppError::Conflict(
+                "Select a multi-role draft first".into(),
+            ));
         }
         validate_allocation(&assignments)?;
         for a in assignments {
-            let user = a.staff_user_id.ok_or_else(|| AppError::Conflict("Employee not linked".into()))?;
+            let user = a
+                .staff_user_id
+                .ok_or_else(|| AppError::Conflict("Employee not linked".into()))?;
             let assignment = eligible_assignment(&mut tx, plant, user, &a.modules).await?;
             sqlx::query(
                 "INSERT INTO plant_staff_adaptive_owner_approvals

@@ -940,6 +940,10 @@ async fn adaptive_collection_grants_only_explicit_plant_reads_and_never_survives
         .await,
         Err(AppError::Forbidden(_))
     ));
+    sqlx::query("INSERT INTO plant_staff_adaptive_owner_approvals(plant_id,draft_version,user_id,assignment_id,owner_id,modules) VALUES($1,2,$2,$3,$4,ARRAY['dispatch_queue']::text[])")
+        .bind(plant).bind(staff).bind(assignment).bind(owner).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_adaptive_workspaces(plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by) VALUES($1,$2,$3,$4,2,'Fixture combined',ARRAY['dispatch_queue']::text[],$4)")
+        .bind(plant).bind(staff).bind(assignment).bind(owner).execute(&db).await.unwrap();
     sqlx::query("UPDATE plant_staff SET employment_status='SUSPENDED',is_active=FALSE WHERE plant_id=$1 AND user_id=$2")
         .bind(plant).bind(staff).execute(&db).await.unwrap();
     sqlx::query("UPDATE plant_staff SET employment_status='ACTIVE',is_active=TRUE WHERE plant_id=$1 AND user_id=$2")
@@ -1008,8 +1012,10 @@ async fn adaptive_collection_catalog_queries_all_twenty_modules(db: PgPool) {
         .unwrap_or_else(|e| panic!("collection {kind}: {e:?}"))
         .0;
         let items = data["items"].as_array().unwrap();
-        assert!(items.iter().all(|item| item["nav"].is_null()
-            && item["actions"].as_array().is_some_and(Vec::is_empty)));
+        assert!(items
+            .iter()
+            .all(|item| item["nav"].is_null()
+                && item["actions"].as_array().is_some_and(Vec::is_empty)));
         if kind == "suppliers" {
             assert_eq!(items.len(), 1);
             assert_eq!(items[0]["primary"], "Inside supplier");
@@ -1058,10 +1064,13 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .bind(plant).bind(assignments).bind(admin_id).execute(&db).await.unwrap();
     let app = state(db.clone());
     let activate = || {
-        Json(serde_json::from_value(serde_json::json!({
-            "version":1,"reason":"Owner requested combined workspace",
-            "owner_authorized":true,"enabled":true
-        })).unwrap())
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "version":1,"reason":"Owner requested combined workspace",
+                "owner_authorized":true,"enabled":true
+            }))
+            .unwrap(),
+        )
     };
     let admin = || WebAdmin {
         user: user(admin_id, "central_admin"),
@@ -1073,19 +1082,31 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         Err(AppError::Forbidden(_))
     ));
     let decision = |version, approve| {
-        Json(serde_json::from_value(serde_json::json!({
-            "version":version,"approve":approve,"reason":"Review of exact staff allocation"
-        })).unwrap())
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "version":version,"approve":approve,"reason":"Review of exact staff allocation"
+            }))
+            .unwrap(),
+        )
     };
     assert!(matches!(
         adaptive::owner_decision(
-            State(app.clone()), user(outsider, "owner"), Path(plant), decision(1, true)
-        ).await,
+            State(app.clone()),
+            user(outsider, "owner"),
+            Path(plant),
+            decision(1, true)
+        )
+        .await,
         Err(AppError::Forbidden(_))
     ));
     adaptive::owner_decision(
-        State(app.clone()), user(owner, "owner"), Path(plant), decision(1, true)
-    ).await.unwrap();
+        State(app.clone()),
+        user(owner, "owner"),
+        Path(plant),
+        decision(1, true),
+    )
+    .await
+    .unwrap();
     adaptive::set_activation(State(app.clone()), admin(), Path(plant), activate())
         .await
         .unwrap();
@@ -1094,8 +1115,13 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .unwrap()
         .is_some());
     adaptive::owner_decision(
-        State(app.clone()), user(owner, "owner"), Path(plant), decision(2, false)
-    ).await.unwrap();
+        State(app.clone()),
+        user(owner, "owner"),
+        Path(plant),
+        decision(2, false),
+    )
+    .await
+    .unwrap();
     assert!(adaptive::effective(&db, &user(staff, "accountant"))
         .await
         .unwrap()
