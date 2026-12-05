@@ -1710,6 +1710,11 @@ pub fn build_app_router(state: AppState) -> Router {
             "/api/automation/provider-callback",
             post(automation_routes::provider_callback),
         )
+        .route(
+            "/api/resend/plant-owner-welcome/webhook",
+            post(crate::services::welcome_email_receipts::receive)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         // --- Transactional WhatsApp: never reuse OTP / marketing templates ---
         .route(
             "/api/public/trip-share/:load_id/:signature",

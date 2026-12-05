@@ -20,6 +20,7 @@ pub mod play_review;
 pub mod push_delivery;
 pub mod tracking_service;
 pub mod trip_lifecycle;
+pub mod welcome_email_receipts;
 pub mod whatsapp_service;
 
 pub mod load_lifecycle;

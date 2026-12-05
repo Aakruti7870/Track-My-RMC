@@ -1,7 +1,7 @@
 //! Durable welcome messages for an approved listing and its original owner.
 use crate::{
     error::AppError,
-    services::{email_service::EmailService, whatsapp_service},
+    services::{email_service::EmailService, welcome_email_receipts, whatsapp_service},
     state::AppState,
 };
 use uuid::Uuid;
@@ -61,6 +61,14 @@ async fn finish(
     provider_id: Option<String>,
     last_error: Option<&str>,
 ) -> Result<(), AppError> {
+    let incoming = provider_id
+        .as_deref()
+        .filter(|_| channel == "email" && status == "ACCEPTED")
+        .and_then(|value| value.parse::<Uuid>().ok());
+    let mut tx = state.db.begin().await?;
+    if let Some(id) = incoming {
+        welcome_email_receipts::lock_message(&mut tx, id).await?;
+    }
     sqlx::query(
         "UPDATE plant_owner_welcome_deliveries
          SET status=$4,provider_id=$5,last_error=$6,
@@ -74,8 +82,12 @@ async fn finish(
     .bind(provider_id)
     .bind(last_error)
     .bind(f64::from(30 * 2_i32.pow(attempt.clamp(1, 6) as u32)))
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    if let Some(id) = incoming {
+        welcome_email_receipts::apply(&mut tx, id).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 

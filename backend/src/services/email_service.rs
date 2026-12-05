@@ -3,6 +3,7 @@ use reqwest::Client;
 use serde_json::json;
 use tracing::{error, info};
 
+pub(super) const OWNER_WELCOME_SUBJECT: &str = "Your TrackMyRMC plant was approved";
 const RESEND_EMAIL_URL: &str = "https://api.resend.com/emails";
 
 pub struct EmailService {
@@ -60,7 +61,7 @@ impl EmailService {
             .json(&json!({
                 "from": self.from_address,
                 "to": [recipient],
-                "subject": "Your TrackMyRMC plant was approved",
+                "subject": OWNER_WELCOME_SUBJECT,
                 "text": "Your plant was approved. Open the TrackMyRMC app or https://trackmyrmc.com and use Plant Owner email sign-in to finish setup."
             }))
             .send().await.map_err(|_| "provider_unreachable")?;
@@ -77,8 +78,8 @@ impl EmailService {
         let receipt: serde_json::Value = response.json().await.map_err(|_| "invalid_receipt")?;
         receipt["id"]
             .as_str()
-            .filter(|id| id.parse::<uuid::Uuid>().is_ok())
-            .map(str::to_owned)
+            .and_then(|id| id.parse::<uuid::Uuid>().ok())
+            .map(|id| id.to_string())
             .ok_or("invalid_receipt")
     }
 
