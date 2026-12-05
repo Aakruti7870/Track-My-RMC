@@ -40,23 +40,22 @@ pub struct SaveDraft {
 }
 
 pub(crate) fn valid_operational_roles(assignment: &Assignment) -> bool {
-    if assignment.operational_roles.is_empty() {
-        return assignment.default_operational_role.is_none();
-    }
     let mut seen = HashSet::new();
-    assignment
-        .operational_roles
-        .iter()
-        .all(|role| super::staff_lifecycle::ROLES.contains(&role.as_str()) && seen.insert(role))
-        && assignment
-            .default_operational_role
-            .as_ref()
-            .is_some_and(|role| seen.contains(role))
-        && (!assignment
-            .actions
-            .iter()
-            .any(|id| AdaptiveAction::from_id(id) == Some(AdaptiveAction::AcknowledgeIncident))
-            || seen.iter().any(|role| role.as_str() == "supervisor"))
+    let roles_valid = assignment.operational_roles.iter().all(|role| {
+        super::staff_lifecycle::ROLES.contains(&role.as_str()) && seen.insert(role.as_str())
+    });
+    let default_valid = match &assignment.default_operational_role {
+        Some(role) => seen.contains(role.as_str()),
+        None => seen.is_empty(),
+    };
+    roles_valid
+        && default_valid
+        && assignment.actions.iter().all(|id| {
+            AdaptiveAction::from_id(id).is_some_and(|action| {
+                (seen.is_empty() && action.accepts_legacy_allocation())
+                    || seen.contains(action.operational_role())
+            })
+        })
 }
 
 pub(crate) fn valid_actions(modules: &[String], actions: &[String]) -> bool {

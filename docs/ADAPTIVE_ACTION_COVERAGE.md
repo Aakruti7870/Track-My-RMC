@@ -14,7 +14,7 @@ Every row uses `GET /api/staff/adaptive-workspace/collection/{kind}` through `st
 | material_inventory | inventory | None | NOT RUN |
 | billing_ledger | invoices, ledger | None | NOT RUN |
 | payroll | payroll | None | NOT RUN |
-| production_queue | production | None | NOT RUN |
+| production_queue | production | `production.start` | Start action wired. Batch entry, consumption and completion remain open. |
 | quality_register | quality | None | NOT RUN |
 | mix_designs | mix-designs | None | NOT RUN |
 | diesel_ledger | diesel | None | NOT RUN |
@@ -34,6 +34,7 @@ Every row uses `GET /api/staff/adaptive-workspace/collection/{kind}` through `st
 | Module | Action ID | Method and route | Domain handler | Grant, role and scope | Approval and separation | UI | PostgreSQL effects | Tests and outcome |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | incidents | `incidents.acknowledge` | `POST /api/staff/adaptive-workspace/incidents/:incident_id/acknowledge` | `supervisor_incidents::acknowledge_impl` | Seven operational staff roles, exact approved action and module, active staff assignment, current signed session, matching incident plant, edit denials prevail | Plant Owner approves the draft, Central Admin activates it. The allowed transition is OPEN to RESPONDING | Embedded incident collection and reason modal | Locks incident and grant rows, updates `driver_sos_alerts`, inserts one audit entry and owner notification | Existing approval/revocation integration test checks activation, wrong-plant denial, stale-session denial, direct canonical-action denial, concurrent idempotency, exactly one audit and one owner notification. Catalog test checks role ceiling. Exact-head CI required |
+| production_queue | `production.start` | `POST /api/staff/adaptive-workspace/production/:order_id/start` | `staff_routes::start_production_in_tx` | Exact owner-approved edit action, active Operator context, current session and order plant | Existing customer KYC and confirmed/scheduled state apply. Explicit edit denials take precedence. | Adaptive Production collection action | Locks and transitions the order to in production, moves planned/assigned loads to batching, writes one audit on transition | Integration fixture checks UI discovery, wrong role, wrong plant, KYC denial, concurrency and revocation |
 | incidents | `incidents.resolve` | No adaptive route | Existing canonical owner resolution | Excluded from the adaptive catalog | Final resolution remains an owner action | Canonical incident register | No adaptive database effect | INTENTIONALLY FORBIDDEN by the draft validator and catalog |
 
 Standard shortcuts depend on the existing canonical role and plant grants. These shortcuts do not establish adaptive operational parity.
@@ -59,3 +60,7 @@ The bounded import flow supports cancelling a reviewed preview under the existin
 ## Operational contexts
 
 Central Admin can propose operational roles and a default. The Plant Owner reviews and approves the exact allocation, then Central Admin activates it under the existing step-up policy. Existing allocations have no additional contexts and gain no rights on upgrade. Staff with an approved role list can select an active context for the current session. Refresh retains the selection for the same session and a fresh sign-in uses the approved default. The incident action requires the Supervisor context when a role list is configured. The canonical employment role and existing standard permissions continue to authorize standard routes.
+
+## Compatibility and rollback
+
+The role migration adds empty role lists and null defaults to existing approvals and workspaces. The production migration keeps existing incident grants valid and only accepts production grants with the Operator context. Preserve migration checksums and treat the authorization schema and application as one rollout unit. Before restoring an application that predates operational contexts, revoke and deactivate affected contextual workspaces through the owner and Admin flows and verify active grants are gone. An older application cannot enforce the new incident context restriction. The bulk-cancellation migration changes the digest index used by the preview writer. During a rollback, pause imports until the old binary and a compatible uniqueness schema are restored together. Preserve cancelled histories and committed results in the rollback snapshot.

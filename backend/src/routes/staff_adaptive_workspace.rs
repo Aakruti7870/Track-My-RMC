@@ -22,26 +22,40 @@ pub const SUPPORTED: [&str; 20] = super::staff_module_permissions::ALL_KEYS;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum AdaptiveAction {
     AcknowledgeIncident,
+    StartProduction,
 }
 
 impl AdaptiveAction {
-    pub(crate) const ALL: [Self; 1] = [Self::AcknowledgeIncident];
+    pub(crate) const ALL: [Self; 2] = [Self::AcknowledgeIncident, Self::StartProduction];
 
     pub(crate) const fn id(self) -> &'static str {
         match self {
             Self::AcknowledgeIncident => "incidents.acknowledge",
+            Self::StartProduction => "production.start",
         }
     }
 
     pub(crate) const fn module(self) -> &'static str {
         match self {
             Self::AcknowledgeIncident => "incidents",
+            Self::StartProduction => "production_queue",
         }
+    }
+
+    pub(crate) const fn operational_role(self) -> &'static str {
+        match self {
+            Self::AcknowledgeIncident => "supervisor",
+            Self::StartProduction => "operator",
+        }
+    }
+
+    pub(crate) const fn accepts_legacy_allocation(self) -> bool {
+        matches!(self, Self::AcknowledgeIncident)
     }
 
     pub(crate) const fn eligible_roles(self) -> &'static [&'static str] {
         match self {
-            Self::AcknowledgeIncident => staff_lifecycle::ROLES,
+            Self::AcknowledgeIncident | Self::StartProduction => staff_lifecycle::ROLES,
         }
     }
 
@@ -178,16 +192,16 @@ async fn lock_operational_scope(
 
 // The caller holds the business mutation transaction. Lock the exact
 // approval, activation and membership so revocation serializes with the action.
-pub(crate) async fn require_incident_acknowledge(
+pub(crate) async fn require_edit_action(
     tx: &mut Transaction<'_, Postgres>,
     user: &AuthUser,
     plant: Uuid,
     session: Uuid,
+    action: AdaptiveAction,
 ) -> Result<(i64, Option<String>), AppError> {
-    let action = AdaptiveAction::AcknowledgeIncident;
     if !action.eligible_roles().contains(&user.role.as_str()) {
         return Err(AppError::Forbidden(
-            "Explicit incident action approval required".into(),
+            "Explicit adaptive action approval required".into(),
         ));
     }
     lock_operational_scope(tx, plant, user.user_id, session).await?;
@@ -209,7 +223,7 @@ pub(crate) async fn require_incident_acknowledge(
         .bind(session)
         .fetch_optional(&mut **tx)
         .await?
-        .ok_or_else(|| AppError::Forbidden("Explicit incident action approval required".into()))?;
+        .ok_or_else(|| AppError::Forbidden("Explicit adaptive action approval required".into()))?;
     let operational_role: Option<String> = sqlx::query_scalar(&format!(
         "SELECT {ACTIVE_OPERATIONAL_ROLE} {ACTIVE_SCOPE} AND w.plant_id=$3"
     ))
@@ -218,12 +232,13 @@ pub(crate) async fn require_incident_acknowledge(
     .bind(plant)
     .fetch_one(&mut **tx)
     .await?;
-    if operational_role
-        .as_deref()
-        .is_some_and(|role| role != "supervisor")
-    {
+    let role_granted = operational_role.as_deref().map_or_else(
+        || action.accepts_legacy_allocation(),
+        |role| role == action.operational_role(),
+    );
+    if !role_granted {
         return Err(AppError::Forbidden(
-            "Supervisor operational context required".into(),
+            "Approved operational context required".into(),
         ));
     }
     Ok((version, operational_role))

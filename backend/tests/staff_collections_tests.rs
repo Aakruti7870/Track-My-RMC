@@ -1108,8 +1108,8 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     sqlx::query("INSERT INTO control_center_sessions(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 hour')")
         .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
     let assignments = serde_json::json!([{
-        "staff_user_id":staff,"label":"Combined","planned_email":"","modules":["dispatch_queue","incidents"],
-        "actions":["incidents.acknowledge"],"operational_roles":["accountant","supervisor"],
+        "staff_user_id":staff,"label":"Combined","planned_email":"","modules":["dispatch_queue","incidents","production_queue"],
+        "actions":["incidents.acknowledge","production.start"],"operational_roles":["accountant","supervisor","operator"],
         "default_operational_role":"accountant"
     }]);
     sqlx::query("INSERT INTO plant_staff_workspace_drafts(plant_id,version,requested_mode,assignments,updated_by) VALUES($1,1,'MULTI_ROLE',$2,$3)")
@@ -1239,7 +1239,7 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         )
     };
     assert!(matches!(
-        switch(1, "operator").await,
+        switch(1, "dispatcher").await,
         Err(AppError::Forbidden(_))
     ));
     assert!(matches!(
@@ -1250,6 +1250,57 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         switch(1, "owner").await,
         Err(AppError::Forbidden(_))
     ));
+    let start = |id| {
+        staff_routes::start_adaptive_production(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(id),
+            current.clone(),
+        )
+    };
+    assert!(matches!(start(order).await, Err(AppError::Forbidden(_))));
+    switch(1, "operator").await.unwrap();
+    assert!(matches!(
+        start(outside_order).await,
+        Err(AppError::Forbidden(_))
+    ));
+    sqlx::query("UPDATE orders SET kyc_guard_required=TRUE WHERE id=$1")
+        .bind(order)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(matches!(start(order).await, Err(AppError::Forbidden(_))));
+    sqlx::query("UPDATE orders SET kyc_guard_required=FALSE WHERE id=$1")
+        .bind(order)
+        .execute(&db)
+        .await
+        .unwrap();
+    let collection = staff_collections::get_adaptive_collection(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path("production".into()),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(collection["items"][0]["id"], order.to_string());
+    assert_eq!(
+        collection["items"][0]["actions"][0]["key"],
+        "start-production"
+    );
+    let (first_start, repeated_start) = tokio::join!(start(order), start(order));
+    first_start.unwrap();
+    repeated_start.unwrap();
+    let effects: (String, String, i64) = sqlx::query_as(
+        "SELECT o.status,l.status,(SELECT COUNT(*) FROM audit_logs
+           WHERE action='adaptive.production.start' AND resource_id=o.id::TEXT)
+         FROM orders o JOIN order_loads l ON l.order_id=o.id WHERE o.id=$1",
+    )
+    .bind(order)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(effects, ("in_production".into(), "batching".into(), 1));
     let Json(active) = switch(1, "supervisor").await.unwrap();
     assert_eq!(active["active_operational_role"], "supervisor");
     let canonical: String = sqlx::query_scalar("SELECT role FROM users WHERE id=$1")
@@ -1405,6 +1456,7 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .await,
         Err(AppError::Forbidden(_))
     ));
+    assert!(matches!(start(order).await, Err(AppError::Forbidden(_))));
     assert!(
         adaptive::set_activation(State(app), admin(), Path(plant), activate())
             .await

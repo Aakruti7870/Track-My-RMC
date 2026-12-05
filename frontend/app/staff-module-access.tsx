@@ -206,7 +206,7 @@ export default function StaffModuleAccess() {
               <AppText style={{color:p.text,fontWeight:"700"}}>{a.label} · {adaptive.employees.find(e=>e.id===a.staff_user_id)?.name||a.planned_email||"Unlinked employee"}</AppText>
               <AppText style={{color:p.muted}}>{a.modules.map(m=>m.replace(/_/g," ")).join(" · ")}</AppText>
               {!!a.operational_roles?.length && <AppText style={{color:p.text}}>Operational roles: {a.operational_roles.map(role=>role.replaceAll("_"," ")).join(" · ")}. Default: {a.default_operational_role?.replaceAll("_"," ")}.</AppText>}
-              <AppText style={{color:p.text}}>Requested actions: {a.actions?.length ? a.actions.map(action=>action==="incidents.acknowledge"?"Acknowledge incident (not resolve)":action).join(" · ") : "None (read-only)"}</AppText>
+              <AppText style={{color:p.text}}>Requested actions: {a.actions?.length ? a.actions.map(action=>action==="incidents.acknowledge"?"Acknowledge incident (not resolve)":action==="production.start"?"Start production":action).join(" · ") : "None (read-only)"}</AppText>
             </View>)}
             <TextInput value={adaptiveReason} onChangeText={setAdaptiveReason} maxLength={500} placeholder="Audit reason (10–500 characters)" placeholderTextColor={p.muted} style={{color:p.text,borderWidth:1,borderColor:p.border,padding:10,borderRadius:8}}/>
             <Button label="Approve exact saved allocation" disabled={adaptiveBusy||adaptiveReason.trim().length<10||adaptive.requested_mode!=="MULTI_ROLE"||!adaptive.assignments.length||adaptive.assignments.some(a=>!a.staff_user_id||!a.modules.length)} onPress={()=>void decideAdaptive(true)}/>

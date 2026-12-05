@@ -80,8 +80,12 @@ async fn acknowledge_impl(
         .ok_or_else(|| AppError::NotFound("Incident not found in one plant".into()))?
     };
     let (workspace_version, operational_role) = if let Some(session) = adaptive_session {
-        let (version, role) = super::staff_adaptive_workspace::require_incident_acknowledge(
-            &mut tx, &auth, plant, session,
+        let (version, role) = super::staff_adaptive_workspace::require_edit_action(
+            &mut tx,
+            &auth,
+            plant,
+            session,
+            super::staff_adaptive_workspace::AdaptiveAction::AcknowledgeIncident,
         )
         .await?;
         (Some(version), role)

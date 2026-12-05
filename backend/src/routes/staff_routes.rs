@@ -759,11 +759,75 @@ pub async fn start_production(
     )
     .await?;
     let mut tx = state.db.begin().await?;
-    crate::services::customer_order::require_order_kyc(&mut tx, order_id).await?;
-    let current: String = sqlx::query_scalar("SELECT status FROM orders WHERE id=$1 FOR UPDATE")
-        .bind(order_id)
-        .fetch_one(&mut *tx)
+    start_production_in_tx(&mut tx, order_id, None).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({ "success": true, "message": "Production started" }),
+    ))
+}
+
+pub async fn start_adaptive_production(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<impl IntoResponse, AppError> {
+    use super::staff_adaptive_workspace::{require_edit_action, AdaptiveAction};
+
+    let session = crate::auth::account_sessions::header_session_jti(
+        &headers,
+        &state.config.jwt_secret,
+        auth.user_id,
+    )?;
+    let mut tx = state.db.begin().await?;
+    let unavailable = || AppError::Forbidden("Approved production action required".into());
+    let plant: Uuid =
+        sqlx::query_scalar("SELECT plant_id FROM orders WHERE id=$1 AND plant_id IS NOT NULL")
+            .bind(order_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(unavailable)?;
+    let (version, role) = require_edit_action(
+        &mut tx,
+        &auth,
+        plant,
+        session,
+        AdaptiveAction::StartProduction,
+    )
+    .await?;
+    let started = start_production_in_tx(&mut tx, order_id, Some(plant)).await?;
+    if started {
+        sqlx::query(
+            "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+             VALUES($1,'adaptive.production.start','order',$2,$3)",
+        )
+        .bind(auth.user_id)
+        .bind(order_id.to_string())
+        .bind(
+            json!({"plant_id":plant,"workspace_version":version,"canonical_role":auth.role,
+            "operational_role":role,"result":"success"}),
+        )
+        .execute(&mut *tx)
         .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"success":true,"already_started":!started})))
+}
+
+async fn start_production_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    order_id: Uuid,
+    expected_plant: Option<Uuid>,
+) -> Result<bool, AppError> {
+    crate::services::customer_order::require_order_kyc(&mut *tx, order_id).await?;
+    let current: String = sqlx::query_scalar(
+        "SELECT status FROM orders WHERE id=$1 AND ($2::uuid IS NULL OR plant_id=$2) FOR UPDATE",
+    )
+    .bind(order_id)
+    .bind(expected_plant)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Order not found in this plant".into()))?;
     if !matches!(
         current.as_str(),
         "confirmed" | "scheduled" | "in_production"
@@ -772,17 +836,16 @@ pub async fn start_production(
             "Order must be approved before production".into(),
         ));
     }
+    if expected_plant.is_some() && current == "in_production" {
+        return Ok(false);
+    }
     sqlx::query("UPDATE orders SET status='in_production',updated_at=NOW() WHERE id=$1")
         .bind(order_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query("UPDATE order_loads SET status='batching',batch_started_at=COALESCE(batch_started_at,NOW()) WHERE order_id=$1 AND status IN ('planned','assigned')")
-        .bind(order_id).execute(&mut *tx).await?;
-    tx.commit().await?;
-
-    Ok(Json(
-        json!({ "success": true, "message": "Production started" }),
-    ))
+        .bind(order_id).execute(&mut **tx).await?;
+    Ok(current != "in_production")
 }
 
 pub use crate::services::production_service::LoadBatch as RecordBatchPayload;

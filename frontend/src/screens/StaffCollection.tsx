@@ -133,16 +133,22 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
     if (!adaptive) return data?.items ?? EMPTY_ITEMS;
     if (error || loading) return EMPTY_ITEMS;
     return (data?.items ?? EMPTY_ITEMS).map(item => {
-      const path = "/staff/adaptive-workspace/incidents/" + item.id + "/acknowledge";
-      // Adaptive actions must use a dedicated, explicitly supported contract.
-      // Never forward arbitrary URLs or standard-role action descriptors.
-      const allowed = kind === "incidents"
-        && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id)
-        && item.actions?.some(action => action.key === "acknowledge-incident" && action.path === path);
-      const actions: StaffAction[] = allowed ? [{
-        key: "acknowledge-incident", label: "Acknowledge / Respond",
-        style: "outline", input: "reason", path,
-      }] : [];
+      const actions: StaffAction[] = [];
+      // Construct only routes defined by the client contract.
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id)) {
+        if (kind === "incidents") {
+          const path = "/staff/adaptive-workspace/incidents/" + item.id + "/acknowledge";
+          if (item.actions?.some(action => action.key === "acknowledge-incident" && action.path === path)) {
+            actions.push({key:"acknowledge-incident", label:"Acknowledge / Respond", style:"outline", input:"reason", path});
+          }
+        }
+        if (kind === "production") {
+          const path = "/staff/adaptive-workspace/production/" + item.id + "/start";
+          if (item.actions?.some(action => action.key === "start-production" && action.path === path)) {
+            actions.push({key:"start-production", label:"Start Production", style:"outline", path});
+          }
+        }
+      }
       return { ...item, nav: null, actions };
     });
   }, [adaptive, error, loading, data, kind]);

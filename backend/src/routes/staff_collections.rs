@@ -564,11 +564,13 @@ pub async fn get_adaptive_collection(
         .bind(module)
         .fetch_all(&state.db)
         .await?;
-    let action = adaptive::AdaptiveAction::AcknowledgeIncident;
-    let can_acknowledge = if module == action.module() {
-        sqlx::query_scalar::<_, bool>(&format!(
+    let action = adaptive::AdaptiveAction::ALL
+        .into_iter()
+        .find(|action| action.module() == module);
+    let permitted_action = if let Some(action) = action {
+        let allowed = sqlx::query_scalar::<_, bool>(&format!(
             "SELECT EXISTS(SELECT 1 {} AND $3=ANY(w.actions)
-            AND (cardinality(w.operational_roles)=0 OR {}='supervisor')
+            AND ({}=$5 OR ($6 AND cardinality(w.operational_roles)=0))
             AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
                 WHERE g.plant_id=w.plant_id AND g.user_id=w.user_id
                 AND g.module_key=$4 AND NOT g.can_edit))",
@@ -579,24 +581,38 @@ pub async fn get_adaptive_collection(
         .bind(&auth_user.role)
         .bind(action.id())
         .bind(action.module())
+        .bind(action.operational_role())
+        .bind(action.accepts_legacy_allocation())
         .fetch_one(&state.db)
-        .await?
+        .await?;
+        allowed.then_some(action)
     } else {
-        false
+        None
     };
     let items: Vec<Value> = rows
         .iter()
         .map(|row| {
             let id: String = row.get("id");
             let badge: String = row.get("badge");
-            let actions = if can_acknowledge && badge.eq_ignore_ascii_case("OPEN") {
-                vec![json!({
-                    "key":"acknowledge-incident","label":"Acknowledge / Respond",
-                    "style":"outline","input":"reason",
-                    "path":format!("/staff/adaptive-workspace/incidents/{id}/acknowledge")
-                })]
-            } else {
-                Vec::new()
+            let actions = match permitted_action {
+                Some(adaptive::AdaptiveAction::AcknowledgeIncident)
+                    if badge.eq_ignore_ascii_case("OPEN") =>
+                {
+                    vec![json!({
+                        "key":"acknowledge-incident","label":"Acknowledge / Respond",
+                        "style":"outline","input":"reason",
+                        "path":format!("/staff/adaptive-workspace/incidents/{id}/acknowledge")
+                    })]
+                }
+                Some(adaptive::AdaptiveAction::StartProduction)
+                    if matches!(badge.as_str(), "confirmed" | "scheduled") =>
+                {
+                    vec![json!({
+                        "key":"start-production","label":"Start Production","style":"outline",
+                        "path":format!("/staff/adaptive-workspace/production/{id}/start")
+                    })]
+                }
+                _ => Vec::new(),
             };
             json!({
                 "id":id,

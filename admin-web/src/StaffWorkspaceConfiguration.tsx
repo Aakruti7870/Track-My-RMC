@@ -49,7 +49,8 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
   }
   function allocate(key:string,value:string) {
     setDirty(true);
-    setDraft(old=>old&&({...old,assignments:old.assignments.map((a,i)=>({...a,modules:[...a.modules.filter(k=>k!==key),...(value===String(i)?[key]:[])],actions:key==='incidents'&&value!==String(i)?[]:a.actions}))}));
+    setDraft(old=>old&&({...old,assignments:old.assignments.map((a,i)=>({...a,modules:[...a.modules.filter(k=>k!==key),...(value===String(i)?[key]:[])],actions:value===String(i)?a.actions:a.actions?.filter(action=>
+      (key!=='incidents'||action!=='incidents.acknowledge')&&(key!=='production_queue'||action!=='production.start'))}))}));
   }
   async function save() {
     if(!draft)return;
@@ -118,7 +119,8 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
                 const current=a.operational_roles ?? [];
                 const next=event.target.checked?[...current,role]:current.filter(item=>item!==role);
                 const selected=a.default_operational_role ?? '';
-                changeAssignment(i,{operational_roles:next,default_operational_role:next.includes(selected)?selected:next[0]??null});
+                changeAssignment(i,{operational_roles:next,default_operational_role:next.includes(selected)?selected:next[0]??null,
+                  actions:a.actions?.filter(action=>action!=='production.start'||next.includes('operator'))});
               }}/> {role.replace(/_/g,' ')}
             </label>)}
             {!!a.operational_roles?.length && <label>Default operational role
@@ -129,9 +131,15 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
             {!!a.operational_roles?.length && a.actions?.includes('incidents.acknowledge') && !a.operational_roles.includes('supervisor')
               && <p role="alert">Include Supervisor to request incident acknowledgement.</p>}
           </fieldset>
+          {a.modules.includes('production_queue') && draft.activation_actions?.includes('production.start') && <label>
+            <input type="checkbox" disabled={busy || !a.operational_roles?.includes('operator')}
+              checked={a.actions?.includes('production.start') ?? false}
+              onChange={e=>changeAssignment(i,{actions:e.target.checked?[...a.actions??[],'production.start']:a.actions?.filter(action=>action!=='production.start')})}/>
+            Start production in the Operator context
+          </label>}
           {a.modules.includes('incidents')&&draft.activation_actions?.includes('incidents.acknowledge')&&<label>
             <input type="checkbox" disabled={busy} checked={a.actions?.includes('incidents.acknowledge')||false}
-              onChange={e=>changeAssignment(i,{actions:e.target.checked?['incidents.acknowledge']:[]})}/>
+              onChange={e=>changeAssignment(i,{actions:e.target.checked?[...a.actions??[],'incidents.acknowledge']:a.actions?.filter(action=>action!=='incidents.acknowledge')})}/>
             Request incident acknowledgement (owner approval required; does not authorize resolution)
           </label>}
         </article>)}</div>
