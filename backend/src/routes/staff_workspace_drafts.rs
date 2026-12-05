@@ -19,6 +19,8 @@ pub struct Assignment {
     pub(crate) label: String,
     pub(crate) planned_email: String,
     pub(crate) modules: Vec<String>,
+    #[serde(default)]
+    pub(crate) actions: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -28,6 +30,13 @@ pub struct SaveDraft {
     requested_mode: String,
     assignments: Vec<Assignment>,
     reason: String,
+}
+
+pub(crate) fn valid_actions(modules: &[String], actions: &[String]) -> bool {
+    actions.len() <= 1
+        && actions.iter().all(|action| {
+            action == "incidents.acknowledge" && modules.iter().any(|m| m == "incidents")
+        })
 }
 
 fn validate(input: &mut SaveDraft) -> Result<(), AppError> {
@@ -85,6 +94,9 @@ fn validate(input: &mut SaveDraft) -> Result<(), AppError> {
                 return Err(invalid("Provide a valid, unique planned work email"));
             }
         }
+        if !valid_actions(&a.modules, &a.actions) {
+            return Err(invalid("Unsupported action or missing corresponding module"));
+        }
         for key in &a.modules {
             if !ALL_KEYS.contains(&key.as_str()) || !modules.insert(key.clone()) {
                 return Err(invalid("Unknown or duplicate module assignment"));
@@ -105,6 +117,7 @@ fn response(version: i64, mode: String, assignments: Value) -> Value {
         "version": version, "requested_mode": mode, "assignments": assignments,
         "effective_mode": "STANDARD", "activation_available": true,
         "activation_modules": super::staff_adaptive_workspace::SUPPORTED,
+        "activation_actions": ["incidents.acknowledge"],
         "modules": ALL_KEYS.iter().zip(ALL_LABELS.iter()).map(|(key,label)| json!({"key":key,"label":label})).collect::<Vec<_>>()
     })
 }
@@ -404,6 +417,7 @@ mod tests {
                 label: "Staff 1".into(),
                 planned_email: "".into(),
                 modules: keys.iter().map(|v| v.to_string()).collect(),
+                actions: vec![],
             }],
         }
     }
@@ -412,6 +426,20 @@ mod tests {
         assert_eq!(ALL_KEYS.len(), ALL_LABELS.len());
         assert!(validate(&mut draft(&ALL_KEYS)).is_ok());
     }
+    #[test]
+    fn explicit_actions_require_a_supported_module() {
+        let mut d = draft(&["incidents"]);
+        d.assignments[0].actions = vec!["incidents.acknowledge".into()];
+        assert!(validate(&mut d).is_ok());
+        d.assignments[0].actions.push("incidents.acknowledge".into());
+        assert!(validate(&mut d).is_err());
+        d.assignments[0].actions = vec!["incidents.resolve".into()];
+        assert!(validate(&mut d).is_err());
+        d.assignments[0].actions = vec!["incidents.acknowledge".into()];
+        d.assignments[0].modules = vec!["payroll".into()];
+        assert!(validate(&mut d).is_err());
+    }
+
     #[test]
     fn rejects_duplicate_and_unknown_keys() {
         assert!(validate(&mut draft(&["payroll", "payroll"])).is_err());
