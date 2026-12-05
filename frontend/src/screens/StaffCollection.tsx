@@ -129,7 +129,23 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
 
-  const allItems = useMemo(() => adaptive ? (error || loading ? EMPTY_ITEMS : (data?.items ?? EMPTY_ITEMS).map(item=>({...item,nav:null,actions:[]}))) : data?.items ?? EMPTY_ITEMS, [adaptive,error,loading,data]);
+  const allItems = useMemo(() => {
+    if (!adaptive) return data?.items ?? EMPTY_ITEMS;
+    if (error || loading) return EMPTY_ITEMS;
+    return (data?.items ?? EMPTY_ITEMS).map(item => {
+      const path = "/staff/adaptive-workspace/incidents/" + item.id + "/acknowledge";
+      // Adaptive actions must use a dedicated, explicitly supported contract.
+      // Never forward arbitrary URLs or standard-role action descriptors.
+      const allowed = kind === "incidents"
+        && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id)
+        && item.actions?.some(action => action.key === "acknowledge-incident" && action.path === path);
+      const actions: StaffAction[] = allowed ? [{
+        key: "acknowledge-incident", label: "Acknowledge / Respond",
+        style: "outline", input: "reason", path,
+      }] : [];
+      return { ...item, nav: null, actions };
+    });
+  }, [adaptive, error, loading, data, kind]);
   const badges = useMemo(() => {
     const seen = new Set<string>();
     allItems.forEach((i) => i.badge && seen.add(i.badge));
@@ -191,7 +207,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
   };
 
   const openCreate = () => {
-    if (!data?.create) return;
+    if (adaptive || !data?.create) return;
     setF1(""); setF2(""); setF3("");
     setNum(""); setText("");
     setModal({ create: data.create });
@@ -299,7 +315,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
     </Modal>
   );
 
-  if (embedded) return <>{body}{adaptive ? null : modalUI}</>;
+  if (embedded) return <>{body}{modalUI}</>;
 
   return (
     <View testID={`staff-collection-${kind}`} style={{ flex: 1, backgroundColor: colors.surface }}>
@@ -315,7 +331,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
           <View style={styles.head}>
             {collectionSymbol ? <VectorSymbol name={collectionSymbol} size={36} /> : null}
             <AppText variant="title" style={styles.title}>{data?.title || "List"}</AppText>
-            {data?.create ? (
+            {!adaptive && data?.create ? (
               <Pressable testID="staff-create" onPress={openCreate} style={[styles.addBtn, { backgroundColor: colors.brand }]}>
                 <VectorSymbol name="add" size={18} color={colors.onBrand} />
                 <AppText style={{ fontFamily: fonts.semibold, fontSize: 13, color: colors.onBrand }}>{data.create.label}</AppText>
