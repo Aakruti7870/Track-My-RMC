@@ -874,7 +874,7 @@ async fn payroll_export_requires_explicit_grant_and_active_membership(db: PgPool
         .execute(&db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_export,updated_by) VALUES($1,$2,'payroll',TRUE,FALSE,$3)")
+    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_edit,can_export,updated_by) VALUES($1,$2,'payroll',TRUE,FALSE,FALSE,$3)")
         .bind(mine).bind(accountant).bind(owner).execute(&db).await.unwrap();
 
     let app = state(db.clone());
