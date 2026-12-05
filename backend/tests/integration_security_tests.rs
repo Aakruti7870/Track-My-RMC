@@ -1564,7 +1564,12 @@ async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
         &db,
         "central_admin",
         true,
-        vec!["plant.view", "user.view", "plant_owners.manage"],
+        vec![
+            "plant.view",
+            "user.view",
+            "plant_owners.manage",
+            "audit.view",
+        ],
     )
     .await;
     let login =
@@ -1675,4 +1680,23 @@ async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
             .await
             .unwrap();
     assert_eq!(assignment, ("PENDING".into(), false));
+    let audit_path = "/api/control-center/collections/audit";
+    let (code, audit) = request(&router, audit_path, Some(token), None).await;
+    assert_eq!(code, StatusCode::OK, "{audit}");
+    let events = audit["items"].as_array().unwrap();
+    assert!(events
+        .iter()
+        .any(|event| event["source"] == "staff_lifecycle"
+            && event["action"] == "INVITED"
+            && event["plant_id"] == json!(plant)
+            && event["actor_role"] == "central_admin"));
+    assert!(events.iter().any(|event| event["source"] == "platform"
+        && event["action"] == "control_center.onboarding_import.commit"));
+    assert!(!audit.to_string().contains("import-staff@example.invalid"));
+    assert_eq!(
+        request(&router, audit_path, Some(limited_token), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
 }

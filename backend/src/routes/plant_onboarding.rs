@@ -88,7 +88,7 @@ struct ApprovalSource {
     status: String,
 }
 
-fn normalized_email(raw: &str) -> Result<String, AppError> {
+pub(crate) fn normalized_email(raw: &str) -> Result<String, AppError> {
     let email = raw.trim().to_ascii_lowercase();
     let Some((local, domain)) = email.split_once('@') else {
         return Err(AppError::BadRequest(
@@ -99,8 +99,19 @@ fn normalized_email(raw: &str) -> Result<String, AppError> {
         || local.is_empty()
         || domain.is_empty()
         || !domain.contains('.')
+        || domain.split('.').any(|label| {
+            label.is_empty()
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
         || email.matches('@').count() != 1
-        || email.chars().any(char::is_whitespace)
+        || !email.is_ascii()
+        || email
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
     {
         return Err(AppError::BadRequest(
             "Enter a valid email address".to_string(),

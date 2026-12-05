@@ -36,7 +36,25 @@ pub async fn collection(
         "service_enquiries"=>("support.view","SELECT jsonb_build_object('id',id,'service_type',service_type,'contact_name',contact_name,'contact_phone',contact_phone,'location',location,'required_date',required_date,'details',details,'status',status,'assigned_to',assigned_to,'assignee',(SELECT full_name FROM users WHERE id=assigned_to),'created_at',created_at) FROM customer_service_enquiries ORDER BY created_at DESC LIMIT $1 OFFSET $2"),
         "rmc_rfq_leads"=>("support.view","SELECT jsonb_build_object('id',id,'customer_name',customer_name,'customer_email',customer_email,'customer_gstin',customer_gstin,'site_contact_phone',site_contact_phone,'grade',grade,'quantity_m3',quantity_m3::DOUBLE PRECISION,'site_address',site_address,'delivery_date',delivery_date,'pump_required',pump_required,'google_place_id',google_place_id,'status',status,'outreach_status',outreach_status,'outreach_notes',outreach_notes,'created_at',created_at) FROM rmc_rfq_leads ORDER BY created_at DESC LIMIT $1 OFFSET $2"),
         "kyc"=>("kyc.view","SELECT jsonb_build_object('customer_id',p.user_id,'customer',u.full_name,'verified_name',p.verified_name,'status',p.kyc_status,'evidence_verified',EXISTS(SELECT 1 FROM customer_digilocker_sessions d WHERE d.user_id=p.user_id AND d.status='PENDING' AND d.verified_at IS NOT NULL AND d.provider_environment=$3)) FROM user_profiles p JOIN users u ON u.id=p.user_id WHERE u.role='customer' AND u.is_active AND p.kyc_status='pending' ORDER BY p.updated_at LIMIT $1 OFFSET $2"),
-        "audit"=>("audit.view","SELECT jsonb_build_object('id',id,'action',action,'resource_type',resource_type,'resource_id',resource_id,'created_at',created_at) FROM audit_logs ORDER BY id LIMIT $1 OFFSET $2"),
+        "audit"=>("audit.view",r#"
+            SELECT jsonb_build_object('id',id,'source',source,'action',action,'resource_type',resource_type,
+                'resource_id',resource_id,'created_at',occurred,'actor_id',actor_id,
+                'actor_role',actor_role,'plant_id',plant_id,'module',module)
+            FROM (
+                SELECT id,'platform'::text AS source,action::text,resource_type::text,resource_id::text,
+                    created_at AS occurred,user_id AS actor_id,NULL::text AS actor_role,
+                    NULL::uuid AS plant_id,NULL::text AS module
+                FROM audit_logs
+                UNION ALL
+                SELECT id,'staff_lifecycle',action,'staff_assignment',assignment_id::text,
+                    occurred_at,actor_user_id,actor_role,plant_id,NULL
+                FROM plant_staff_lifecycle_audit
+                UNION ALL
+                SELECT id,'staff_permissions','staff_permission.update','staff_membership',staff_user_id::text,
+                    changed_at,actor_user_id,NULL,plant_id,module_key
+                FROM plant_staff_module_permission_audit
+            ) events ORDER BY occurred DESC,source,id DESC LIMIT $1 OFFSET $2
+        "#),
         "sessions"=>("session.view","SELECT jsonb_build_object('user_id',user_id,'created_at',created_at,'expires_at',expires_at,'revoked',revoked_at IS NOT NULL) FROM control_center_sessions ORDER BY created_at,token_hash LIMIT $1 OFFSET $2"),
         _=>return Err(AppError::NotFound("Control Center workspace not found".into())),
     };

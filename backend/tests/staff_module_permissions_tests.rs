@@ -859,3 +859,41 @@ async fn roster_keeps_the_measured_geofence_for_each_punch(db: PgPool) {
     assert_eq!(attendance["check_out_geofence"]["radius_m"], 200.0);
     assert_eq!(attendance["check_out_geofence"]["within_geofence"], true);
 }
+
+#[sqlx::test]
+async fn payroll_export_requires_explicit_grant_and_active_membership(db: PgPool) {
+    use trackmyrmc_backend::routes::payroll_routes::export_payroll_csv;
+
+    let owner = user(&db, "owner").await;
+    let accountant = user(&db, "accountant").await;
+    let mine = plant(&db, owner).await;
+    let other = plant(&db, owner).await;
+    sqlx::query("INSERT INTO plant_staff(plant_id,user_id,role) VALUES($1,$2,'accountant')")
+        .bind(mine)
+        .bind(accountant)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_export,updated_by) VALUES($1,$2,'payroll',TRUE,FALSE,$3)")
+        .bind(mine).bind(accountant).bind(owner).execute(&db).await.unwrap();
+
+    let app = state(db.clone());
+    let actor = identity(accountant, "accountant");
+    let export = |plant| {
+        export_payroll_csv(
+            State(app.clone()),
+            actor.clone(),
+            Path((plant, "2026-01".to_owned())),
+        )
+    };
+    assert!(matches!(export(mine).await, Err(AppError::Forbidden(_))));
+    sqlx::query("UPDATE plant_staff_module_permissions SET can_export=TRUE WHERE plant_id=$1 AND user_id=$2 AND module_key='payroll'")
+        .bind(mine).bind(accountant).execute(&db).await.unwrap();
+    let response = export(mine).await.unwrap().into_response();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    assert!(matches!(export(other).await, Err(AppError::Forbidden(_))));
+
+    sqlx::query("UPDATE plant_staff SET is_active=FALSE, employment_status='SUSPENDED' WHERE plant_id=$1 AND user_id=$2")
+        .bind(mine).bind(accountant).execute(&db).await.unwrap();
+    assert!(matches!(export(mine).await, Err(AppError::Forbidden(_))));
+}

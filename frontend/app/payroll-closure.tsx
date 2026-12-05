@@ -34,6 +34,7 @@ type Period = {
   closed_at?: string | null;
   reopen_reason?: string | null;
   payslip_count: number;
+  can_export?: boolean;
   readiness: Readiness;
 };
 type Payslip = {
@@ -113,7 +114,7 @@ export default function PayrollClosureScreen() {
   };
 
   const exportCsv = async () => {
-    if (!token || !period || period.month !== month) return;
+    if (!token || !period?.can_export || period.month !== month) return;
     setBusy(true);
     try {
       const out = await apiGet<{ filename: string; csv: string }>(`/payroll-periods/plants/${period.plant_id}/${period.month}/export`, token);
@@ -165,7 +166,7 @@ export default function PayrollClosureScreen() {
               <Input label="Reopen reason" value={reopenReason} onChangeText={setReopenReason} placeholder="Mandatory audited reason" />
               <Button label="Reopen Period" variant="secondary" disabled={busy || reopenReason.trim().length < 5} onPress={() => run(() => apiPost(`/payroll-periods/plants/${period.plant_id}/${period.month}/reopen`, token!, { reason: reopenReason.trim() }), "Payroll month reopened")} />
             </> : null}
-            {payslips.length ? <Button label="Share / Save Payroll CSV" variant="secondary" disabled={busy} onPress={exportCsv} /> : null}
+            {payslips.length && period.can_export ? <Button label="Share / Save Payroll CSV" variant="secondary" disabled={busy} onPress={exportCsv} /> : null}
           </Card>
 
           <Card style={{ gap: spacing.md }}>

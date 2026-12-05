@@ -145,17 +145,15 @@ pub(crate) async fn invite_in_tx(
     admin_headers: Option<&HeaderMap>,
 ) -> Result<Json<Value>, AppError> {
     let why = reason(&body.reason)?;
-    let email = body.email.trim().to_ascii_lowercase();
-    if email.len() > 254
-        || !email.contains('@')
-        || email.split('@').count() != 2
-        || email.contains(char::is_whitespace)
-        || body.full_name.trim().is_empty()
-        || body.full_name.len() > 120
+    let email = super::plant_onboarding::normalized_email(&body.email)?;
+    let name = body.full_name.trim();
+    if name.is_empty()
+        || name.len() > 120
+        || name.chars().any(char::is_control)
         || !ROLES.contains(&body.role.as_str())
     {
         return Err(AppError::BadRequest(
-            "Enter a valid work email, name and existing staff role".into(),
+            "Enter a valid name and existing staff role".into(),
         ));
     }
     // Serialize same-email registration, including case variants. The unique
@@ -174,7 +172,7 @@ pub(crate) async fn invite_in_tx(
         Some((id,role,true)) if role==body.role && id!=actor.user_id => id,
         Some(_) => return Err(AppError::Conflict("Email belongs to an incompatible or inactive identity".into())),
         None => sqlx::query_scalar("INSERT INTO users(phone,email,hashed_password,full_name,role) VALUES($1,$2,'!email-otp-mfa-only',$3,$4) RETURNING id")
-            .bind(format!("s-{}",&Uuid::new_v4().simple().to_string()[..18])).bind(&email).bind(body.full_name.trim()).bind(&body.role).fetch_one(&mut **tx).await?,
+            .bind(format!("s-{}",&Uuid::new_v4().simple().to_string()[..18])).bind(&email).bind(name).bind(&body.role).fetch_one(&mut **tx).await?,
     };
     let occupied: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM plant_staff WHERE user_id=$1 AND removed_at IS NULL)",

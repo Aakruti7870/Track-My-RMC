@@ -83,6 +83,19 @@ pub async fn get_payroll_period_summary(
         {
             continue;
         }
+        let can_export = match staff_module_permissions::require(
+            &state,
+            &auth_user,
+            plant_id,
+            "payroll",
+            Action::Export,
+        )
+        .await
+        {
+            Ok(()) => true,
+            Err(AppError::Forbidden(_)) => false,
+            Err(error) => return Err(error),
+        };
         let closure = sqlx::query(
             r#"
             SELECT id, total_gross, total_net, employee_count, is_closed, closed_at, reopen_reason, reopened_at, closure_version
@@ -127,6 +140,7 @@ pub async fn get_payroll_period_summary(
             "closed_at": closed_at,
             "reopen_reason": reopen_reason,
             "payslip_count": payslip_count,
+            "can_export": can_export,
             "readiness": readiness
         }));
     }
@@ -199,12 +213,53 @@ pub async fn export_payroll_csv(
     Path((plant_id, month_str)): Path<(Uuid, String)>,
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["accountant", "owner", "plant_owner", "admin"])?;
-    super::business_routes::ensure_plant_staff_or_owner(&state, &auth_user, plant_id).await?;
-    staff_module_permissions::require(&state, &auth_user, plant_id, "payroll", Action::View)
+    let mut tx = state.db.begin().await?;
+    if matches!(auth_user.role.as_str(), "owner" | "plant_owner") {
+        let owned: Option<Uuid> = sqlx::query_scalar(
+            "SELECT p.id FROM rmc_plants p JOIN users u ON u.id=p.owner_id
+             WHERE p.id=$1 AND u.id=$2 AND p.is_active AND u.is_active
+               AND u.role IN ('owner','plant_owner') FOR SHARE OF p,u",
+        )
+        .bind(plant_id)
+        .bind(auth_user.user_id)
+        .fetch_optional(&mut *tx)
         .await?;
+        if owned.is_none() {
+            return Err(AppError::Forbidden(
+                "Not the owner of this active plant".into(),
+            ));
+        }
+    } else {
+        let member: Option<Uuid> = sqlx::query_scalar(
+            "SELECT ps.user_id FROM plant_staff ps JOIN rmc_plants p ON p.id=ps.plant_id
+             JOIN users u ON u.id=ps.user_id WHERE p.id=$1 AND u.id=$2 AND ps.role=$3
+               AND p.is_active AND u.is_active AND u.role=ps.role AND ps.is_active
+               AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE'
+             FOR SHARE OF p,u,ps",
+        )
+        .bind(plant_id)
+        .bind(auth_user.user_id)
+        .bind(&auth_user.role)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if member.is_none() {
+            return Err(AppError::Forbidden(
+                "Active plant staff assignment required".into(),
+            ));
+        }
+        staff_module_permissions::require_staff_permission(
+            &mut tx,
+            &auth_user,
+            plant_id,
+            "payroll",
+            Action::Export,
+        )
+        .await?;
+    }
     let (year, month) = parse_year_month(&month_str)?;
 
-    let rows:Vec<serde_json::Value>=sqlx::query_scalar("SELECT s.snapshot FROM payroll_payslip_snapshots s JOIN payroll_closures c ON c.id=s.closure_id WHERE c.plant_id=$1 AND c.year=$2 AND c.month=$3 AND s.closure_version=c.closure_version ORDER BY s.user_id").bind(plant_id).bind(year).bind(month).fetch_all(&state.db).await?;
+    let rows:Vec<serde_json::Value>=sqlx::query_scalar("SELECT s.snapshot FROM payroll_payslip_snapshots s JOIN payroll_closures c ON c.id=s.closure_id WHERE c.plant_id=$1 AND c.year=$2 AND c.month=$3 AND s.closure_version=c.closure_version ORDER BY s.user_id").bind(plant_id).bind(year).bind(month).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
     let mut csv=String::from("Payslip,Employee Name,Role,Basic Pay,Allowances,Overtime,Deductions,Paid Days,Net Pay,Payment Reference,Closure Version\n");
     for row in rows {
         let pay = &row["payroll_snapshot"];
@@ -231,7 +286,11 @@ pub async fn export_payroll_csv(
                         .map(String::from)
                         .unwrap_or_else(|| v.to_string())
                 };
-                if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+                if text.starts_with(['\r', '\n', '\t'])
+                    || text
+                        .trim_start()
+                        .starts_with(['=', '+', '-', '@', '\t', '\r'])
+                {
                     text.insert(0, '\'');
                 }
                 format!("\"{}\"", text.replace('\"', "\"\""))
