@@ -630,7 +630,7 @@ async fn monthly_reports_use_scoped_evidence_and_delegated_payroll_grants(db: Pg
             actor,
             Path((mine, "2028-02".into(), employee)),
             Json(workforce_reports::PayrollDraftPayload {
-                basic_amount: 2000.0,
+                basic_amount: serde_json::from_str("2000.0").unwrap(),
                 allowances: None,
                 overtime_amount: None,
                 deductions: None,

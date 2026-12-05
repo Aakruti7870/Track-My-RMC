@@ -362,10 +362,10 @@ pub async fn monthly_workforce_report(
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PayrollDraftPayload {
-    pub basic_amount: f64,
-    pub allowances: Option<f64>,
-    pub overtime_amount: Option<f64>,
-    pub deductions: Option<f64>,
+    pub basic_amount: Box<serde_json::value::RawValue>,
+    pub allowances: Option<Box<serde_json::value::RawValue>>,
+    pub overtime_amount: Option<Box<serde_json::value::RawValue>>,
+    pub deductions: Option<Box<serde_json::value::RawValue>>,
     pub paid_days: Option<f64>,
     pub notes: Option<String>,
 }

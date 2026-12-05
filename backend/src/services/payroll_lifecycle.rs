@@ -3,7 +3,7 @@ use crate::{
     error::AppError,
     state::AppState,
 };
-use bigdecimal::BigDecimal;
+use bigdecimal::{BigDecimal, ToPrimitive};
 use chrono::{Datelike, NaiveDate};
 use serde_json::{json, Value};
 use sqlx::{Postgres, Row, Transaction};
@@ -73,17 +73,30 @@ async fn audit(
 
 const MAX_PAYROLL_CENTS: i64 = 9_999_999_999;
 
-fn payroll_cents(amount: f64) -> Result<i64, AppError> {
-    let cents = amount * 100.0;
-    let rounded = cents.round();
-    if !cents.is_finite()
-        || amount < 0.0
-        || rounded > MAX_PAYROLL_CENTS as f64
-        || (cents - rounded).abs() > 0.00001
+fn payroll_cents(raw: &serde_json::value::RawValue) -> Result<i64, AppError> {
+    let token = raw.get();
+    let invalid = || AppError::BadRequest("Invalid payroll amount".into());
+    if token.len() > 64
+        || token.split_once(['e', 'E']).is_some_and(|(_, value)| {
+            value.parse::<i32>().map_or(true, |exponent| !(-64..=64).contains(&exponent))
+        })
     {
-        return Err(AppError::BadRequest("Invalid payroll amount".into()));
+        return Err(invalid());
     }
-    Ok(rounded as i64)
+    let amount = token.parse::<BigDecimal>().map_err(|_| invalid())?;
+    // Bound the exponent before rescaling untrusted input.
+    if !(-64..=128).contains(&amount.fractional_digit_count()) {
+        return Err(invalid());
+    }
+    let scaled = amount.with_scale(2);
+    if scaled != amount {
+        return Err(invalid());
+    }
+    let cents = scaled.as_bigint_and_exponent().0.to_i64().ok_or_else(invalid)?;
+    if !(0..=MAX_PAYROLL_CENTS).contains(&cents) {
+        return Err(invalid());
+    }
+    Ok(cents)
 }
 
 pub async fn draft(
@@ -95,10 +108,10 @@ pub async fn draft(
 ) -> Result<Value, AppError> {
     check_role(user, &["accountant"])?;
     employee(state, user, &p, employee_id).await?;
-    let basic = payroll_cents(input.basic_amount)?;
-    let allowances = payroll_cents(input.allowances.unwrap_or(0.0))?;
-    let overtime = payroll_cents(input.overtime_amount.unwrap_or(0.0))?;
-    let deductions = payroll_cents(input.deductions.unwrap_or(0.0))?;
+    let basic = payroll_cents(&input.basic_amount)?;
+    let allowances = input.allowances.as_deref().map(payroll_cents).transpose()?.unwrap_or(0);
+    let overtime = input.overtime_amount.as_deref().map(payroll_cents).transpose()?.unwrap_or(0);
+    let deductions = input.deductions.as_deref().map(payroll_cents).transpose()?.unwrap_or(0);
     if input
         .paid_days
         .is_some_and(|d| !d.is_finite() || !(0.0..=31.0).contains(&d))
@@ -196,6 +209,23 @@ pub async fn decide(
         return Err(AppError::Conflict(
             "Payroll cannot be reviewed in this state".into(),
         ));
+    }
+    if status == "approved" {
+        let made_by_owner: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM audit_logs WHERE resource_type='payroll'
+             AND resource_id=$1 AND action='payroll_draft' AND user_id=$2)",
+        )
+        .bind(id.to_string())
+        .bind(user.user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if made_by_owner || user.user_id == employee_id {
+            return Err(AppError::Forbidden("Independent payroll approval required".into()));
+        }
+    }
+    if current == status {
+        tx.commit().await?;
+        return Ok(json!({"success":true,"status":status.to_uppercase()}));
     }
     sqlx::query("UPDATE payroll_records SET payment_status=$2 WHERE id=$1")
         .bind(id)
@@ -306,7 +336,7 @@ pub async fn close(
         ));
     }
     let version:i32=sqlx::query_scalar("UPDATE payroll_closures c SET is_closed=TRUE,closed_at=NOW(),closed_by=$2,override_reason=$3,closure_version=closure_version+1,total_gross=(SELECT COALESCE(SUM(basic_pay+allowances+COALESCE(overtime_amount,0)),0) FROM payroll_records WHERE closure_id=c.id),total_net=(SELECT COALESCE(SUM(net_pay),0) FROM payroll_records WHERE closure_id=c.id),employee_count=(SELECT COUNT(*)::INT FROM payroll_records WHERE closure_id=c.id) WHERE id=$1 RETURNING closure_version").bind(closure).bind(user.user_id).bind(note).fetch_one(&mut *tx).await?;
-    sqlx::query("INSERT INTO payroll_payslip_snapshots(closure_id,closure_version,user_id,snapshot) SELECT $1,$2,r.user_id,jsonb_build_object('id',r.id,'payslip_number','PS-'||$3::text||'-'||r.id::text,'month',$3,'employee_name',u.full_name,'employee_code',h.employee_code,'role',ps.role,'closure_version',$2,'payroll_snapshot',jsonb_build_object('basic_amount',r.basic_pay::DOUBLE PRECISION,'allowances',r.allowances::DOUBLE PRECISION,'overtime_amount',r.overtime_amount::DOUBLE PRECISION,'deductions',r.deductions::DOUBLE PRECISION,'paid_days',r.paid_days::DOUBLE PRECISION,'net_amount',r.net_pay::DOUBLE PRECISION,'payment_method',r.payment_method,'payment_reference',r.transaction_ref,'paid_on',r.paid_on)) FROM payroll_records r JOIN users u ON u.id=r.user_id LEFT JOIN plant_staff ps ON ps.user_id=r.user_id AND ps.plant_id=$4 LEFT JOIN employee_hr_profiles h ON h.user_id=r.user_id AND h.plant_id=$4 WHERE r.closure_id=$1")
+    sqlx::query("INSERT INTO payroll_payslip_snapshots(closure_id,closure_version,user_id,snapshot) SELECT $1,$2,r.user_id,jsonb_build_object('id',r.id,'payslip_number','PS-'||$3::text||'-'||r.id::text,'month',$3,'employee_name',u.full_name,'employee_code',h.employee_code,'role',ps.role,'closure_version',$2,'payroll_snapshot',jsonb_build_object('basic_amount',r.basic_pay,'allowances',r.allowances,'overtime_amount',r.overtime_amount,'deductions',r.deductions,'paid_days',r.paid_days::DOUBLE PRECISION,'net_amount',r.net_pay,'payment_method',r.payment_method,'payment_reference',r.transaction_ref,'paid_on',r.paid_on)) FROM payroll_records r JOIN users u ON u.id=r.user_id LEFT JOIN plant_staff ps ON ps.user_id=r.user_id AND ps.plant_id=$4 LEFT JOIN employee_hr_profiles h ON h.user_id=r.user_id AND h.plant_id=$4 WHERE r.closure_id=$1")
   .bind(closure).bind(version).bind(format!("{}-{:02}",p.year,p.month)).bind(p.plant).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO notifications(user_id,title,body,notification_type,reference_id) SELECT user_id,'Payslip available',$2,'payroll_payslip_issued',$3 FROM payroll_records WHERE closure_id=$1")
         .bind(closure).bind(format!("Your payslip for {}-{:02} is available",p.year,p.month)).bind(format!("payroll:{closure}:{version}")).execute(&mut *tx).await?;
@@ -366,4 +396,22 @@ pub async fn reopen(
     Ok(
         json!({"success":true,"closure_id":closure,"status":"REOPENED","closure_version":version,"reason":reason}),
     )
+}
+
+
+#[cfg(test)]
+mod amount_tests {
+    use super::*;
+
+    #[test]
+    fn numeric_tokens_preserve_currency_precision() {
+        for (token, expected) in [("0", 0), ("0.30", 30), ("2e-2", 2), ("99999999.99", MAX_PAYROLL_CENTS)] {
+            let raw = serde_json::value::RawValue::from_string(token.into()).unwrap();
+            assert_eq!(payroll_cents(&raw).unwrap(), expected);
+        }
+        for token in ["0.0100000000000000001", "1e-3", "-0.01", "100000000", "1e999999", "1e-9223372036854775808"] {
+            let raw = serde_json::value::RawValue::from_string(token.into()).unwrap();
+            assert!(payroll_cents(&raw).is_err());
+        }
+    }
 }
