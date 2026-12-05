@@ -47,14 +47,18 @@ impl AdaptiveAction {
     pub(crate) const fn module(self) -> &'static str {
         match self {
             Self::AcknowledgeIncident => "incidents",
-            Self::StartProduction | Self::CompleteProduction | Self::RecordProductionBatch => "production_queue",
+            Self::StartProduction | Self::CompleteProduction | Self::RecordProductionBatch => {
+                "production_queue"
+            }
         }
     }
 
     pub(crate) const fn operational_role(self) -> &'static str {
         match self {
             Self::AcknowledgeIncident => "supervisor",
-            Self::StartProduction | Self::CompleteProduction | Self::RecordProductionBatch => "operator",
+            Self::StartProduction | Self::CompleteProduction | Self::RecordProductionBatch => {
+                "operator"
+            }
         }
     }
 
@@ -422,7 +426,8 @@ async fn eligible_assignment(
         .fetch_optional(&mut **tx).await?;
     assignment.ok_or_else(|| {
         AppError::Conflict(
-            "Active verified employee, MFA and no conflicting owner permission denial required".into(),
+            "Active verified employee, MFA and no conflicting owner permission denial required"
+                .into(),
         )
     })
 }

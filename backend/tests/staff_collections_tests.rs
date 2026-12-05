@@ -1345,8 +1345,14 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
             current.clone(),
         )
     };
-    assert!(matches!(batch(outside_order, 6.0).await, Err(AppError::Forbidden(_))));
-    assert!(matches!(complete(outside_order).await, Err(AppError::Forbidden(_))));
+    assert!(matches!(
+        batch(outside_order, 6.0).await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        complete(outside_order).await,
+        Err(AppError::Forbidden(_))
+    ));
     assert!(matches!(complete(order).await, Err(AppError::Conflict(_))));
     let collection = staff_collections::get_adaptive_collection(
         State(app.clone()),
@@ -1366,7 +1372,10 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .unwrap();
     sqlx::query("INSERT INTO plant_materials(plant_id,name,material_type,unit,current_stock) VALUES($1,'Cement','cement','kg',1000)")
         .bind(plant).execute(&db).await.unwrap();
-    assert!(matches!(batch(order, 6.0).await, Err(AppError::Conflict(_))));
+    assert!(matches!(
+        batch(order, 6.0).await,
+        Err(AppError::Conflict(_))
+    ));
     sqlx::query("UPDATE plant_materials SET current_stock=2000 WHERE plant_id=$1")
         .bind(plant)
         .execute(&db)
@@ -1374,9 +1383,16 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .unwrap();
     let (first, retry) = tokio::join!(batch(order, 6.0), batch(order, 6.0));
     assert_eq!(first.unwrap().0["batch_id"], retry.unwrap().0["batch_id"]);
-    assert!(matches!(batch(order, 5.0).await, Err(AppError::Conflict(_))));
-    let stock: i64 = sqlx::query_scalar("SELECT current_stock::bigint FROM plant_materials WHERE plant_id=$1")
-        .bind(plant).fetch_one(&db).await.unwrap();
+    assert!(matches!(
+        batch(order, 5.0).await,
+        Err(AppError::Conflict(_))
+    ));
+    let stock: i64 =
+        sqlx::query_scalar("SELECT current_stock::bigint FROM plant_materials WHERE plant_id=$1")
+            .bind(plant)
+            .fetch_one(&db)
+            .await
+            .unwrap();
     assert_eq!(stock, 200);
     let (first, retry) = tokio::join!(complete(order), complete(order));
     first.unwrap();
@@ -1391,7 +1407,10 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     assert_eq!(audits, 1);
     let Json(active) = switch(1, "supervisor").await.unwrap();
     assert_eq!(active["active_operational_role"], "supervisor");
-    assert!(matches!(batch(order, 6.0).await, Err(AppError::Forbidden(_))));
+    assert!(matches!(
+        batch(order, 6.0).await,
+        Err(AppError::Forbidden(_))
+    ));
     assert!(matches!(complete(order).await, Err(AppError::Forbidden(_))));
     let canonical: String = sqlx::query_scalar("SELECT role FROM users WHERE id=$1")
         .bind(staff)

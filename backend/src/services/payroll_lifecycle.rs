@@ -78,7 +78,9 @@ fn payroll_cents(raw: &serde_json::value::RawValue) -> Result<i64, AppError> {
     let invalid = || AppError::BadRequest("Invalid payroll amount".into());
     if token.len() > 64
         || token.split_once(['e', 'E']).is_some_and(|(_, value)| {
-            value.parse::<i32>().map_or(true, |exponent| !(-64..=64).contains(&exponent))
+            value
+                .parse::<i32>()
+                .map_or(true, |exponent| !(-64..=64).contains(&exponent))
         })
     {
         return Err(invalid());
@@ -92,7 +94,11 @@ fn payroll_cents(raw: &serde_json::value::RawValue) -> Result<i64, AppError> {
     if scaled != amount {
         return Err(invalid());
     }
-    let cents = scaled.as_bigint_and_exponent().0.to_i64().ok_or_else(invalid)?;
+    let cents = scaled
+        .as_bigint_and_exponent()
+        .0
+        .to_i64()
+        .ok_or_else(invalid)?;
     if !(0..=MAX_PAYROLL_CENTS).contains(&cents) {
         return Err(invalid());
     }
@@ -109,9 +115,24 @@ pub async fn draft(
     check_role(user, &["accountant"])?;
     employee(state, user, &p, employee_id).await?;
     let basic = payroll_cents(&input.basic_amount)?;
-    let allowances = input.allowances.as_deref().map(payroll_cents).transpose()?.unwrap_or(0);
-    let overtime = input.overtime_amount.as_deref().map(payroll_cents).transpose()?.unwrap_or(0);
-    let deductions = input.deductions.as_deref().map(payroll_cents).transpose()?.unwrap_or(0);
+    let allowances = input
+        .allowances
+        .as_deref()
+        .map(payroll_cents)
+        .transpose()?
+        .unwrap_or(0);
+    let overtime = input
+        .overtime_amount
+        .as_deref()
+        .map(payroll_cents)
+        .transpose()?
+        .unwrap_or(0);
+    let deductions = input
+        .deductions
+        .as_deref()
+        .map(payroll_cents)
+        .transpose()?
+        .unwrap_or(0);
     if input
         .paid_days
         .is_some_and(|d| !d.is_finite() || !(0.0..=31.0).contains(&d))
@@ -220,7 +241,9 @@ pub async fn decide(
         .fetch_one(&mut *tx)
         .await?;
         if made_by_owner || user.user_id == employee_id {
-            return Err(AppError::Forbidden("Independent payroll approval required".into()));
+            return Err(AppError::Forbidden(
+                "Independent payroll approval required".into(),
+            ));
         }
     }
     if current == status {
@@ -398,18 +421,29 @@ pub async fn reopen(
     )
 }
 
-
 #[cfg(test)]
 mod amount_tests {
     use super::*;
 
     #[test]
     fn numeric_tokens_preserve_currency_precision() {
-        for (token, expected) in [("0", 0), ("0.30", 30), ("2e-2", 2), ("99999999.99", MAX_PAYROLL_CENTS)] {
+        for (token, expected) in [
+            ("0", 0),
+            ("0.30", 30),
+            ("2e-2", 2),
+            ("99999999.99", MAX_PAYROLL_CENTS),
+        ] {
             let raw = serde_json::value::RawValue::from_string(token.into()).unwrap();
             assert_eq!(payroll_cents(&raw).unwrap(), expected);
         }
-        for token in ["0.0100000000000000001", "1e-3", "-0.01", "100000000", "1e999999", "1e-9223372036854775808"] {
+        for token in [
+            "0.0100000000000000001",
+            "1e-3",
+            "-0.01",
+            "100000000",
+            "1e999999",
+            "1e-9223372036854775808",
+        ] {
             let raw = serde_json::value::RawValue::from_string(token.into()).unwrap();
             assert!(payroll_cents(&raw).is_err());
         }

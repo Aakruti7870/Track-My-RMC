@@ -857,8 +857,11 @@ async fn authorize_production_action(
     headers: &axum::http::HeaderMap,
     action: super::staff_adaptive_workspace::AdaptiveAction,
 ) -> Result<(Uuid, i64, Option<String>), AppError> {
-    let session =
-        crate::auth::account_sessions::header_session_jti(headers, &state.config.jwt_secret, auth.user_id)?;
+    let session = crate::auth::account_sessions::header_session_jti(
+        headers,
+        &state.config.jwt_secret,
+        auth.user_id,
+    )?;
     let plant: Uuid =
         sqlx::query_scalar("SELECT plant_id FROM orders WHERE id=$1 AND plant_id IS NOT NULL")
             .bind(order_id)
@@ -880,8 +883,14 @@ pub async fn record_adaptive_batch(
 ) -> Result<Json<serde_json::Value>, AppError> {
     use crate::services::production_service::{record_in_tx, BatchInput};
 
-    if batch.request_id.as_deref().is_none_or(|id| id.trim().len() < 8) {
-        return Err(AppError::BadRequest("A batch request ID is required".into()));
+    if batch
+        .request_id
+        .as_deref()
+        .is_none_or(|id| id.trim().len() < 8)
+    {
+        return Err(AppError::BadRequest(
+            "A batch request ID is required".into(),
+        ));
     }
     let mut tx = state.db.begin().await?;
     let (plant, version, _) = authorize_production_action(

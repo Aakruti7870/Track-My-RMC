@@ -598,18 +598,36 @@ pub async fn get_adaptive_collection(
             let mut actions = Vec::new();
             for action in &permitted_actions {
                 let (key, label, suffix, input) = match action {
-                    adaptive::AdaptiveAction::AcknowledgeIncident if badge.eq_ignore_ascii_case("OPEN") =>
-                        ("acknowledge-incident", "Acknowledge / Respond", "acknowledge", Some("reason")),
-                    adaptive::AdaptiveAction::StartProduction if matches!(badge.as_str(), "confirmed" | "scheduled") =>
-                        ("start-production", "Start Production", "start", None),
-                    adaptive::AdaptiveAction::CompleteProduction if badge == "in_production" =>
-                        ("complete-production", "Complete Production", "complete", None),
-                    adaptive::AdaptiveAction::RecordProductionBatch if badge == "in_production" =>
-                        ("record-batch", "Record batch", "batch", Some("batch")),
+                    adaptive::AdaptiveAction::AcknowledgeIncident
+                        if badge.eq_ignore_ascii_case("OPEN") =>
+                    {
+                        (
+                            "acknowledge-incident",
+                            "Acknowledge / Respond",
+                            "acknowledge",
+                            Some("reason"),
+                        )
+                    }
+                    adaptive::AdaptiveAction::StartProduction
+                        if matches!(badge.as_str(), "confirmed" | "scheduled") =>
+                    {
+                        ("start-production", "Start Production", "start", None)
+                    }
+                    adaptive::AdaptiveAction::CompleteProduction if badge == "in_production" => (
+                        "complete-production",
+                        "Complete Production",
+                        "complete",
+                        None,
+                    ),
+                    adaptive::AdaptiveAction::RecordProductionBatch if badge == "in_production" => {
+                        ("record-batch", "Record batch", "batch", Some("batch"))
+                    }
                     _ => continue,
                 };
-                actions.push(json!({"key":key,"label":label,"style":"outline","input":input,
-                    "path":format!("/staff/adaptive-workspace/{kind}/{id}/{suffix}")}));
+                actions.push(
+                    json!({"key":key,"label":label,"style":"outline","input":input,
+                    "path":format!("/staff/adaptive-workspace/{kind}/{id}/{suffix}")}),
+                );
             }
             json!({
                 "id":id,
