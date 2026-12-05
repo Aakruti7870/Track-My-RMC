@@ -1,4 +1,4 @@
-//! Supervisors may acknowledge an active safety incident, never close it.
+//! Supervisors and explicitly authorized adaptive staff may acknowledge an incident, never close it.
 //! Plant Owners retain final resolution and can see the RESPONDING state.
 use crate::{
     auth::{middleware::check_role, AuthUser},
@@ -65,7 +65,8 @@ async fn acknowledge_impl(
     let plant = if let Some(plant) = explicit_plant {
         plant
     } else {
-        let load = load.ok_or_else(|| AppError::NotFound("Incident not found in one plant".into()))?;
+        let load =
+            load.ok_or_else(|| AppError::NotFound("Incident not found in one plant".into()))?;
         sqlx::query_scalar(
             "SELECT o.plant_id FROM order_loads l JOIN orders o ON o.id=l.order_id
              WHERE l.id=$1 FOR SHARE OF l,o",
@@ -95,7 +96,9 @@ async fn acknowledge_impl(
         .fetch_optional(&mut *tx)
         .await?;
         if assigned.is_none() {
-            return Err(AppError::Forbidden("Active plant staff assignment required".into()));
+            return Err(AppError::Forbidden(
+                "Active plant staff assignment required".into(),
+            ));
         }
         super::staff_module_permissions::require_staff_permission(
             &mut tx,
@@ -107,21 +110,19 @@ async fn acknowledge_impl(
         .await?;
         None
     };
-    let status = Some(status);
-    match status.as_deref() {
-        Some("RESPONDING") => {
+    match status.as_str() {
+        "RESPONDING" => {
             tx.commit().await?;
             return Ok(Json(
                 json!({"success":true,"status":"RESPONDING","already_acknowledged":true}),
             ));
         }
-        Some("OPEN") => {}
-        Some(_) => {
+        "OPEN" => {}
+        _ => {
             return Err(AppError::Conflict(
                 "Only open incidents can be acknowledged".into(),
             ))
         }
-        None => return Err(AppError::NotFound("Incident not found".into())),
     }
 
     sqlx::query("UPDATE driver_sos_alerts SET status='RESPONDING' WHERE id=$1")
