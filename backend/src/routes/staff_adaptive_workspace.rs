@@ -104,7 +104,9 @@ pub(crate) fn collection_module(kind: &str) -> Option<&'static str> {
 // Keep the membership predicate shared by metadata and every data query.
 // Role equality remains the canonical employment role, not a synthetic role.
 // Do not accept a client plant ID or a caller-supplied SQL fragment.
-pub(crate) const ACTIVE_SCOPE: &str = r#"
+macro_rules! approved_membership {
+    () => {
+        r#"
     FROM plant_staff_adaptive_workspaces w
     JOIN plant_staff_adaptive_owner_approvals a ON a.plant_id=w.plant_id
         AND a.draft_version=w.draft_version AND a.user_id=w.user_id
@@ -116,7 +118,7 @@ pub(crate) const ACTIVE_SCOPE: &str = r#"
     JOIN users u ON u.id=ps.user_id
     JOIN rmc_plants p ON p.id=w.plant_id AND p.owner_id=w.owner_id
     JOIN users owner ON owner.id=p.owner_id
-    WHERE w.user_id=$1 AND u.role=$2 AND ps.role=u.role
+    WHERE ps.role=u.role
       AND u.is_active AND u.work_email_verified_at IS NOT NULL
       AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE'
       AND p.is_active AND owner.is_active AND owner.role IN ('owner','plant_owner')
@@ -127,7 +129,13 @@ pub(crate) const ACTIVE_SCOPE: &str = r#"
       AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
           WHERE g.plant_id=w.plant_id AND g.user_id=w.user_id
           AND g.module_key=ANY(w.modules) AND NOT g.can_view)
-"#;
+"#
+    };
+}
+
+pub(crate) const ACTIVE_SCOPE: &str =
+    concat!(approved_membership!(), " AND w.user_id=$1 AND u.role=$2");
+pub(crate) const PLANT_SCOPE: &str = concat!(approved_membership!(), " AND w.plant_id=$1");
 
 pub(crate) const ACTIVE_OPERATIONAL_ROLE: &str = r#"
     COALESCE((SELECT ctx.active_role FROM plant_staff_adaptive_operational_sessions ctx

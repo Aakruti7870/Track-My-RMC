@@ -159,6 +159,7 @@ fn response(version: i64, mode: String, assignments: Value) -> Value {
 
 async fn describe(
     state: &AppState,
+    admin: &WebAdmin,
     plant: Uuid,
     version: i64,
     mode: String,
@@ -189,6 +190,43 @@ async fn describe(
     } else {
         "STANDARD"
     });
+    let live: Vec<Value> = sqlx::query_scalar(&format!(
+        "SELECT jsonb_build_object('user_id',w.user_id,'label',w.label,'version',w.draft_version,
+            'modules',w.modules,'actions',w.actions,'operational_roles',w.operational_roles,
+            'default_role',w.default_operational_role,'canonical_role',u.role)
+         {} ORDER BY w.label,w.user_id",
+        super::staff_adaptive_workspace::PLANT_SCOPE
+    ))
+    .bind(plant)
+    .fetch_all(&state.db)
+    .await?;
+    data["live_allocations"] = json!(live);
+    let denials: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('user_id',g.user_id,'module',g.module_key,
+            'view',g.can_view,'edit',g.can_edit)
+         FROM plant_staff_module_permissions g JOIN plant_staff ps
+         ON ps.plant_id=g.plant_id AND ps.user_id=g.user_id
+         WHERE g.plant_id=$1 AND ps.removed_at IS NULL AND (NOT g.can_view OR NOT g.can_edit)
+         ORDER BY g.user_id,g.module_key",
+    )
+    .bind(plant)
+    .fetch_all(&state.db)
+    .await?;
+    data["explicit_denials"] = json!(denials);
+    if admin.require("audit.view").is_ok() {
+        let history: Vec<Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('id',id,'action',action,'at',created_at,'actor',user_id,
+                'version',metadata->'version','approved',metadata->'approved','enabled',metadata->'enabled')
+             FROM audit_logs WHERE resource_type='rmc_plant' AND resource_id=$1
+             AND action IN ('control_center.staff_workspace_draft','control_center.staff_workspace_register',
+                 'owner.staff_workspace_decision','control_center.staff_workspace_activation')
+             ORDER BY id DESC LIMIT 30",
+        )
+        .bind(plant.to_string())
+        .fetch_all(&state.db)
+        .await?;
+        data["history"] = json!(history);
+    }
     Ok(Json(data))
 }
 
@@ -212,7 +250,7 @@ pub async fn get_draft(
     .fetch_optional(&state.db)
     .await?;
     let (version, mode, assignments) = row.unwrap_or((0, "STANDARD".into(), json!([])));
-    describe(&state, plant, version, mode, assignments).await
+    describe(&state, &admin, plant, version, mode, assignments).await
 }
 
 pub async fn save_draft(
@@ -287,7 +325,7 @@ pub async fn save_draft(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    describe(&state, plant, next, input.requested_mode, assignments).await
+    describe(&state, &admin, plant, next, input.requested_mode, assignments).await
 }
 
 #[derive(Deserialize)]

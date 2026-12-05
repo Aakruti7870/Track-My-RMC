@@ -1220,6 +1220,16 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
             .unwrap();
     assert_eq!(activation["effective_mode"], "MULTI_ROLE_ACTIONS");
     assert_eq!(activation["version"], 2);
+    let Json(preview) = trackmyrmc_backend::routes::staff_workspace_drafts::get_draft(
+        State(app.clone()),
+        admin(),
+        Path(plant),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["live_allocations"][0]["user_id"], serde_json::json!(staff));
+    assert_eq!(preview["live_allocations"][0]["default_role"], "accountant");
+    assert!(preview.get("history").is_none());
     let issued = refresh::issue_after_auth(&app, staff, "accountant", "", None, 1)
         .await
         .unwrap();

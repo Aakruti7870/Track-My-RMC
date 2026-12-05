@@ -4,7 +4,10 @@ import apiClient from './api';
 type Staff = { user_id:string; name:string; email:string|null; role:string; active:boolean; employment_status:string };
 type Module = {key:string;label:string};
 type Assignment = {staff_user_id:string|null;label:string;planned_email:string;modules:string[];actions?:string[];operational_roles?:string[];default_operational_role?:string|null};
-type Draft = {version:number;requested_mode:'STANDARD'|'MULTI_ROLE';assignments:Assignment[];effective_mode:'STANDARD'|'MULTI_ROLE_READ_ONLY'|'MULTI_ROLE_ACTIONS';activation_available:boolean;owner_approved:boolean;activation_modules:string[];activation_actions?:string[];active_workspaces:number;modules:Module[]};
+type Allocation = {user_id:string;label:string;version:number;modules:string[];actions:string[];operational_roles:string[];default_role:string|null;canonical_role:string};
+type Denial = {user_id:string;module:string;view:boolean;edit:boolean};
+type Change = {id:number;action:string;at:string;actor:string|null;version:number;approved:boolean|null;enabled:boolean|null};
+type Draft = {live_allocations?:Allocation[];explicit_denials?:Denial[];history?:Change[];version:number;requested_mode:'STANDARD'|'MULTI_ROLE';assignments:Assignment[];effective_mode:'STANDARD'|'MULTI_ROLE_READ_ONLY'|'MULTI_ROLE_ACTIONS';activation_available:boolean;owner_approved:boolean;activation_modules:string[];activation_actions?:string[];active_workspaces:number;modules:Module[]};
 const actionOptions = [
   { id:'production.start', module:'production_queue', role:'operator', label:'Start production' },
   { id:'production.batch', module:'production_queue', role:'operator', label:'Record batch and consume materials' },
@@ -89,7 +92,12 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
   }
   const allocated=new Set(draft?.assignments.flatMap(a=>a.modules)||[]);
   const supported=new Set(draft?.activation_modules||[]);
-  const ready=!!draft&&draft.requested_mode==='MULTI_ROLE'&&draft.assignments.length>0&&draft.assignments.every(a=>a.staff_user_id&&a.modules.length>0&&a.modules.every(k=>supported.has(k))&&staff.some(s=>s.user_id===a.staff_user_id&&s.active&&s.employment_status==='ACTIVE'));
+  const moduleName=(key:string)=>draft?.modules.find(module=>module.key===key)?.label??key;
+  const conflicts=(draft?.assignments??[]).flatMap(assignment=>(draft?.explicit_denials??[])
+    .filter(denial=>denial.user_id===assignment.staff_user_id && assignment.modules.includes(denial.module) &&
+      (!denial.view || (!denial.edit && assignment.actions?.some(id=>actionOptions.some(action=>action.id===id && action.module===denial.module)))))
+    .map(denial=>`${assignment.label} · ${moduleName(denial.module)} · ${denial.view?'Editing':'Viewing'} denied by Plant Owner`));
+  const ready=!!draft&&!conflicts.length&&draft.requested_mode==='MULTI_ROLE'&&draft.assignments.length>0&&draft.assignments.every(a=>a.staff_user_id&&a.modules.length>0&&a.modules.every(k=>supported.has(k))&&staff.some(s=>s.user_id===a.staff_user_id&&s.active&&s.employment_status==='ACTIVE'));
 
   return <section aria-label="Staff configuration" className="staff-workspace-config">
     <div className="swc-heading"><div><h4>Staff Configuration</h4><p>Plan one or more compact staff workspaces per plant.</p></div><span className="swc-status">{draft?.active_workspaces?`Adaptive configured (${draft.active_workspaces} staff)`:'Standard live'}</span></div>
@@ -155,6 +163,25 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
         <label>Existing login role<select value={registration.role} disabled={busy} onChange={e=>setRegistration({...registration,role:e.target.value})}><option value="">Select role</option>{roles.map(role=><option key={role} value={role} disabled={staff.some(s=>s.role===role)}>{role.replace(/_/g,' ')}</option>)}</select></label>
         <div className="swc-row"><button type="button" disabled={busy||dirty||!registration.full_name.trim()||!registration.role||reason.trim().length<10} onClick={()=>void register()}>Register employee</button><button type="button" disabled={busy} onClick={()=>setRegistration(null)}>Cancel</button></div>
       </div>}
+      {!!conflicts.length && <div role="alert"><strong>Permission conflicts</strong><ul>
+        {conflicts.map(conflict=><li key={conflict}>{conflict}</li>)}</ul></div>}
+      <details><summary>Current adaptive access ({draft.live_allocations?.length??0})</summary>
+        {!draft.live_allocations?.length ? <p>No active adaptive grants for this plant.</p> :
+          draft.live_allocations.map(row=><article key={row.user_id}>
+            <h5>{staff.find(employee=>employee.user_id===row.user_id)?.name??row.label} · version {row.version}</h5>
+            <p>Employment role: {row.canonical_role.replace(/_/g,' ')}. Default workspace role: {(row.default_role??row.canonical_role).replace(/_/g,' ')}.</p>
+            <p>Collections: {row.modules.map(moduleName).join(', ')}</p>
+            <p>Approved actions: {row.actions.map(id=>actionOptions.find(option=>option.id===id)?.label??id).join(', ')||'Read only'}</p>
+          </article>)}
+      </details>
+      {draft.history && <details><summary>Recent configuration history</summary>
+        {draft.history.length===0 ? <p>No recorded changes.</p> : <ol>{draft.history.map(change=>{
+          const label=change.action.endsWith('_activation')?(change.enabled?'Activated':'Deactivated'):
+            change.action.endsWith('_decision')?(change.approved?'Owner approved':'Owner revoked'):
+            change.action.endsWith('_register')?'Employee registered':'Draft saved';
+          return <li key={change.id}>{label} · version {change.version} · {new Date(change.at).toLocaleString()}</li>;
+        })}</ol>}
+      </details>}
       <label>Audit reason<input disabled={busy} value={reason} maxLength={500} placeholder="Plant owner requested staffing changes" onChange={e=>setReason(e.target.value)}/></label>
       <div className="swc-row"><button type="button" className="swc-primary" disabled={busy||reason.trim().length<10} onClick={()=>void save()}>Save configuration draft</button>
       <button type="button" disabled={busy} onClick={()=>{if(window.confirm('Reload saved configuration and discard unsaved edits?'))void load();}}>Reload</button></div>
