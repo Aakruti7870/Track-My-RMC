@@ -114,7 +114,7 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
           {a.modules.includes('incidents')&&draft.activation_actions?.includes('incidents.acknowledge')&&<label>
             <input type="checkbox" disabled={busy} checked={a.actions?.includes('incidents.acknowledge')||false}
               onChange={e=>changeAssignment(i,{actions:e.target.checked?['incidents.acknowledge']:[]})}/>
-            Request incident acknowledgement (owner approval required; resolution remains owner-only)
+            Request incident acknowledgement (owner approval required; does not authorize resolution)
           </label>}
         </article>)}</div>
         <h5>Module allocation</h5>
