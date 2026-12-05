@@ -79,13 +79,12 @@ async fn acknowledge_impl(
         .await?
         .ok_or_else(|| AppError::NotFound("Incident not found in one plant".into()))?
     };
-    let workspace_version = if let Some(session) = adaptive_session {
-        Some(
-            super::staff_adaptive_workspace::require_incident_acknowledge(
-                &mut tx, &auth, plant, session,
-            )
-            .await?,
+    let (workspace_version, operational_role) = if let Some(session) = adaptive_session {
+        let (version, role) = super::staff_adaptive_workspace::require_incident_acknowledge(
+            &mut tx, &auth, plant, session,
         )
+        .await?;
+        (Some(version), role)
     } else {
         // Keep membership stable until the mutation and audit commit.
         let assigned: Option<Uuid> = sqlx::query_scalar(
@@ -113,7 +112,7 @@ async fn acknowledge_impl(
             super::staff_module_permissions::Action::Edit,
         )
         .await?;
-        None
+        (None, None)
     };
     match status.as_str() {
         "RESPONDING" => {
@@ -147,7 +146,8 @@ async fn acknowledge_impl(
     .bind(id.to_string())
     .bind(
         json!({"plant_id":plant,"reason":reason,"status":"RESPONDING",
-        "canonical_role":auth.role,"workspace_version":workspace_version}),
+        "canonical_role":auth.role,"workspace_version":workspace_version,
+        "operational_role":operational_role,"result":"success"}),
     )
     .execute(&mut *tx)
     .await?;

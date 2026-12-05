@@ -17,7 +17,7 @@ type Flags = { view: boolean; create:boolean; edit: boolean; approve: boolean; e
 type Grant = Flags & { key: string; label: string; ceiling: Flags; overridden: boolean };
 type GrantsResponse = { permissions: Grant[] };
 type GrantEdit = Flags & { key: string };
-type AdaptiveReview = {version:number;requested_mode:string;active_workspaces:number;approved_workspaces:number;assignments:{staff_user_id:string|null;label:string;planned_email:string;modules:string[];actions?:string[]}[];employees:{id:string;name:string;role:string}[]};
+type AdaptiveReview = {version:number;requested_mode:string;active_workspaces:number;approved_workspaces:number;assignments:{staff_user_id:string|null;label:string;planned_email:string;modules:string[];actions?:string[];operational_roles?:string[];default_operational_role?:string|null}[];employees:{id:string;name:string;role:string}[]};
 const MODULE_SYMBOLS: Record<string, VectorSymbolName> = {
   dispatch_queue: "dispatch-queue",
   fleet_availability: "fleet-availability",
@@ -205,6 +205,7 @@ export default function StaffModuleAccess() {
             {adaptive.assignments.map((a,i)=><View key={i} style={{gap:4}}>
               <AppText style={{color:p.text,fontWeight:"700"}}>{a.label} · {adaptive.employees.find(e=>e.id===a.staff_user_id)?.name||a.planned_email||"Unlinked employee"}</AppText>
               <AppText style={{color:p.muted}}>{a.modules.map(m=>m.replace(/_/g," ")).join(" · ")}</AppText>
+              {!!a.operational_roles?.length && <AppText style={{color:p.text}}>Operational roles: {a.operational_roles.map(role=>role.replaceAll("_"," ")).join(" · ")}. Default: {a.default_operational_role?.replaceAll("_"," ")}.</AppText>}
               <AppText style={{color:p.text}}>Requested actions: {a.actions?.length ? a.actions.map(action=>action==="incidents.acknowledge"?"Acknowledge incident (not resolve)":action).join(" · ") : "None (read-only)"}</AppText>
             </View>)}
             <TextInput value={adaptiveReason} onChangeText={setAdaptiveReason} maxLength={500} placeholder="Audit reason (10–500 characters)" placeholderTextColor={p.muted} style={{color:p.text,borderWidth:1,borderColor:p.border,padding:10,borderRadius:8}}/>

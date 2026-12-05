@@ -190,6 +190,19 @@ pub async fn rotate(state: &AppState, raw: &str) -> Result<RefreshBundle, AppErr
         },
     )
     .await?;
+    // Keep the selected approved context on refresh of this same session.
+    // A new sign-in issues a new JTI without carrying the old context.
+    if crate::routes::staff_lifecycle::ROLES.contains(&identity.0.as_str()) {
+        sqlx::query(
+            "UPDATE plant_staff_adaptive_operational_sessions
+             SET session_jti=(SELECT active_session_jti FROM users WHERE id=$1)
+             WHERE user_id=$1 AND session_jti=$2",
+        )
+        .bind(user)
+        .bind(identity.4)
+        .execute(&mut *tx)
+        .await?;
+    }
     // A successful rotation invalidates the prior access JTI as well.
     let (next_id, next_raw, next_hash) = new_credential();
     sqlx::query(

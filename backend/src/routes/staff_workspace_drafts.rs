@@ -24,6 +24,10 @@ pub struct Assignment {
     pub(crate) modules: Vec<String>,
     #[serde(default)]
     pub(crate) actions: Vec<String>,
+    #[serde(default)]
+    pub(crate) operational_roles: Vec<String>,
+    #[serde(default)]
+    pub(crate) default_operational_role: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +37,26 @@ pub struct SaveDraft {
     requested_mode: String,
     assignments: Vec<Assignment>,
     reason: String,
+}
+
+pub(crate) fn valid_operational_roles(assignment: &Assignment) -> bool {
+    if assignment.operational_roles.is_empty() {
+        return assignment.default_operational_role.is_none();
+    }
+    let mut seen = HashSet::new();
+    assignment
+        .operational_roles
+        .iter()
+        .all(|role| super::staff_lifecycle::ROLES.contains(&role.as_str()) && seen.insert(role))
+        && assignment
+            .default_operational_role
+            .as_ref()
+            .is_some_and(|role| seen.contains(role))
+        && (!assignment
+            .actions
+            .iter()
+            .any(|id| AdaptiveAction::from_id(id) == Some(AdaptiveAction::AcknowledgeIncident))
+            || seen.iter().any(|role| role.as_str() == "supervisor"))
 }
 
 pub(crate) fn valid_actions(modules: &[String], actions: &[String]) -> bool {
@@ -98,6 +122,11 @@ fn validate(input: &mut SaveDraft) -> Result<(), AppError> {
             {
                 return Err(invalid("Provide a valid, unique planned work email"));
             }
+        }
+        if !valid_operational_roles(a) {
+            return Err(invalid(
+                "Invalid operational roles, default, or action role",
+            ));
         }
         if !valid_actions(&a.modules, &a.actions) {
             return Err(invalid(
@@ -428,6 +457,8 @@ mod tests {
                 planned_email: "".into(),
                 modules: keys.iter().map(|v| v.to_string()).collect(),
                 actions: vec![],
+                operational_roles: vec![],
+                default_operational_role: None,
             }],
         }
     }

@@ -7,7 +7,7 @@ use axum::{
 };
 use sqlx::PgPool;
 use trackmyrmc_backend::{
-    auth::{account_sessions::header_session_jti, jwt::generate_token, AuthUser},
+    auth::{account_sessions::header_session_jti, jwt::generate_token, refresh, AuthUser},
     config::AppConfig,
     error::AppError,
     routes::{
@@ -1109,19 +1109,20 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
     let assignments = serde_json::json!([{
         "staff_user_id":staff,"label":"Combined","planned_email":"","modules":["dispatch_queue","incidents"],
-        "actions":["incidents.acknowledge"]
+        "actions":["incidents.acknowledge"],"operational_roles":["accountant","supervisor"],
+        "default_operational_role":"accountant"
     }]);
     sqlx::query("INSERT INTO plant_staff_workspace_drafts(plant_id,version,requested_mode,assignments,updated_by) VALUES($1,1,'MULTI_ROLE',$2,$3)")
         .bind(plant).bind(assignments).bind(admin_id).execute(&db).await.unwrap();
     let app = state(db.clone());
-    let bearer = || {
-        let token =
-            generate_token(staff, "accountant", "", None, &app.config.jwt_secret, 1).unwrap();
+    let bearer = |token: &str| {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
         headers
     };
-    let stale = bearer();
+    let old_token =
+        generate_token(staff, "accountant", "", None, &app.config.jwt_secret, 1).unwrap();
+    let stale = bearer(&old_token);
     let install_session = |headers: &HeaderMap| {
         let db = db.clone();
         let jti = header_session_jti(headers, &app.config.jwt_secret, staff).unwrap();
@@ -1198,8 +1199,10 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
             .unwrap();
     assert_eq!(activation["effective_mode"], "MULTI_ROLE_ACTIONS");
     assert_eq!(activation["version"], 2);
-    let current = bearer();
-    install_session(&current).await;
+    let issued = refresh::issue_after_auth(&app, staff, "accountant", "", None, 1)
+        .await
+        .unwrap();
+    let current = bearer(&issued.token);
     assert!(matches!(
         supervisor_incidents::acknowledge_adaptive(
             State(app.clone()),
@@ -1216,6 +1219,45 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .await
         .unwrap()
         .is_some());
+    let denied = supervisor_incidents::acknowledge_adaptive(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path(alerts[0]),
+        current.clone(),
+        request(),
+    )
+    .await;
+    assert!(matches!(denied, Err(AppError::Forbidden(_))));
+    let switch = |version, role| {
+        adaptive::switch_operational_role(
+            State(app.clone()),
+            user(staff, "accountant"),
+            current.clone(),
+            Json(
+                serde_json::from_value(serde_json::json!({"version":version,"role":role})).unwrap(),
+            ),
+        )
+    };
+    assert!(matches!(
+        switch(1, "operator").await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        switch(2, "supervisor").await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        switch(1, "owner").await,
+        Err(AppError::Forbidden(_))
+    ));
+    let Json(active) = switch(1, "supervisor").await.unwrap();
+    assert_eq!(active["active_operational_role"], "supervisor");
+    let canonical: String = sqlx::query_scalar("SELECT role FROM users WHERE id=$1")
+        .bind(staff)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(canonical, "accountant");
     let collection = staff_collections::get_adaptive_collection(
         State(app.clone()),
         user(staff, "accountant"),
@@ -1294,6 +1336,49 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
             Path(alerts[0])
         )
         .await,
+        Err(AppError::Forbidden(_))
+    ));
+    let renewed = refresh::rotate(&app, &issued.refresh_token).await.unwrap();
+    let renewed_headers = bearer(&renewed.token);
+    let effective = adaptive::effective(&db, &user(staff, "accountant"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(effective).unwrap()["active_operational_role"],
+        "supervisor"
+    );
+    assert!(matches!(
+        switch(1, "accountant").await,
+        Err(AppError::Forbidden(_))
+    ));
+    let Json(after_refresh) = supervisor_incidents::acknowledge_adaptive(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path(alerts[0]),
+        renewed_headers,
+        request(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(after_refresh["already_acknowledged"], true);
+    let replacement = refresh::issue_after_auth(&app, staff, "accountant", "", None, 1)
+        .await
+        .unwrap();
+    let replacement = bearer(&replacement.token);
+    assert!(matches!(
+        supervisor_incidents::acknowledge_adaptive(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(alerts[0]),
+            replacement,
+            request(),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        switch(1, "accountant").await,
         Err(AppError::Forbidden(_))
     ));
     let Json(revocation) = adaptive::owner_decision(

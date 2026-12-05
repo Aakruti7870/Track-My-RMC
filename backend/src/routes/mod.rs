@@ -180,6 +180,10 @@ pub fn build_app_router(state: AppState) -> Router {
             get(staff_collections::get_adaptive_collection),
         )
         .route(
+            "/api/staff/adaptive-workspace/operational-role",
+            post(staff_adaptive_workspace::switch_operational_role),
+        )
+        .route(
             "/api/staff/adaptive-workspace/incidents/:incident_id/acknowledge",
             post(supervisor_incidents::acknowledge_adaptive),
         )

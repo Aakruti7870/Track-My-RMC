@@ -6,6 +6,7 @@ import { useAuth, type Me } from "@/src/auth/AuthContext";
 import { canOpenStandardModule, roleRouteFor } from "@/src/auth/roleRoutes";
 import { staffModulesForScope, STAFF_MODULE_PERMISSIONS, type StaffModuleGrant } from "@/src/screens/StaffModuleDirectory";
 import { useGet } from "@/src/hooks/useApi";
+import { apiErrorDetail, apiPost } from "@/src/api/client";
 import { useHomeAttendance } from "@/src/hooks/useHomeAttendance";
 import { HomeAttendanceCard } from "@/src/components/HomeAttendanceCard";
 import { AppText } from "@/src/components/ui/AppText";
@@ -40,11 +41,27 @@ const collections = [
   { key:"employee_master", kind:"employees", title:"Employee Master" },
 ] as const;
 
-function Workspace({ me }: { me:Me }) {
+function Workspace({ me, reload }: { me:Me; reload:()=>void }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { signOut } = useAuth();
+  const { signOut, token } = useAuth();
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState("");
+  const workspace = me.adaptive_workspace;
+  async function selectRole(role:string) {
+    if (!token || !workspace || switching) return;
+    setSwitching(true);
+    setSwitchError("");
+    try {
+      await apiPost("/staff/adaptive-workspace/operational-role", token, {version:workspace.version, role});
+      reload();
+    } catch (error) {
+      setSwitchError(apiErrorDetail(error, "Unable to change operational role."));
+    } finally {
+      setSwitching(false);
+    }
+  }
   const attendance = useHomeAttendance("staff");
   const [selected, setSelected] = useState<string>("");
   const allowed = collections.filter(c=>me.adaptive_workspace?.modules.includes(c.key));
@@ -63,6 +80,15 @@ function Workspace({ me }: { me:Me }) {
       <AppText variant="title">{me.adaptive_workspace?.label || "My workspace"}</AppText>
       <AppText variant="body">{me.name}</AppText>
       <AppText variant="caption">Assigned collections show explicitly approved actions when available. Other cross-role modules remain read-only. Open standard modules for your existing duties.</AppText>
+      {!!workspace?.operational_roles?.length && <View style={{gap:spacing.sm}}>
+        <AppText variant="body">Active role: {workspace.active_operational_role?.replaceAll("_"," ")}</AppText>
+        <View style={{flexDirection:"row",flexWrap:"wrap",gap:spacing.sm}}>
+          {workspace.operational_roles.map(role=><Button key={role} fullWidth={false}
+            label={role.replaceAll("_"," ")} disabled={switching || role===workspace.active_operational_role}
+            onPress={()=>void selectRole(role)}/>)}
+        </View>
+        {switchError ? <AppText accessibilityRole="alert">{switchError}</AppText> : null}
+      </View>}
       <Button label="Standard duties" variant="outline" onPress={()=>router.push(roleRouteFor(me.role) as Href)}/>
     </Card>
     <HomeAttendanceCard attendance={attendance}/>
@@ -84,7 +110,7 @@ function Workspace({ me }: { me:Me }) {
         ))}
       </Card>
     ) : null}
-    {current ? <StaffCollection key={current.kind} kind={current.kind} adaptive embedded/> : <AppText>No modules assigned.</AppText>}
+    {current ? <StaffCollection key={current.kind+":"+(workspace?.active_operational_role??"")} kind={current.kind} adaptive embedded/> : <AppText>No modules assigned.</AppText>}
     <Button label="Sign out" variant="outline" onPress={()=>void signOut().finally(()=>router.replace("/login"))}/>
   </ScrollView>;
 }
@@ -101,5 +127,5 @@ export default function AdaptiveStaff() {
   if (data.id!==user.id || roleRouteFor(data.role,data.adaptive_workspace)!=="/adaptive-staff") {
     return <Redirect href={roleRouteFor(user.role) as Href}/>;
   }
-  return <Workspace key={data.adaptive_workspace?.version} me={data}/>;
+  return <Workspace key={data.adaptive_workspace?.version} me={data} reload={reload}/>;
 }

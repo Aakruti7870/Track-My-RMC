@@ -2,12 +2,13 @@
 //! Never converts a staff account into an owner/admin or bypasses check_role.
 use super::{staff_lifecycle, staff_workspace_drafts as drafts};
 use crate::{
-    auth::{control_center::WebAdmin, AuthUser},
+    auth::{account_sessions::header_session_jti, control_center::WebAdmin, AuthUser},
     error::AppError,
     state::AppState,
 };
 use axum::{
     extract::{Path, State},
+    http::HeaderMap,
     Json,
 };
 use serde::{Deserialize, Serialize};
@@ -83,7 +84,8 @@ pub(crate) const ACTIVE_SCOPE: &str = r#"
     JOIN plant_staff_adaptive_owner_approvals a ON a.plant_id=w.plant_id
         AND a.draft_version=w.draft_version AND a.user_id=w.user_id
         AND a.owner_id=w.owner_id AND a.assignment_id=w.assignment_id AND a.modules=w.modules
-        AND a.actions=w.actions
+        AND a.actions=w.actions AND a.operational_roles=w.operational_roles
+        AND a.default_operational_role IS NOT DISTINCT FROM w.default_operational_role
     JOIN plant_staff ps ON ps.plant_id=w.plant_id AND ps.user_id=w.user_id
         AND ps.assignment_id=w.assignment_id
     JOIN users u ON u.id=ps.user_id
@@ -102,6 +104,13 @@ pub(crate) const ACTIVE_SCOPE: &str = r#"
           AND g.module_key=ANY(w.modules) AND NOT g.can_view)
 "#;
 
+pub(crate) const ACTIVE_OPERATIONAL_ROLE: &str = r#"
+    COALESCE((SELECT ctx.active_role FROM plant_staff_adaptive_operational_sessions ctx
+              WHERE ctx.plant_id=w.plant_id AND ctx.user_id=w.user_id
+                AND ctx.session_jti=u.active_session_jti AND ctx.active_role=ANY(w.operational_roles)),
+             w.default_operational_role)
+"#;
+
 #[derive(Serialize, sqlx::FromRow)]
 pub struct EffectiveWorkspace {
     plant_id: Uuid,
@@ -109,6 +118,9 @@ pub struct EffectiveWorkspace {
     version: i64,
     modules: Vec<String>,
     actions: Vec<String>,
+    operational_roles: Vec<String>,
+    default_operational_role: Option<String>,
+    active_operational_role: Option<String>,
 }
 
 pub async fn effective(
@@ -119,13 +131,49 @@ pub async fn effective(
         return Ok(None);
     }
     let query = format!(
-        "SELECT w.plant_id,w.label,w.draft_version AS version,w.modules,w.actions {ACTIVE_SCOPE}"
+        "SELECT w.plant_id,w.label,w.draft_version AS version,w.modules,w.actions,
+         w.operational_roles,w.default_operational_role,
+         {ACTIVE_OPERATIONAL_ROLE} AS active_operational_role {ACTIVE_SCOPE}"
     );
     Ok(sqlx::query_as(&query)
         .bind(user.user_id)
         .bind(&user.role)
         .fetch_optional(db)
         .await?)
+}
+
+// Activation takes the plant lock before touching staff or workspaces.
+// Follow the same order before acquiring any workspace row lock.
+async fn lock_operational_scope(
+    tx: &mut Transaction<'_, Postgres>,
+    plant: Uuid,
+    user: Uuid,
+    session: Uuid,
+) -> Result<(), AppError> {
+    if sqlx::query_scalar::<_, Uuid>("SELECT id FROM rmc_plants WHERE id=$1 FOR SHARE")
+        .bind(plant)
+        .fetch_optional(&mut **tx)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::Forbidden(
+            "Current approved workspace required".into(),
+        ));
+    }
+    if sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM users WHERE id=$1 AND is_active AND active_session_jti=$2 FOR SHARE",
+    )
+    .bind(user)
+    .bind(session)
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_none()
+    {
+        return Err(AppError::Forbidden(
+            "Current signed session required".into(),
+        ));
+    }
+    Ok(())
 }
 
 // The caller holds the business mutation transaction. Lock the exact
@@ -135,13 +183,14 @@ pub(crate) async fn require_incident_acknowledge(
     user: &AuthUser,
     plant: Uuid,
     session: Uuid,
-) -> Result<i64, AppError> {
+) -> Result<(i64, Option<String>), AppError> {
     let action = AdaptiveAction::AcknowledgeIncident;
     if !action.eligible_roles().contains(&user.role.as_str()) {
         return Err(AppError::Forbidden(
             "Explicit incident action approval required".into(),
         ));
     }
+    lock_operational_scope(tx, plant, user.user_id, session).await?;
     let query = format!(
         "SELECT w.draft_version {ACTIVE_SCOPE}
         AND w.plant_id=$3 AND $4=ANY(w.actions) AND $5=ANY(w.modules)
@@ -151,7 +200,7 @@ pub(crate) async fn require_incident_acknowledge(
           AND g.module_key=$5 AND NOT g.can_edit)
         FOR SHARE OF w,a,ps,u,p,owner"
     );
-    sqlx::query_scalar(&query)
+    let version = sqlx::query_scalar(&query)
         .bind(user.user_id)
         .bind(&user.role)
         .bind(plant)
@@ -160,7 +209,104 @@ pub(crate) async fn require_incident_acknowledge(
         .bind(session)
         .fetch_optional(&mut **tx)
         .await?
-        .ok_or_else(|| AppError::Forbidden("Explicit incident action approval required".into()))
+        .ok_or_else(|| AppError::Forbidden("Explicit incident action approval required".into()))?;
+    let operational_role: Option<String> = sqlx::query_scalar(&format!(
+        "SELECT {ACTIVE_OPERATIONAL_ROLE} {ACTIVE_SCOPE} AND w.plant_id=$3"
+    ))
+    .bind(user.user_id)
+    .bind(&user.role)
+    .bind(plant)
+    .fetch_one(&mut **tx)
+    .await?;
+    if operational_role
+        .as_deref()
+        .is_some_and(|role| role != "supervisor")
+    {
+        return Err(AppError::Forbidden(
+            "Supervisor operational context required".into(),
+        ));
+    }
+    Ok((version, operational_role))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchOperationalRole {
+    version: i64,
+    role: String,
+}
+
+pub async fn switch_operational_role(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(body): Json<SwitchOperationalRole>,
+) -> Result<Json<Value>, AppError> {
+    if !staff_lifecycle::ROLES.contains(&auth.role.as_str())
+        || !staff_lifecycle::ROLES.contains(&body.role.as_str())
+    {
+        return Err(AppError::Forbidden(
+            "Operational role is unavailable".into(),
+        ));
+    }
+    let session = header_session_jti(&headers, &state.config.jwt_secret, auth.user_id)?;
+    let mut tx = state.db.begin().await?;
+    let plant: Uuid =
+        sqlx::query_scalar("SELECT plant_id FROM plant_staff_adaptive_workspaces WHERE user_id=$1")
+            .bind(auth.user_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::Forbidden("Current approved workspace required".into()))?;
+    lock_operational_scope(&mut tx, plant, auth.user_id, session).await?;
+    let _: Uuid = sqlx::query_scalar(&format!(
+        "SELECT w.plant_id {ACTIVE_SCOPE}
+        AND w.draft_version=$3 AND $4=ANY(w.operational_roles)
+        AND u.active_session_jti=$5 AND w.plant_id=$6
+        FOR UPDATE OF w FOR SHARE OF a,ps,u,p,owner"
+    ))
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .bind(body.version)
+    .bind(&body.role)
+    .bind(session)
+    .bind(plant)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::Forbidden("Current approved operational role required".into()))?;
+    let previous: String = sqlx::query_scalar(&format!(
+        "SELECT {ACTIVE_OPERATIONAL_ROLE} {ACTIVE_SCOPE} AND w.plant_id=$3"
+    ))
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .bind(plant)
+    .fetch_one(&mut *tx)
+    .await?;
+    if previous != body.role {
+        sqlx::query(
+            "INSERT INTO plant_staff_adaptive_operational_sessions (plant_id,user_id,session_jti,active_role)
+             VALUES($1,$2,$3,$4) ON CONFLICT (plant_id,user_id)
+             DO UPDATE SET session_jti=EXCLUDED.session_jti,active_role=EXCLUDED.active_role",
+        )
+        .bind(plant)
+        .bind(auth.user_id)
+        .bind(session)
+        .bind(&body.role)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+             VALUES($1,'adaptive.operational_role.switch','rmc_plant',$2,$3)",
+        )
+        .bind(auth.user_id)
+        .bind(plant.to_string())
+        .bind(json!({"plant_id":plant,"workspace_version":body.version,
+            "canonical_role":auth.role,"previous_operational_role":previous,
+            "operational_role":body.role,"result":"success"}))
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"active_operational_role":body.role})))
 }
 
 #[derive(Deserialize)]
@@ -187,6 +333,11 @@ fn validate_allocation(assignments: &[drafts::Assignment]) -> Result<(), AppErro
         if !users.insert(id) || !a.planned_email.is_empty() || a.modules.is_empty() {
             return Err(AppError::Conflict(
                 "Link one unique employee and at least one module to every workspace".into(),
+            ));
+        }
+        if !drafts::valid_operational_roles(a) {
+            return Err(AppError::Conflict(
+                "Invalid operational roles, default, or action role".into(),
             ));
         }
         if !drafts::valid_actions(&a.modules, &a.actions) {
@@ -351,8 +502,9 @@ pub async fn owner_decision(
                 eligible_assignment(&mut tx, plant, user, &a.modules, &a.actions).await?;
             sqlx::query(
                 "INSERT INTO plant_staff_adaptive_owner_approvals
-                (plant_id,draft_version,user_id,assignment_id,owner_id,modules,actions)
-                VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+                (plant_id,draft_version,user_id,assignment_id,owner_id,modules,actions,
+                 operational_roles,default_operational_role)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
             )
             .bind(plant)
             .bind(body.version)
@@ -361,6 +513,8 @@ pub async fn owner_decision(
             .bind(auth.user_id)
             .bind(&a.modules)
             .bind(&a.actions)
+            .bind(&a.operational_roles)
+            .bind(&a.default_operational_role)
             .execute(&mut *tx)
             .await?;
         }
@@ -449,7 +603,8 @@ pub async fn set_activation(
             let approved: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM plant_staff_adaptive_owner_approvals
                 WHERE plant_id=$1 AND draft_version=$2 AND user_id=$3
-                AND owner_id=$4 AND assignment_id=$5 AND modules=$6 AND actions=$7)",
+                AND owner_id=$4 AND assignment_id=$5 AND modules=$6 AND actions=$7
+                AND operational_roles=$8 AND default_operational_role IS NOT DISTINCT FROM $9)",
             )
             .bind(plant)
             .bind(body.version)
@@ -458,6 +613,8 @@ pub async fn set_activation(
             .bind(assignment)
             .bind(&a.modules)
             .bind(&a.actions)
+            .bind(&a.operational_roles)
+            .bind(&a.default_operational_role)
             .fetch_one(&mut *tx)
             .await?;
             if !approved {
@@ -465,7 +622,7 @@ pub async fn set_activation(
                     "Plant owner must approve this exact saved allocation first".into(),
                 ));
             }
-            ready.push((user, assignment, owner, a.label, a.modules, a.actions));
+            ready.push((user, assignment, owner, a));
             affected.push(user);
         }
     }
@@ -473,27 +630,28 @@ pub async fn set_activation(
         .bind(plant)
         .execute(&mut *tx)
         .await?;
-    for (user, assignment, owner, label, modules, actions) in &ready {
+    for (user, assignment, owner, allocation) in &ready {
         sqlx::query(
             "INSERT INTO plant_staff_adaptive_workspaces
-            (plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by,actions)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            (plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by,actions,
+             operational_roles,default_operational_role)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         )
         .bind(plant)
         .bind(user)
         .bind(assignment)
         .bind(owner)
         .bind(body.version)
-        .bind(label)
-        .bind(modules)
+        .bind(&allocation.label)
+        .bind(&allocation.modules)
         .bind(admin.user_id)
-        .bind(actions)
+        .bind(&allocation.actions)
+        .bind(&allocation.operational_roles)
+        .bind(&allocation.default_operational_role)
         .execute(&mut *tx)
         .await?;
     }
-    let has_actions = ready
-        .iter()
-        .any(|(_, _, _, _, _, actions)| !actions.is_empty());
+    let has_actions = ready.iter().any(|(_, _, _, a)| !a.actions.is_empty());
     affected.sort_unstable();
     affected.dedup();
     for user in &affected {
@@ -562,6 +720,8 @@ mod tests {
             planned_email: String::new(),
             modules: modules.iter().map(|s| s.to_string()).collect(),
             actions: vec![],
+            operational_roles: vec![],
+            default_operational_role: None,
         }
     }
     #[test]

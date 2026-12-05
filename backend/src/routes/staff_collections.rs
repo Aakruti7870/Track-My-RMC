@@ -568,10 +568,12 @@ pub async fn get_adaptive_collection(
     let can_acknowledge = if module == action.module() {
         sqlx::query_scalar::<_, bool>(&format!(
             "SELECT EXISTS(SELECT 1 {} AND $3=ANY(w.actions)
+            AND (cardinality(w.operational_roles)=0 OR {}='supervisor')
             AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
                 WHERE g.plant_id=w.plant_id AND g.user_id=w.user_id
                 AND g.module_key=$4 AND NOT g.can_edit))",
-            adaptive::ACTIVE_SCOPE
+            adaptive::ACTIVE_SCOPE,
+            adaptive::ACTIVE_OPERATIONAL_ROLE
         ))
         .bind(auth_user.user_id)
         .bind(&auth_user.role)

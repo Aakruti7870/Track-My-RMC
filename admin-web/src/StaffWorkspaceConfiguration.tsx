@@ -3,7 +3,7 @@ import apiClient from './api';
 
 type Staff = { user_id:string; name:string; email:string|null; role:string; active:boolean; employment_status:string };
 type Module = {key:string;label:string};
-type Assignment = {staff_user_id:string|null;label:string;planned_email:string;modules:string[];actions?:string[]};
+type Assignment = {staff_user_id:string|null;label:string;planned_email:string;modules:string[];actions?:string[];operational_roles?:string[];default_operational_role?:string|null};
 type Draft = {version:number;requested_mode:'STANDARD'|'MULTI_ROLE';assignments:Assignment[];effective_mode:'STANDARD'|'MULTI_ROLE_READ_ONLY'|'MULTI_ROLE_ACTIONS';activation_available:boolean;owner_approved:boolean;activation_modules:string[];activation_actions?:string[];active_workspaces:number;modules:Module[]};
 const roles = ['dispatcher','operator','supervisor','accountant','quality_engineer','fleet_manager','store_manager'];
 const groups = [
@@ -111,6 +111,24 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
           {!a.staff_user_id&&a.planned_email&&<button type="button" disabled={busy||dirty||draft.version<1} onClick={()=>setRegistration({index:i,full_name:'',role:''})}>Register saved work email</button>}
           {a.staff_user_id&&<p>{staff.find(s=>s.user_id===a.staff_user_id)?.employment_status||'Assignment unavailable'}</p>}
           <p>{draft.modules.filter(m=>a.modules.includes(m.key)).map(m=>m.label).join(' · ')||'No assigned modules'}</p>
+          <fieldset disabled={busy}>
+            <legend>Operational roles</legend>
+            {roles.map(role=><label key={role}>
+              <input type="checkbox" checked={a.operational_roles?.includes(role) ?? false} onChange={event=>{
+                const current=a.operational_roles ?? [];
+                const next=event.target.checked?[...current,role]:current.filter(item=>item!==role);
+                const selected=a.default_operational_role ?? '';
+                changeAssignment(i,{operational_roles:next,default_operational_role:next.includes(selected)?selected:next[0]??null});
+              }}/> {role.replace(/_/g,' ')}
+            </label>)}
+            {!!a.operational_roles?.length && <label>Default operational role
+              <select value={a.default_operational_role??''} onChange={event=>changeAssignment(i,{default_operational_role:event.target.value})}>
+                {a.operational_roles.map(role=><option key={role} value={role}>{role.replace(/_/g,' ')}</option>)}
+              </select>
+            </label>}
+            {!!a.operational_roles?.length && a.actions?.includes('incidents.acknowledge') && !a.operational_roles.includes('supervisor')
+              && <p role="alert">Include Supervisor to request incident acknowledgement.</p>}
+          </fieldset>
           {a.modules.includes('incidents')&&draft.activation_actions?.includes('incidents.acknowledge')&&<label>
             <input type="checkbox" disabled={busy} checked={a.actions?.includes('incidents.acknowledge')||false}
               onChange={e=>changeAssignment(i,{actions:e.target.checked?['incidents.acknowledge']:[]})}/>

@@ -1,6 +1,6 @@
 # Adaptive operational action coverage
 
-Release verdict **NO-GO**. This inventory describes the existing server contracts and the current action catalog. Operational parity, approved operational contexts, and final acceptance remain incomplete.
+Release verdict **NO-GO**. This inventory describes the existing server contracts and the current action catalog. Operational parity and final release acceptance remain incomplete.
 
 ## Existing collection contracts
 
@@ -43,8 +43,8 @@ Standard shortcuts depend on the existing canonical role and plant grants. These
 - Consolidated base `b29e2252b3971e42a5fb624d47ae83f707552ff0` contains PRs #279, #280 and #281. [PR #282](https://github.com/Aakruti7870/Track-My-RMC/pull/282)
 - Backend CI on the base failed formatting and two legacy fixture tests on PostgreSQL 16 and 18. Both fixtures ran the explicit-action migration while its activation dependency was omitted. [Failed run](https://github.com/Aakruti7870/Track-My-RMC/actions/runs/47505314417)
 - Repair HEAD `b394ed9bbbc4ea9aeab5e5e62f10accb6fbfd755` fixes formatting and fixture ordering without editing migration SQL. Local module discovery, frontend typecheck, auth routing, 22 API tests, eight map tests, Admin Web build and QR test passed on that head. [Repair PR](https://github.com/Aakruti7870/Track-My-RMC/pull/283) · [Repair Backend CI](https://github.com/Aakruti7870/Track-My-RMC/actions/runs/47517241570)
-- The catalog slice centralizes incident action discovery and eligibility while reusing the existing transaction guard and handler. It introduces no migration and adds no grant. The server-owned role context and default/active role switching are still pending.
-- Full operational action inventory, financial segregation and immutability acceptance, Admin role configuration, bulk onboarding durability, and signed email delivery reconciliation remain open. Staging providers, device acceptance, and exact-head release acceptance remain unverified.
+- The catalog slice centralizes incident action discovery and eligibility while reusing the existing transaction guard and handler. It introduces no migration and adds no grant. A later slice adds approved default and active operational contexts.
+- Full operational action inventory, financial segregation and immutability acceptance, and durable large-import processing remain open. Staging providers, device acceptance, and exact-head release acceptance remain unverified.
 
 ## Welcome email receipt reconciliation
 
@@ -55,3 +55,7 @@ The Plant Master detail exposes the latest status per channel for the current ow
 ## Bulk onboarding preview cancellation
 
 The bounded import flow supports cancelling a reviewed preview under the existing owner-management grant and recent step-up. Cancellation serializes with preview and commit, preserves the result for status lookup, and writes one audit event. Reuploading the same file creates a new review ID after cancellation. The durable large-job worker and eligible-row retry remain open.
+
+## Operational contexts
+
+Central Admin can propose operational roles and a default. The Plant Owner reviews and approves the exact allocation, then Central Admin activates it under the existing step-up policy. Existing allocations have no additional contexts and gain no rights on upgrade. Staff with an approved role list can select an active context for the current session. Refresh retains the selection for the same session and a fresh sign-in uses the approved default. The incident action requires the Supervisor context when a role list is configured. The canonical employment role and existing standard permissions continue to authorize standard routes.

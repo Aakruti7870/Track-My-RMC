@@ -41,7 +41,7 @@ export type Me = {
   role: string;
   role_label: string;
   roles: string[];
-  adaptive_workspace?: {plant_id:string;label:string;version:number;modules:string[]} | null;
+  adaptive_workspace?: {plant_id:string;label:string;version:number;modules:string[];operational_roles?:string[];default_operational_role?:string|null;active_operational_role?:string|null} | null;
   plant_id: string | null;
   status: string;
   kyc_status: string;
