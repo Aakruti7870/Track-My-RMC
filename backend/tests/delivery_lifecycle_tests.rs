@@ -1551,9 +1551,22 @@ async fn payroll_requires_separate_roles_and_posts_expense_once_before_immutable
     ));
     assert!(payroll::close(&app, &owner, period(), None).await.is_err());
     for target in [accountant, employee] {
-        payroll::draft(&app, &accountant_user, period(), target, payroll_draft())
+        let mut fractional = payroll_draft();
+        fractional.basic_amount = 0.1;
+        fractional.allowances = Some(0.2);
+        fractional.overtime_amount = None;
+        fractional.deductions = None;
+        let draft = payroll::draft(&app, &accountant_user, period(), target, fractional)
             .await
             .unwrap();
+        assert_eq!(draft["payroll"]["net_amount"], serde_json::json!(0.3));
+        let stored: bigdecimal::BigDecimal =
+            sqlx::query_scalar("SELECT net_pay FROM payroll_records WHERE user_id=$1")
+                .bind(target)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, "0.30".parse::<bigdecimal::BigDecimal>().unwrap());
         // Repeated drafts update a single record under the period lock.
         payroll::draft(&app, &accountant_user, period(), target, payroll_draft())
             .await

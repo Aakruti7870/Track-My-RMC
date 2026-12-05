@@ -3,6 +3,7 @@ use crate::{
     error::AppError,
     state::AppState,
 };
+use bigdecimal::BigDecimal;
 use chrono::{Datelike, NaiveDate};
 use serde_json::{json, Value};
 use sqlx::{Postgres, Row, Transaction};
@@ -70,6 +71,21 @@ async fn audit(
     Ok(())
 }
 
+const MAX_PAYROLL_CENTS: i64 = 9_999_999_999;
+
+fn payroll_cents(amount: f64) -> Result<i64, AppError> {
+    let cents = amount * 100.0;
+    let rounded = cents.round();
+    if !cents.is_finite()
+        || amount < 0.0
+        || rounded > MAX_PAYROLL_CENTS as f64
+        || (cents - rounded).abs() > 0.00001
+    {
+        return Err(AppError::BadRequest("Invalid payroll amount".into()));
+    }
+    Ok(rounded as i64)
+}
+
 pub async fn draft(
     state: &AppState,
     user: &AuthUser,
@@ -79,29 +95,21 @@ pub async fn draft(
 ) -> Result<Value, AppError> {
     check_role(user, &["accountant"])?;
     employee(state, user, &p, employee_id).await?;
-    let allowances = input.allowances.unwrap_or(0.0);
-    let overtime = input.overtime_amount.unwrap_or(0.0);
-    let deductions = input.deductions.unwrap_or(0.0);
-    if [input.basic_amount, allowances, overtime, deductions]
-        .iter()
-        .any(|v| {
-            !v.is_finite()
-                || *v < 0.0
-                || *v > 99_999_999.99
-                || (*v * 100.0 - (*v * 100.0).round()).abs() > 0.00001
-        })
-        || input
-            .paid_days
-            .is_some_and(|d| !d.is_finite() || !(0.0..=31.0).contains(&d))
+    let basic = payroll_cents(input.basic_amount)?;
+    let allowances = payroll_cents(input.allowances.unwrap_or(0.0))?;
+    let overtime = payroll_cents(input.overtime_amount.unwrap_or(0.0))?;
+    let deductions = payroll_cents(input.deductions.unwrap_or(0.0))?;
+    if input
+        .paid_days
+        .is_some_and(|d| !d.is_finite() || !(0.0..=31.0).contains(&d))
     {
-        return Err(AppError::BadRequest(
-            "Invalid payroll amounts or paid days".into(),
-        ));
+        return Err(AppError::BadRequest("Invalid payroll paid days".into()));
     }
-    let net = input.basic_amount + allowances + overtime - deductions;
-    if !(0.0..=99_999_999.99).contains(&net) {
+    let net = basic + allowances + overtime - deductions;
+    if !(0..=MAX_PAYROLL_CENTS).contains(&net) {
         return Err(AppError::BadRequest("Invalid net payroll amount".into()));
     }
+    let decimal = |cents: i64| BigDecimal::new(cents.into(), 2);
     let mut tx = state.db.begin().await?;
     crate::routes::staff_module_permissions::require_staff_permission(
         &mut tx,
@@ -126,7 +134,7 @@ pub async fn draft(
         Uuid::new_v4()
     };
     sqlx::query("INSERT INTO payroll_records(id,closure_id,user_id,basic_pay,allowances,overtime_amount,deductions,net_pay,paid_days,notes,payment_status) VALUES($1,$2,$3,$4::numeric,$5::numeric,$6::numeric,$7::numeric,$8::numeric,$9::numeric,$10,'draft') ON CONFLICT(id) DO UPDATE SET basic_pay=EXCLUDED.basic_pay,allowances=EXCLUDED.allowances,overtime_amount=EXCLUDED.overtime_amount,deductions=EXCLUDED.deductions,net_pay=EXCLUDED.net_pay,paid_days=EXCLUDED.paid_days,notes=EXCLUDED.notes,payment_status='draft'")
- .bind(id).bind(closure).bind(employee_id).bind(input.basic_amount).bind(allowances).bind(overtime).bind(deductions).bind(net).bind(input.paid_days).bind(input.notes).execute(&mut *tx).await?;
+ .bind(id).bind(closure).bind(employee_id).bind(decimal(basic)).bind(decimal(allowances)).bind(decimal(overtime)).bind(decimal(deductions)).bind(decimal(net)).bind(input.paid_days).bind(input.notes).execute(&mut *tx).await?;
     audit(
         &mut tx,
         user.user_id,
@@ -136,8 +144,11 @@ pub async fn draft(
     )
     .await?;
     tx.commit().await?;
+    let display = |cents: i64| cents as f64 / 100.0;
     Ok(
-        json!({"success":true,"payroll":{"id":id,"status":"DRAFT","basic_amount":input.basic_amount,"allowances":allowances,"overtime_amount":overtime,"deductions":deductions,"net_amount":net,"paid_days":input.paid_days}}),
+        json!({"success":true,"payroll":{"id":id,"status":"DRAFT","basic_amount":display(basic),
+        "allowances":display(allowances),"overtime_amount":display(overtime),"deductions":display(deductions),
+        "net_amount":display(net),"paid_days":input.paid_days}}),
     )
 }
 pub async fn decide(
@@ -160,6 +171,18 @@ pub async fn decide(
         }
     };
     let mut tx = state.db.begin().await?;
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT p.id FROM rmc_plants p JOIN users u ON u.id=p.owner_id
+         WHERE p.id=$1 AND u.id=$2 AND u.is_active AND u.role IN ('owner','plant_owner')
+         FOR SHARE OF p,u",
+    )
+    .bind(p.plant)
+    .bind(user.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if owner.is_none() {
+        return Err(AppError::Forbidden("Current plant owner required".into()));
+    }
     let (closure, closed) = lock(&mut tx, &p).await?;
     if closed {
         return Err(AppError::Conflict("Payroll period is closed".into()));

@@ -64,3 +64,7 @@ Central Admin can propose operational roles and a default. The Plant Owner revie
 ## Compatibility and rollback
 
 The role migration adds empty role lists and null defaults to existing approvals and workspaces. The production migration keeps existing incident grants valid and only accepts production grants with the Operator context. Preserve migration checksums and treat the authorization schema and application as one rollout unit. Before restoring an application that predates operational contexts, revoke and deactivate affected contextual workspaces through the owner and Admin flows and verify active grants are gone. An older application cannot enforce the new incident context restriction. The bulk-cancellation migration changes the digest index used by the preview writer. During a rollback, pause imports until the old binary and a compatible uniqueness schema are restored together. Preserve cancelled histories and committed results in the rollback snapshot.
+
+## Payroll amount and approval hardening
+
+Canonical payroll drafts normalize validated amounts to integer minor units before arithmetic and bind exact PostgreSQL numeric values. The approval transaction rechecks the current active Plant Owner and locks that ownership through commit. The existing accountant and owner role split, closed-period checks and paid-record protections continue to apply. Adaptive payroll actions, broader financial concurrency acceptance and payment-provider acceptance remain open.
