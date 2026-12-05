@@ -875,6 +875,8 @@ async fn adaptive_collection_grants_only_explicit_plant_reads_and_never_survives
         .bind(staff).execute(&db).await.unwrap();
     let assignment: Uuid = sqlx::query_scalar("INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE) RETURNING assignment_id")
         .bind(plant).bind(staff).fetch_one(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_adaptive_owner_approvals(plant_id,draft_version,user_id,assignment_id,owner_id,modules) VALUES($1,1,$2,$3,$4,ARRAY['dispatch_queue']::text[])")
+        .bind(plant).bind(staff).bind(assignment).bind(owner).execute(&db).await.unwrap();
     sqlx::query("INSERT INTO plant_staff_adaptive_workspaces(plant_id,user_id,assignment_id,owner_id,draft_version,label,modules,activated_by) VALUES($1,$2,$3,$4,1,'Fixture combined',ARRAY['dispatch_queue']::text[],$4)")
         .bind(plant).bind(staff).bind(assignment).bind(owner).execute(&db).await.unwrap();
     let app = state(db.clone());

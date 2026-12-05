@@ -156,6 +156,10 @@ pub fn build_app_router(state: AppState) -> Router {
             post(staff_adaptive_workspace::set_activation),
         )
         .route(
+            "/api/owner/plants/:plant_id/adaptive-workspace",
+            get(staff_adaptive_workspace::owner_review).post(staff_adaptive_workspace::owner_decision),
+        )
+        .route(
             "/api/staff/adaptive-workspace/collection/:kind",
             get(staff_collections::get_adaptive_collection),
         )

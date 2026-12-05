@@ -122,7 +122,16 @@ async fn describe(
     .bind(plant)
     .fetch_one(&state.db)
     .await?;
+    let approved: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plant_staff_adaptive_owner_approvals WHERE plant_id=$1 AND draft_version=$2",
+    )
+    .bind(plant)
+    .bind(version)
+    .fetch_one(&state.db)
+    .await?;
+    let expected = assignments.as_array().map_or(0, Vec::len);
     let mut data = response(version, mode, assignments);
+    data["owner_approved"] = json!(expected > 0 && approved as usize == expected);
     data["active_workspaces"] = json!(active);
     data["effective_mode"] = json!(if active > 0 {
         "MULTI_ROLE_READ_ONLY"

@@ -42,6 +42,9 @@ pub(crate) fn collection_module(kind: &str) -> Option<&'static str> {
 // Do not accept a client plant ID or a caller-supplied SQL fragment.
 pub(crate) const ACTIVE_SCOPE: &str = r#"
     FROM plant_staff_adaptive_workspaces w
+    JOIN plant_staff_adaptive_owner_approvals a ON a.plant_id=w.plant_id
+        AND a.draft_version=w.draft_version AND a.user_id=w.user_id
+        AND a.owner_id=w.owner_id AND a.assignment_id=w.assignment_id AND a.modules=w.modules
     JOIN plant_staff ps ON ps.plant_id=w.plant_id AND ps.user_id=w.user_id
         AND ps.assignment_id=w.assignment_id
     JOIN users u ON u.id=ps.user_id
@@ -55,6 +58,9 @@ pub(crate) const ACTIVE_SCOPE: &str = r#"
           WHERE r.plant_id=p.id AND r.status='APPROVED')
       AND EXISTS(SELECT 1 FROM user_totp_credentials t
           WHERE t.user_id=u.id AND t.is_enabled)
+      AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
+          WHERE g.plant_id=w.plant_id AND g.user_id=w.user_id
+          AND g.module_key=ANY(w.modules) AND NOT g.can_view)
 "#;
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -130,6 +136,168 @@ async fn revoke_sessions(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Resu
     Ok(())
 }
 
+async fn eligible_assignment(
+    tx: &mut Transaction<'_, Postgres>,
+    plant: Uuid,
+    user: Uuid,
+    modules: &[String],
+) -> Result<Uuid, AppError> {
+    let assignment: Option<Uuid> = sqlx::query_scalar(
+        "SELECT ps.assignment_id FROM plant_staff ps JOIN users u ON u.id=ps.user_id
+        WHERE ps.plant_id=$1 AND ps.user_id=$2 AND u.is_active AND u.role=ps.role
+        AND ps.role IN ('dispatcher','operator','supervisor','accountant','quality_engineer','fleet_manager','store_manager')
+        AND ps.is_active AND ps.removed_at IS NULL
+        AND ps.employment_status='ACTIVE' AND u.work_email_verified_at IS NOT NULL
+        AND EXISTS(SELECT 1 FROM user_totp_credentials t WHERE t.user_id=u.id AND t.is_enabled)
+        AND NOT EXISTS(SELECT 1 FROM plant_staff_module_permissions g
+            WHERE g.plant_id=ps.plant_id AND g.user_id=ps.user_id
+            AND g.module_key=ANY($3) AND NOT g.can_view)
+        AND NOT EXISTS(SELECT 1 FROM plant_staff other WHERE other.user_id=u.id
+            AND other.plant_id<>ps.plant_id AND other.removed_at IS NULL)
+        FOR UPDATE OF u,ps",
+    ).bind(plant).bind(user).bind(modules)
+        .fetch_optional(&mut **tx).await?;
+    assignment.ok_or_else(|| AppError::Conflict(
+        "Active verified employee, MFA and no conflicting owner view denial required".into()
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerDecision {
+    version: i64,
+    approve: bool,
+    reason: String,
+}
+
+async fn require_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthUser,
+    plant: Uuid,
+) -> Result<(), AppError> {
+    if !matches!(auth.role.as_str(), "owner" | "plant_owner") {
+        return Err(AppError::Forbidden("Plant owner required".into()));
+    }
+    let owner = drafts::lock_plant(tx, plant).await?;
+    let mfa: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM user_totp_credentials WHERE user_id=$1 AND is_enabled)",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if owner != auth.user_id || !mfa {
+        return Err(AppError::Forbidden(
+            "Current plant owner with authenticator MFA required".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn owner_review(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(plant): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let mut tx = state.db.begin().await?;
+    require_owner(&mut tx, &auth, plant).await?;
+    let row: Option<(i64, String, Value)> = sqlx::query_as(
+        "SELECT version,requested_mode,assignments FROM plant_staff_workspace_drafts WHERE plant_id=$1",
+    )
+    .bind(plant)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (version, mode, assignments) = row.unwrap_or((0, "STANDARD".into(), json!([])));
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plant_staff_adaptive_workspaces WHERE plant_id=$1",
+    )
+    .bind(plant)
+    .fetch_one(&mut *tx)
+    .await?;
+    let approved: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plant_staff_adaptive_owner_approvals WHERE plant_id=$1 AND draft_version=$2",
+    )
+    .bind(plant)
+    .bind(version)
+    .fetch_one(&mut *tx)
+    .await?;
+    let employees: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object('id',u.id,'name',u.full_name,'role',ps.role)), '[]'::jsonb)
+        FROM plant_staff ps JOIN users u ON u.id=ps.user_id
+        WHERE ps.plant_id=$1 AND ps.removed_at IS NULL",
+    )
+    .bind(plant)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({
+        "version":version,"requested_mode":mode,"assignments":assignments,
+        "active_workspaces":active,"approved_workspaces":approved,"employees":employees
+    })))
+}
+
+pub async fn owner_decision(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(plant): Path<Uuid>,
+    Json(body): Json<OwnerDecision>,
+) -> Result<Json<Value>, AppError> {
+    let reason = body.reason.trim();
+    if !(10..=500).contains(&reason.chars().count()) {
+        return Err(AppError::BadRequest("Provide a reason of 10–500 characters".into()));
+    }
+    let mut tx = state.db.begin().await?;
+    require_owner(&mut tx, &auth, plant).await?;
+    if body.approve {
+        let (mode, assignments) = drafts::locked_draft(&mut tx, plant, body.version).await?;
+        if mode != "MULTI_ROLE" {
+            return Err(AppError::Conflict("Select a multi-role draft first".into()));
+        }
+        validate_allocation(&assignments)?;
+        for a in assignments {
+            let user = a.staff_user_id.ok_or_else(|| AppError::Conflict("Employee not linked".into()))?;
+            let assignment = eligible_assignment(&mut tx, plant, user, &a.modules).await?;
+            sqlx::query(
+                "INSERT INTO plant_staff_adaptive_owner_approvals
+                (plant_id,draft_version,user_id,assignment_id,owner_id,modules)
+                VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+            )
+            .bind(plant)
+            .bind(body.version)
+            .bind(user)
+            .bind(assignment)
+            .bind(auth.user_id)
+            .bind(&a.modules)
+            .execute(&mut *tx)
+            .await?;
+        }
+    } else {
+        let affected: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT user_id FROM plant_staff_adaptive_workspaces WHERE plant_id=$1 ORDER BY user_id",
+        )
+        .bind(plant)
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM plant_staff_adaptive_owner_approvals WHERE plant_id=$1")
+            .bind(plant)
+            .execute(&mut *tx)
+            .await?;
+        for user in affected {
+            revoke_sessions(&mut tx, user).await?;
+        }
+    }
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+        VALUES($1,'owner.staff_workspace_decision','rmc_plant',$2,$3)",
+    )
+    .bind(auth.user_id)
+    .bind(plant.to_string())
+    .bind(json!({"version":body.version,"approved":body.approve,"reason":reason}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"success":true})))
+}
+
 pub async fn set_activation(
     State(state): State<AppState>,
     admin: WebAdmin,
@@ -182,21 +350,25 @@ pub async fn set_activation(
             let user = a
                 .staff_user_id
                 .ok_or_else(|| AppError::Conflict("Employee not linked".into()))?;
-            let assignment: Option<Uuid> = sqlx::query_scalar(
-                "SELECT ps.assignment_id FROM plant_staff ps JOIN users u ON u.id=ps.user_id
-                WHERE ps.plant_id=$1 AND ps.user_id=$2 AND u.is_active AND u.role=ps.role
-                AND ps.role IN ('dispatcher','operator','supervisor','accountant','quality_engineer','fleet_manager','store_manager')
-                AND ps.is_active AND ps.removed_at IS NULL
-                AND ps.employment_status='ACTIVE' AND u.work_email_verified_at IS NOT NULL
-                AND EXISTS(SELECT 1 FROM user_totp_credentials t WHERE t.user_id=u.id AND t.is_enabled)
-                AND NOT EXISTS(SELECT 1 FROM plant_staff other WHERE other.user_id=u.id
-                    AND other.plant_id<>ps.plant_id AND other.removed_at IS NULL)
-                FOR UPDATE OF u,ps",
-            ).bind(plant).bind(user)
-                .fetch_optional(&mut *tx).await?;
-            let assignment = assignment.ok_or_else(|| AppError::Conflict(
-                "Every linked employee must have one active assignment, verified work email and MFA".into()
-            ))?;
+            let assignment = eligible_assignment(&mut tx, plant, user, &a.modules).await?;
+            let approved: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM plant_staff_adaptive_owner_approvals
+                WHERE plant_id=$1 AND draft_version=$2 AND user_id=$3
+                AND owner_id=$4 AND assignment_id=$5 AND modules=$6)",
+            )
+            .bind(plant)
+            .bind(body.version)
+            .bind(user)
+            .bind(owner)
+            .bind(assignment)
+            .bind(&a.modules)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !approved {
+                return Err(AppError::Forbidden(
+                    "Plant owner must approve this exact saved allocation first".into(),
+                ));
+            }
             ready.push((user, assignment, owner, a.label, a.modules));
             affected.push(user);
         }

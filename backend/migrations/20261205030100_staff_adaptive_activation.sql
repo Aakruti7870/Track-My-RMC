@@ -1,6 +1,17 @@
 -- Explicit, versioned read-only multi-role grants. Never changes users.role or
 -- the canonical staff slot. Assignment generation and owner identity bind grants
 -- to the currently approved employment relationship.
+-- Owner-approved, versioned grant bound to the exact employment generation.
+CREATE TABLE plant_staff_adaptive_owner_approvals (
+    plant_id UUID NOT NULL REFERENCES rmc_plants(id) ON DELETE CASCADE,
+    draft_version BIGINT NOT NULL CHECK (draft_version > 0),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    assignment_id UUID NOT NULL,
+    owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    modules TEXT[] NOT NULL,
+    approved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (plant_id,draft_version,user_id)
+);
 CREATE TABLE plant_staff_adaptive_workspaces (
     plant_id UUID NOT NULL REFERENCES rmc_plants(id) ON DELETE CASCADE,
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -16,14 +27,16 @@ CREATE TABLE plant_staff_adaptive_workspaces (
     activated_by UUID NOT NULL REFERENCES users(id),
     activated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (plant_id,user_id),
-    UNIQUE (user_id)
+    UNIQUE (user_id),
+    FOREIGN KEY (plant_id,draft_version,user_id)
+        REFERENCES plant_staff_adaptive_owner_approvals(plant_id,draft_version,user_id) ON DELETE CASCADE
 );
 
 -- A removed, suspended, reassigned or re-enrolled employee must never regain a
 -- previous workspace simply because their account becomes active again.
 CREATE FUNCTION invalidate_adaptive_staff_assignment() RETURNS TRIGGER AS $$
 BEGIN
-    DELETE FROM plant_staff_adaptive_workspaces
+    DELETE FROM plant_staff_adaptive_owner_approvals
         WHERE plant_id=OLD.plant_id AND user_id=OLD.user_id;
     RETURN OLD;
 END;
@@ -42,7 +55,7 @@ CREATE TRIGGER adaptive_staff_assignment_deleted AFTER DELETE ON plant_staff
 
 CREATE FUNCTION invalidate_adaptive_plant() RETURNS TRIGGER AS $$
 BEGIN
-    DELETE FROM plant_staff_adaptive_workspaces WHERE plant_id=OLD.id;
+    DELETE FROM plant_staff_adaptive_owner_approvals WHERE plant_id=OLD.id;
     RETURN OLD;
 END;
 $$ LANGUAGE plpgsql;
@@ -53,7 +66,7 @@ CREATE TRIGGER adaptive_plant_changed AFTER UPDATE OF owner_id,is_active ON rmc_
 
 CREATE FUNCTION invalidate_adaptive_identity() RETURNS TRIGGER AS $$
 BEGIN
-    DELETE FROM plant_staff_adaptive_workspaces WHERE user_id=OLD.id OR owner_id=OLD.id;
+    DELETE FROM plant_staff_adaptive_owner_approvals WHERE user_id=OLD.id OR owner_id=OLD.id;
     RETURN OLD;
 END;
 $$ LANGUAGE plpgsql;
@@ -66,7 +79,7 @@ CREATE TRIGGER adaptive_identity_changed AFTER UPDATE OF role,is_active,work_ema
 
 CREATE FUNCTION invalidate_adaptive_mfa() RETURNS TRIGGER AS $$
 BEGIN
-    DELETE FROM plant_staff_adaptive_workspaces WHERE user_id=OLD.user_id;
+    DELETE FROM plant_staff_adaptive_owner_approvals WHERE user_id=OLD.user_id OR owner_id=OLD.user_id;
     RETURN OLD;
 END;
 $$ LANGUAGE plpgsql;
@@ -81,7 +94,7 @@ CREATE TRIGGER adaptive_mfa_disabled AFTER UPDATE OF is_enabled ON user_totp_cre
 CREATE FUNCTION invalidate_adaptive_listing() RETURNS TRIGGER AS $$
 BEGIN
     IF OLD.plant_id IS NOT NULL AND OLD.status='APPROVED' THEN
-        DELETE FROM plant_staff_adaptive_workspaces WHERE plant_id=OLD.plant_id;
+        DELETE FROM plant_staff_adaptive_owner_approvals WHERE plant_id=OLD.plant_id;
     END IF;
     RETURN OLD;
 END;
@@ -91,3 +104,22 @@ CREATE TRIGGER adaptive_listing_changed AFTER UPDATE OF status,plant_id ON plant
     EXECUTE FUNCTION invalidate_adaptive_listing();
 CREATE TRIGGER adaptive_listing_deleted AFTER DELETE ON plant_listing_requests
     FOR EACH ROW EXECUTE FUNCTION invalidate_adaptive_listing();
+
+-- Explicit standard denies take precedence; overlapping permission changes
+-- invalidate the entire employee allocation and any pending approval.
+CREATE FUNCTION invalidate_adaptive_standard_permission() RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        DELETE FROM plant_staff_adaptive_owner_approvals
+        WHERE plant_id=OLD.plant_id AND user_id=OLD.user_id AND OLD.module_key=ANY(modules);
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        DELETE FROM plant_staff_adaptive_owner_approvals
+        WHERE plant_id=NEW.plant_id AND user_id=NEW.user_id AND NEW.module_key=ANY(modules);
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER adaptive_standard_permission_changed
+    AFTER INSERT OR UPDATE OR DELETE ON plant_staff_module_permissions
+    FOR EACH ROW EXECUTE FUNCTION invalidate_adaptive_standard_permission();
