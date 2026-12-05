@@ -3,8 +3,8 @@ import apiClient from './api';
 
 type Staff = { user_id:string; name:string; email:string|null; role:string; active:boolean; employment_status:string };
 type Module = {key:string;label:string};
-type Assignment = {staff_user_id:string|null;label:string;planned_email:string;modules:string[]};
-type Draft = {version:number;requested_mode:'STANDARD'|'MULTI_ROLE';assignments:Assignment[];effective_mode:'STANDARD'|'MULTI_ROLE_READ_ONLY';activation_available:boolean;owner_approved:boolean;activation_modules:string[];active_workspaces:number;modules:Module[]};
+type Assignment = {staff_user_id:string|null;label:string;planned_email:string;modules:string[];actions?:string[]};
+type Draft = {version:number;requested_mode:'STANDARD'|'MULTI_ROLE';assignments:Assignment[];effective_mode:'STANDARD'|'MULTI_ROLE_READ_ONLY'|'MULTI_ROLE_ACTIONS';activation_available:boolean;owner_approved:boolean;activation_modules:string[];activation_actions?:string[];active_workspaces:number;modules:Module[]};
 const roles = ['dispatcher','operator','supervisor','accountant','quality_engineer','fleet_manager','store_manager'];
 const groups = [
   ['production_queue','quality_register','mix_designs','workforce','incidents','plant_reports'],
@@ -49,7 +49,7 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
   }
   function allocate(key:string,value:string) {
     setDirty(true);
-    setDraft(old=>old&&({...old,assignments:old.assignments.map((a,i)=>({...a,modules:[...a.modules.filter(k=>k!==key),...(value===String(i)?[key]:[])]}))}));
+    setDraft(old=>old&&({...old,assignments:old.assignments.map((a,i)=>({...a,modules:[...a.modules.filter(k=>k!==key),...(value===String(i)?[key]:[])],actions:key==='incidents'&&value!==String(i)?[]:a.actions}))}));
   }
   async function save() {
     if(!draft)return;
@@ -70,12 +70,12 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
   }
   async function activate(enabled:boolean) {
     if(!draft||dirty||busy||reason.trim().length<10||enabled&&!draft.owner_approved)return;
-    if(!window.confirm(enabled?'Activate the saved read-only allocation? Affected staff must sign in again.':'Deactivate adaptive access? Affected staff must sign in again.'))return;
+    if(!window.confirm(enabled?'Activate the exact owner-approved allocation and any explicitly approved actions? Affected staff must sign in again.':'Deactivate adaptive access? Affected staff must sign in again.'))return;
     setBusy(true);setError('');setNotice('');
     try {
       await apiClient.post(path+'/activation',{version:draft.version,enabled,reason:reason.trim(),owner_authorized:draft.owner_approved});
       await load();
-      setNotice(enabled?'Read-only multi-role workspace activated. Standard duties remain unchanged.':'Adaptive access deactivated. Existing standard role permissions are unchanged.');
+      setNotice(enabled?'Approved multi-role workspace activated. Standard duties remain unchanged.':'Adaptive access deactivated. Existing standard role permissions are unchanged.');
     }catch(e){setError(message(e));}finally{setBusy(false);}
   }
   const allocated=new Set(draft?.assignments.flatMap(a=>a.modules)||[]);
@@ -88,7 +88,7 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
     {error&&<p role="alert" className="swc-error">{error}</p>}
     {notice&&<p role="status" className="swc-success">{notice}</p>}
     {draft&&<>
-      <p className="swc-warning">All 20 modules have read-only collection contracts. The Plant Owner must approve the exact saved allocation. Existing role-specific duties and login remain unchanged.</p>
+      <p className="swc-warning">All 20 modules have collection contracts. Only explicitly approved actions are enabled. The Plant Owner must approve the exact saved allocation and action grants. Existing role-specific duties and login remain unchanged.</p>
       <label>Requested staff model<select disabled={busy} value={draft.requested_mode} onChange={e=>{
         const mode=e.target.value as Draft['requested_mode'];
         setDirty(true);setRegistration(null);
@@ -111,6 +111,11 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
           {!a.staff_user_id&&a.planned_email&&<button type="button" disabled={busy||dirty||draft.version<1} onClick={()=>setRegistration({index:i,full_name:'',role:''})}>Register saved work email</button>}
           {a.staff_user_id&&<p>{staff.find(s=>s.user_id===a.staff_user_id)?.employment_status||'Assignment unavailable'}</p>}
           <p>{draft.modules.filter(m=>a.modules.includes(m.key)).map(m=>m.label).join(' · ')||'No assigned modules'}</p>
+          {a.modules.includes('incidents')&&draft.activation_actions?.includes('incidents.acknowledge')&&<label>
+            <input type="checkbox" disabled={busy} checked={a.actions?.includes('incidents.acknowledge')||false}
+              onChange={e=>changeAssignment(i,{actions:e.target.checked?['incidents.acknowledge']:[]})}/>
+            Request incident acknowledgement (owner approval required; resolution remains owner-only)
+          </label>}
         </article>)}</div>
         <h5>Module allocation</h5>
         <div className="swc-grid">{draft.modules.map(m=><label key={m.key}>{m.label}{supported.has(m.key)?' (read-only activation)':' (planning only)'}<select disabled={busy} value={String(draft.assignments.findIndex(a=>a.modules.includes(m.key)))} onChange={e=>allocate(m.key,e.target.value)}>
@@ -130,11 +135,11 @@ export function StaffWorkspaceConfiguration({plantId,staff,onStaffChanged}:{plan
         <p>Save first, link verified active employees and allocate supported modules only. Activation requires a recent admin MFA sign-in and approval of this version by the Plant Owner in Staff Module Access.</p>
         {draft.requested_mode==='MULTI_ROLE'&&<p role="status">{draft.owner_approved&&!dirty?'Plant Owner approved this saved version.':'Awaiting Plant Owner approval of the saved version. Reload after approval.'}</p>}
         <div className="swc-row">
-          {draft.requested_mode==='MULTI_ROLE'&&<button type="button" className="swc-primary" disabled={busy||dirty||!ready||!draft.owner_approved||reason.trim().length<10||draft.version<1} onClick={()=>void activate(true)}>Activate read-only multi-role</button>}
+          {draft.requested_mode==='MULTI_ROLE'&&<button type="button" className="swc-primary" disabled={busy||dirty||!ready||!draft.owner_approved||reason.trim().length<10||draft.version<1} onClick={()=>void activate(true)}>Activate approved multi-role</button>}
           {draft.active_workspaces>0&&<button type="button" disabled={busy||dirty||reason.trim().length<10} onClick={()=>void activate(false)}>Deactivate multi-role</button>}
         </div>
       </div>
-      <p>Draft version {draft.version}{dirty?' · unsaved changes':''}. Register planned emails explicitly; activation never bypasses the existing role-specific write permissions.</p>
+      <p>Draft version {draft.version}{dirty?' · unsaved changes':''}. Register planned emails explicitly; activation never bypasses existing role-specific checks; only listed dedicated actions can be delegated.</p>
     </>}
   </section>;
 }
