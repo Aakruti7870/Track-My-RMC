@@ -1109,7 +1109,7 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
     let assignments = serde_json::json!([{
         "staff_user_id":staff,"label":"Combined","planned_email":"","modules":["dispatch_queue","incidents","production_queue"],
-        "actions":["incidents.acknowledge","production.start"],"operational_roles":["accountant","supervisor","operator"],
+        "actions":["incidents.acknowledge","production.start","production.batch","production.complete"],"operational_roles":["accountant","supervisor","operator"],
         "default_operational_role":"accountant"
     }]);
     sqlx::query("INSERT INTO plant_staff_workspace_drafts(plant_id,version,requested_mode,assignments,updated_by) VALUES($1,1,'MULTI_ROLE',$2,$3)")
@@ -1323,8 +1323,76 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     .await
     .unwrap();
     assert_eq!(effects, ("in_production".into(), "batching".into(), 1));
+    let batch = |id, quantity: f64| {
+        staff_routes::record_adaptive_batch(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(id),
+            current.clone(),
+            Json(
+                serde_json::from_value(serde_json::json!({
+                    "quantity":quantity,"request_id":"batch-fixture-001"
+                }))
+                .unwrap(),
+            ),
+        )
+    };
+    let complete = |id| {
+        staff_routes::complete_adaptive_production(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(id),
+            current.clone(),
+        )
+    };
+    assert!(matches!(batch(outside_order, 6.0).await, Err(AppError::Forbidden(_))));
+    assert!(matches!(complete(outside_order).await, Err(AppError::Forbidden(_))));
+    assert!(matches!(complete(order).await, Err(AppError::Conflict(_))));
+    let collection = staff_collections::get_adaptive_collection(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path("production".into()),
+    )
+    .await
+    .unwrap()
+    .0;
+    let actions = collection["items"][0]["actions"].as_array().unwrap();
+    assert!(actions.iter().any(|a| a["key"] == "record-batch"));
+    assert!(actions.iter().any(|a| a["key"] == "complete-production"));
+    sqlx::query("INSERT INTO plant_mix_designs(plant_id,grade,cement_kg) VALUES($1,'M25',300)")
+        .bind(plant)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO plant_materials(plant_id,name,material_type,unit,current_stock) VALUES($1,'Cement','cement','kg',1000)")
+        .bind(plant).execute(&db).await.unwrap();
+    assert!(matches!(batch(order, 6.0).await, Err(AppError::Conflict(_))));
+    sqlx::query("UPDATE plant_materials SET current_stock=2000 WHERE plant_id=$1")
+        .bind(plant)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (first, retry) = tokio::join!(batch(order, 6.0), batch(order, 6.0));
+    assert_eq!(first.unwrap().0["batch_id"], retry.unwrap().0["batch_id"]);
+    assert!(matches!(batch(order, 5.0).await, Err(AppError::Conflict(_))));
+    let stock: i64 = sqlx::query_scalar("SELECT current_stock::bigint FROM plant_materials WHERE plant_id=$1")
+        .bind(plant).fetch_one(&db).await.unwrap();
+    assert_eq!(stock, 200);
+    let (first, retry) = tokio::join!(complete(order), complete(order));
+    first.unwrap();
+    retry.unwrap();
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action='adaptive.production.complete' AND resource_id=$1",
+    )
+    .bind(order.to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(audits, 1);
     let Json(active) = switch(1, "supervisor").await.unwrap();
     assert_eq!(active["active_operational_role"], "supervisor");
+    assert!(matches!(batch(order, 6.0).await, Err(AppError::Forbidden(_))));
+    assert!(matches!(complete(order).await, Err(AppError::Forbidden(_))));
     let canonical: String = sqlx::query_scalar("SELECT role FROM users WHERE id=$1")
         .bind(staff)
         .fetch_one(&db)

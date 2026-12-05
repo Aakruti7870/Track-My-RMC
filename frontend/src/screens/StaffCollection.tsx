@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import { Modal, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { VectorSymbol, type VectorSymbolName } from "@/src/components/VectorSymbol";
@@ -37,7 +37,7 @@ export type StaffAction = {
   method?: string;
   path?: string;
   body?: Record<string, unknown>;
-  input?: "amount" | "reason" | "quality";
+  input?: "amount" | "reason" | "quality" | "batch";
   sign?: number;
 };
 
@@ -120,6 +120,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
   useFocusEffect(useCallback(() => { void refetch(); }, [refetch]));
 
   const [modal, setModal] = useState<{ item?: StaffItem; action?: StaffAction; create?: CreateDef } | null>(null);
+  const batchRequest = useRef<string | null>(null);
   const [num, setNum] = useState("");
   const [text, setText] = useState("");
   const [f1, setF1] = useState("");
@@ -143,9 +144,16 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
           }
         }
         if (kind === "production") {
-          const path = "/staff/adaptive-workspace/production/" + item.id + "/start";
-          if (item.actions?.some(action => action.key === "start-production" && action.path === path)) {
-            actions.push({key:"start-production", label:"Start Production", style:"outline", path});
+          const base = "/staff/adaptive-workspace/production/" + item.id + "/";
+          for (const [key, suffix, label] of [
+            ["start-production", "start", "Start Production"],
+            ["record-batch", "batch", "Record batch"],
+            ["complete-production", "complete", "Complete Production"],
+          ] as const) {
+            const path = base + suffix;
+            if (item.actions?.some(action => action.key === key && action.path === path)) {
+              actions.push({key, label, style:"outline", path, input:suffix==="batch"?"batch":undefined});
+            }
           }
         }
       }
@@ -200,7 +208,8 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
       router.push({ pathname: "/quality-test/[id]", params: { id: item.id } });
       return;
     }
-    if (action.input === "amount" || action.input === "reason") {
+    if (action.input === "amount" || action.input === "reason" || action.input === "batch") {
+      batchRequest.current = null;
       setNum(""); setText("");
       setModal({ item, action });
       return;
@@ -233,6 +242,12 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
     if (!action?.path) return toast("Action unavailable", "error");
     if (action.key === "acknowledge-incident" && text.trim().length < 10) {
       return toast("Explain the response in at least 10 characters", "error");
+    }
+    if (action.input === "batch") {
+      const quantity = Number(num);
+      if (!Number.isFinite(quantity) || quantity <= 0) return toast("Enter a positive batch quantity", "error");
+      batchRequest.current ??= `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      return runPost(action.path, {quantity, request_id:batchRequest.current, consume_materials:true});
     }
     if (action.input === "amount") {
       const amt = Number(num);
@@ -302,6 +317,9 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
               <Input label="TM number" value={f1} onChangeText={setF1} placeholder="e.g. TS09UB4321" autoCapitalize="characters" />
               <Input label="Capacity (m³)" value={num} onChangeText={(t) => setNum(t.replace(/[^0-9.]/g, ""))} keyboardType="numeric" />
             </>
+          ) : modal?.action?.input === "batch" ? (
+            <Input label="Batch quantity (m³)" value={num} keyboardType="numeric" editable={!busy}
+              onChangeText={value=>{ setNum(value.replace(/[^0-9.]/g,"")); }}/>
           ) : modal?.action?.input === "amount" ? (
             <>
               <Input label="Quantity" value={num} onChangeText={(t) => setNum(t.replace(/[^0-9.]/g, ""))} keyboardType="numeric" placeholder="0" />

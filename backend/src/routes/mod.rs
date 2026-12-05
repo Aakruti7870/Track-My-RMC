@@ -191,6 +191,14 @@ pub fn build_app_router(state: AppState) -> Router {
             "/api/staff/adaptive-workspace/production/:order_id/start",
             post(staff_routes::start_adaptive_production),
         )
+        .route(
+            "/api/staff/adaptive-workspace/production/:order_id/complete",
+            post(staff_routes::complete_adaptive_production),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/production/:order_id/batch",
+            post(staff_routes::record_adaptive_batch),
+        )
         // Exact Google Place ID hold for linked and unregistered map listings.
         .route(
             "/api/control-center/plants/google-visibility",

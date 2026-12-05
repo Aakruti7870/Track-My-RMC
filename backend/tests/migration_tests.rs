@@ -172,7 +172,7 @@ async fn migrations_apply_from_an_empty_database() {
 
 // Keep migrations 46 and 47 pending along with their dependents. The
 // explicit-action migration alters tables created by adaptive activation.
-const PENDING_AFTER_RFQ_44: [i64; 10] = [
+const PENDING_AFTER_RFQ_44: [i64; 11] = [
     42,
     43,
     45,
@@ -183,6 +183,7 @@ const PENDING_AFTER_RFQ_44: [i64; 10] = [
     20261205030400,
     20261205030700,
     20261205030800,
+    20261205030900,
 ];
 
 /// A previous production deployment may have already applied migration 44

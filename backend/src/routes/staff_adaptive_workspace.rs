@@ -23,29 +23,38 @@ pub const SUPPORTED: [&str; 20] = super::staff_module_permissions::ALL_KEYS;
 pub(crate) enum AdaptiveAction {
     AcknowledgeIncident,
     StartProduction,
+    CompleteProduction,
+    RecordProductionBatch,
 }
 
 impl AdaptiveAction {
-    pub(crate) const ALL: [Self; 2] = [Self::AcknowledgeIncident, Self::StartProduction];
+    pub(crate) const ALL: [Self; 4] = [
+        Self::AcknowledgeIncident,
+        Self::StartProduction,
+        Self::CompleteProduction,
+        Self::RecordProductionBatch,
+    ];
 
     pub(crate) const fn id(self) -> &'static str {
         match self {
             Self::AcknowledgeIncident => "incidents.acknowledge",
             Self::StartProduction => "production.start",
+            Self::CompleteProduction => "production.complete",
+            Self::RecordProductionBatch => "production.batch",
         }
     }
 
     pub(crate) const fn module(self) -> &'static str {
         match self {
             Self::AcknowledgeIncident => "incidents",
-            Self::StartProduction => "production_queue",
+            Self::StartProduction | Self::CompleteProduction | Self::RecordProductionBatch => "production_queue",
         }
     }
 
     pub(crate) const fn operational_role(self) -> &'static str {
         match self {
             Self::AcknowledgeIncident => "supervisor",
-            Self::StartProduction => "operator",
+            Self::StartProduction | Self::CompleteProduction | Self::RecordProductionBatch => "operator",
         }
     }
 
@@ -54,9 +63,7 @@ impl AdaptiveAction {
     }
 
     pub(crate) const fn eligible_roles(self) -> &'static [&'static str] {
-        match self {
-            Self::AcknowledgeIncident | Self::StartProduction => staff_lifecycle::ROLES,
-        }
+        staff_lifecycle::ROLES
     }
 
     pub(crate) fn from_id(id: &str) -> Option<Self> {
