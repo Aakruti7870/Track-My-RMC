@@ -968,7 +968,10 @@ async fn adaptive_collection_catalog_queries_all_twenty_modules(db: PgPool) {
     sqlx::query("INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id) VALUES('CI','CI',19,73,'APPROVED',$1)")
         .bind(plant).execute(&db).await.unwrap();
     sqlx::query("UPDATE users SET work_email_verified_at=clock_timestamp() WHERE id=$1")
-        .bind(staff).execute(&db).await.unwrap();
+        .bind(staff)
+        .execute(&db)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO user_totp_credentials(user_id,secret_key,is_enabled) VALUES($1,'fixture-only',TRUE)")
         .bind(staff).execute(&db).await.unwrap();
     let assignment: Uuid = sqlx::query_scalar("INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE) RETURNING assignment_id")
@@ -1045,16 +1048,28 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .execute(&db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE)")
-        .bind(plant).bind(staff).execute(&db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE)",
+    )
+    .bind(plant)
+    .bind(staff)
+    .execute(&db)
+    .await
+    .unwrap();
     let permissions = vec![
         "plant.view".to_string(),
         "user.view".to_string(),
         "plant_owners.manage".to_string(),
     ];
     let token_hash = "a".repeat(64);
-    sqlx::query("INSERT INTO control_center_access(user_id,approved,permissions) VALUES($1,TRUE,$2)")
-        .bind(admin_id).bind(&permissions).execute(&db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO control_center_access(user_id,approved,permissions) VALUES($1,TRUE,$2)",
+    )
+    .bind(admin_id)
+    .bind(&permissions)
+    .execute(&db)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO control_center_sessions(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 hour')")
         .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
     let assignments = serde_json::json!([{
@@ -1126,7 +1141,9 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         .await
         .unwrap()
         .is_none());
-    assert!(adaptive::set_activation(State(app), admin(), Path(plant), activate())
-        .await
-        .is_err());
+    assert!(
+        adaptive::set_activation(State(app), admin(), Path(plant), activate())
+            .await
+            .is_err()
+    );
 }

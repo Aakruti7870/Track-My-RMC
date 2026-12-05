@@ -157,7 +157,8 @@ pub fn build_app_router(state: AppState) -> Router {
         )
         .route(
             "/api/owner/plants/:plant_id/adaptive-workspace",
-            get(staff_adaptive_workspace::owner_review).post(staff_adaptive_workspace::owner_decision),
+            get(staff_adaptive_workspace::owner_review)
+                .post(staff_adaptive_workspace::owner_decision),
         )
         .route(
             "/api/staff/adaptive-workspace/collection/:kind",

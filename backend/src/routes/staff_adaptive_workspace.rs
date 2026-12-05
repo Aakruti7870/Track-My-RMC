@@ -261,9 +261,7 @@ pub async fn owner_decision(
     if body.approve {
         let (mode, assignments) = drafts::locked_draft(&mut tx, plant, body.version).await?;
         if mode != "MULTI_ROLE" {
-            return Err(AppError::Conflict(
-                "Select a multi-role draft first".into(),
-            ));
+            return Err(AppError::Conflict("Select a multi-role draft first".into()));
         }
         validate_allocation(&assignments)?;
         for a in assignments {
