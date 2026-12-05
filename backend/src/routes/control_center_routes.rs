@@ -747,7 +747,14 @@ pub async fn list_plant_master(
                OR strpos(lower(p.city), lower($1)) > 0
                OR strpos(lower(COALESCE(u.full_name, '')), lower($1)) > 0
                OR strpos(lower(COALESCE(u.email, '')), lower($1)) > 0
-               OR ($1 ~ '^[+0-9 ()-]+
+               OR ($1 ~ '^[+0-9 ()-]+$'
+                   AND length(regexp_replace($1, '[^0-9]', '', 'g')) >= 7
+                   AND (strpos(regexp_replace(COALESCE(u.phone, ''), '[^0-9]', '', 'g'),
+                               regexp_replace($1, '[^0-9]', '', 'g')) > 0
+                        OR strpos(regexp_replace(p.contact_phone, '[^0-9]', '', 'g'),
+                                  regexp_replace($1, '[^0-9]', '', 'g')) > 0)))
+          AND ($7 = 'all' OR ($7 = 'assigned' AND u.id IS NOT NULL)
+               OR ($7 = 'unassigned' AND u.id IS NULL))
           AND ($2 = '' OR p.city ILIKE '%' || $2 || '%')
           AND ($3 = '' OR p.state ILIKE '%' || $3 || '%')
           AND ($5 = '' OR COALESCE(p.pincode, '') ILIKE '%' || $5 || '%')
@@ -845,176 +852,6 @@ pub async fn get_plant_master(
                 WHERE lr.plant_id=p.id AND lr.status='APPROVED'),
             'intake_mode',COALESCE((SELECT order_intake_mode FROM plant_admin_controls WHERE plant_id=p.id),'DIRECT'))
         FROM rmc_plants p LEFT JOIN users u ON u.id=p.owner_id AND u.role IN ('owner', 'plant_owner') WHERE p.id=$1
-    "#,
-    )
-    .bind(plant_id)
-    .fetch_optional(&state.db)
-    .await?;
-    let plant = plant.ok_or_else(|| AppError::NotFound("Plant not found".into()))?;
-    let staff: Vec<serde_json::Value> = sqlx::query_scalar(
-        r#"
-        SELECT jsonb_build_object(
-            'user_id',u.id,'name',u.full_name,'email',u.email,'role',ps.role,
-            'active',ps.is_active,'employment_status',ps.employment_status,
-            'invitation_expires_at',ps.invitation_expires_at)
-        FROM plant_staff ps JOIN users u ON u.id=ps.user_id
-        WHERE ps.plant_id=$1 AND ps.removed_at IS NULL
-        ORDER BY ps.role,u.full_name
-    "#,
-    )
-    .bind(plant_id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(json!({"plant":plant,"staff":staff})))
-}
-
-#[cfg(test)]
-mod security_tests {
-    use super::*;
-    use axum::http::HeaderValue;
-
-    #[test]
-    fn plant_master_filters_are_bounded_and_reject_controls() {
-        assert_eq!(
-            bounded_plant_filter(Some("  Panvel  ".into()), "city").unwrap(),
-            "Panvel"
-        );
-        assert_eq!(
-            bounded_plant_filter(Some(" 410206 ".into()), "pincode").unwrap(),
-            "410206"
-        );
-        assert!(bounded_plant_filter(Some("x".repeat(101)), "search").is_err());
-        assert!(bounded_plant_filter(Some("bad\nregion".into()), "state").is_err());
-    }
-
-    #[test]
-    fn step_up_requires_bearer_session() {
-        let headers = HeaderMap::new();
-        assert!(session_token_hash(&headers).is_err());
-    }
-
-    #[test]
-    fn step_up_hash_is_session_specific_and_does_not_store_bearer() {
-        let mut first = HeaderMap::new();
-        first.insert(
-            AUTHORIZATION,
-            HeaderValue::from_static("Bearer session-one"),
-        );
-        let mut second = HeaderMap::new();
-        second.insert(
-            AUTHORIZATION,
-            HeaderValue::from_static("Bearer session-two"),
-        );
-        let first_hash = session_token_hash(&first).expect("valid bearer");
-        let second_hash = session_token_hash(&second).expect("valid bearer");
-        assert_eq!(first_hash.len(), 64);
-        assert_ne!(first_hash, second_hash);
-        assert!(!first_hash.contains("session-one"));
-    }
-}
-
-                   AND length(regexp_replace($1, '[^0-9]', '', 'g')) >= 7
-                   AND (strpos(regexp_replace(COALESCE(u.phone, ''), '[^0-9]', '', 'g'),
-                               regexp_replace($1, '[^0-9]', '', 'g')) > 0
-                        OR strpos(regexp_replace(p.contact_phone, '[^0-9]', '', 'g'),
-                                  regexp_replace($1, '[^0-9]', '', 'g')) > 0)))
-          AND ($7 = 'all' OR ($7 = 'assigned' AND u.id IS NOT NULL)
-               OR ($7 = 'unassigned' AND u.id IS NULL))
-          AND ($2 = '' OR p.city ILIKE '%' || $2 || '%')
-          AND ($3 = '' OR p.state ILIKE '%' || $3 || '%')
-          AND ($5 = '' OR COALESCE(p.pincode, '') ILIKE '%' || $5 || '%')
-          AND ($6 = '' OR COALESCE(p.address_line, '') ILIKE '%' || $6 || '%'
-               OR COALESCE(p.city, '') ILIKE '%' || $6 || '%')
-          AND ($4 = 'all'
-               OR ($4 = 'inactive' AND NOT p.is_active)
-               OR ($4 = 'held' AND (
-                   EXISTS(SELECT 1 FROM plant_admin_controls c
-                          WHERE c.plant_id=p.id AND NOT c.discovery_visible)
-                   OR EXISTS(SELECT 1 FROM google_plant_visibility_exclusions x
-                             WHERE x.place_id=p.google_place_id AND NOT x.is_visible)))
-               OR ($4 = 'visible'
-                   AND NOT EXISTS(SELECT 1 FROM plant_admin_controls c
-                                  WHERE c.plant_id=p.id AND NOT c.discovery_visible)
-                   AND NOT EXISTS(SELECT 1 FROM google_plant_visibility_exclusions x
-                                  WHERE x.place_id=p.google_place_id AND NOT x.is_visible))
-               OR ($4 = 'approved' AND p.is_active AND EXISTS(
-                   SELECT 1 FROM plant_listing_requests lr
-                   WHERE lr.plant_id = p.id AND lr.status = 'APPROVED'))
-               OR ($4 = 'unverified' AND p.is_active AND NOT EXISTS(
-                   SELECT 1 FROM plant_listing_requests lr
-                   WHERE lr.plant_id = p.id AND lr.status = 'APPROVED')))
-    "#;
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {predicate}"))
-        .bind(&q)
-        .bind(&city)
-        .bind(&state_filter)
-        .bind(status)
-        .bind(&pincode)
-        .bind(&area)
-        .fetch_one(&state.db)
-        .await?;
-    let rows: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
-        r#"
-        SELECT jsonb_build_object(
-            'id',p.id,'name',p.name,'code',p.code,
-            'address',p.address_line,'city',p.city,'state',p.state,'pincode',p.pincode,
-            'active',p.is_active,'google_place_id',p.google_place_id,
-            'discovery_visible',COALESCE((SELECT c.discovery_visible FROM plant_admin_controls c WHERE c.plant_id=p.id),TRUE),
-            'google_place_blocked',EXISTS(SELECT 1 FROM google_plant_visibility_exclusions x
-                WHERE x.place_id=p.google_place_id AND NOT x.is_visible),
-            'owner_id',u.id,'owner_name',u.full_name,'owner_email',u.email,
-            'owner_active',u.is_active,
-            'onboarding_approved',EXISTS(
-                SELECT 1 FROM plant_listing_requests lr
-                WHERE lr.plant_id=p.id AND lr.status='APPROVED'),
-            'intake_mode',COALESCE((SELECT order_intake_mode FROM plant_admin_controls WHERE plant_id=p.id),'DIRECT'),
-            'staff_count',(SELECT COUNT(*) FROM plant_staff ps
-                WHERE ps.plant_id=p.id AND ps.is_active AND ps.removed_at IS NULL))
-        {predicate} ORDER BY p.updated_at DESC,p.id LIMIT $7 OFFSET $8
-    "#
-    ))
-    .bind(&q)
-    .bind(&city)
-    .bind(&state_filter)
-    .bind(status)
-    .bind(&pincode)
-    .bind(&area)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(
-        json!({"items":rows,"total":total,"limit":limit,"offset":offset}),
-    ))
-}
-
-/// One plant, one source of truth: owner and existing staff slot assignments.
-/// Mutations remain with current owner and delegated manager APIs.
-pub async fn get_plant_master(
-    State(state): State<AppState>,
-    admin: WebAdmin,
-    Path(plant_id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    admin.require("plant.view")?;
-    admin.require("user.view")?;
-    let plant: Option<serde_json::Value> = sqlx::query_scalar(
-        r#"
-        SELECT jsonb_build_object(
-            'id',p.id,'name',p.name,'code',p.code,'address',p.address_line,
-            'city',p.city,'state',p.state,'pincode',p.pincode,
-            'contact_email',p.contact_email,'contact_phone',p.contact_phone,
-            'google_place_id',p.google_place_id,'active',p.is_active,
-            'discovery_visible',COALESCE((SELECT c.discovery_visible FROM plant_admin_controls c WHERE c.plant_id=p.id),TRUE),
-            'google_place_blocked',EXISTS(SELECT 1 FROM google_plant_visibility_exclusions x
-                WHERE x.place_id=p.google_place_id AND NOT x.is_visible),
-            'capacity_m3_per_hr',p.capacity_m3_per_hr,
-            'owner_id',u.id,'owner_name',u.full_name,'owner_email',u.email,
-            'owner_active',u.is_active,'owner_verified',u.is_verified,
-            'onboarding_approved',EXISTS(
-                SELECT 1 FROM plant_listing_requests lr
-                WHERE lr.plant_id=p.id AND lr.status='APPROVED'),
-            'intake_mode',COALESCE((SELECT order_intake_mode FROM plant_admin_controls WHERE plant_id=p.id),'DIRECT'))
-        FROM rmc_plants p JOIN users u ON u.id=p.owner_id WHERE p.id=$1
     "#,
     )
     .bind(plant_id)
