@@ -148,11 +148,14 @@ struct ImportRecord {
     digest: Vec<u8>,
     preview: Value,
     result: Option<Value>,
+    cancelled: bool,
 }
 
 impl ImportRecord {
     fn response(self) -> Json<Value> {
-        let status = if self.result.is_some() {
+        let status = if self.cancelled {
+            "CANCELLED"
+        } else if self.result.is_some() {
             "COMPLETED"
         } else {
             "PREVIEWED"
@@ -177,7 +180,7 @@ pub async fn preview(
         .execute(&mut *tx)
         .await?;
     if let Some(existing) = sqlx::query_as::<_, ImportRecord>(
-        "SELECT id,digest,preview,result FROM control_center_onboarding_imports
+        "SELECT id,digest,preview,result,cancelled_at IS NOT NULL AS cancelled FROM control_center_onboarding_imports
          WHERE admin_id=$1 AND digest=$2 AND committed_at IS NOT NULL",
     )
     .bind(admin.user_id)
@@ -192,9 +195,9 @@ pub async fn preview(
     dry_run.rollback().await?;
     let saved = sqlx::query_as::<_, ImportRecord>(
         "INSERT INTO control_center_onboarding_imports(admin_id,digest,preview) VALUES($1,$2,$3)
-         ON CONFLICT(admin_id,digest) DO UPDATE
+         ON CONFLICT(admin_id,digest) WHERE cancelled_at IS NULL DO UPDATE
              SET id=EXCLUDED.id,preview=EXCLUDED.preview,created_at=NOW()
-         RETURNING id,digest,preview,result",
+         RETURNING id,digest,preview,result,cancelled_at IS NOT NULL AS cancelled",
     )
     .bind(admin.user_id)
     .bind(digest)
@@ -212,7 +215,7 @@ pub async fn status(
 ) -> Result<Json<Value>, AppError> {
     authorize(&admin)?;
     sqlx::query_as::<_, ImportRecord>(
-        "SELECT id,digest,preview,result FROM control_center_onboarding_imports
+        "SELECT id,digest,preview,result,cancelled_at IS NOT NULL AS cancelled FROM control_center_onboarding_imports
          WHERE id=$1 AND admin_id=$2",
     )
     .bind(id)
@@ -238,7 +241,7 @@ pub async fn commit(
         .execute(&mut *tx)
         .await?;
     let mut record = sqlx::query_as::<_, ImportRecord>(
-        "SELECT id,digest,preview,result FROM control_center_onboarding_imports
+        "SELECT id,digest,preview,result,cancelled_at IS NOT NULL AS cancelled FROM control_center_onboarding_imports
          WHERE id=$1 AND admin_id=$2 FOR UPDATE",
     )
     .bind(id)
@@ -250,6 +253,9 @@ pub async fn commit(
         return Err(AppError::Conflict(
             "Upload the file used for this preview".into(),
         ));
+    }
+    if record.cancelled {
+        return Err(AppError::Conflict("Import was cancelled".into()));
     }
     if record.result.is_some() {
         return Ok(record.response());
@@ -280,5 +286,48 @@ pub async fn commit(
     .await?;
     tx.commit().await?;
     record.result = Some(result);
+    Ok(record.response())
+}
+
+pub async fn cancel(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    authorize(&admin)?;
+    let mut tx = state.db.begin().await?;
+    control_center_routes::require_recent_step_up_using(&mut *tx, &admin, &headers).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(1200, 741)")
+        .execute(&mut *tx)
+        .await?;
+    let mut record = sqlx::query_as::<_, ImportRecord>(
+        "SELECT id,digest,preview,result,cancelled_at IS NOT NULL AS cancelled
+         FROM control_center_onboarding_imports WHERE id=$1 AND admin_id=$2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(admin.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Import not found".into()))?;
+    if record.result.is_some() {
+        return Err(AppError::Conflict("Import already completed".into()));
+    }
+    if !record.cancelled {
+        sqlx::query("UPDATE control_center_onboarding_imports SET cancelled_at=NOW() WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO audit_logs(user_id,action,resource_type,resource_id)
+             VALUES($1,'control_center.onboarding_import.cancel','onboarding_import',$2)",
+        )
+        .bind(admin.user_id)
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        record.cancelled = true;
+    }
+    tx.commit().await?;
     Ok(record.response())
 }

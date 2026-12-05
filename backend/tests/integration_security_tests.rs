@@ -1699,6 +1699,34 @@ async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
             .0,
         StatusCode::CONFLICT
     );
+    let cancel = format!("{path}/cancel");
+    assert_eq!(
+        request(&router, &cancel, Some(other_token), Some(json!({})))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (cancelled, repeated) = tokio::join!(
+        request(&router, &cancel, Some(token), Some(json!({}))),
+        request(&router, &cancel, Some(token), Some(json!({}))),
+    );
+    assert_eq!(cancelled.0, StatusCode::OK);
+    assert_eq!(cancelled.1["status"], "CANCELLED");
+    assert_eq!(cancelled, repeated);
+    assert_eq!(
+        request(&router, &path, Some(token), Some(payload.clone()))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let (code, fresh) = request(&router, plants, Some(token), Some(payload.clone())).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_ne!(fresh["id"], preview["id"]);
+    assert_eq!(
+        request(&router, &path, Some(token), None).await.1["status"],
+        "CANCELLED"
+    );
+    let path = format!("{plants}/{}", fresh["id"].as_str().unwrap());
     let (first, second) = tokio::join!(
         request(&router, &path, Some(token), Some(payload.clone())),
         request(&router, &path, Some(token), Some(payload)),
@@ -1707,6 +1735,24 @@ async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
     assert_eq!(first, second);
     let committed = first.1;
     assert_eq!(committed["status"], "COMPLETED");
+    assert_eq!(
+        request(
+            &router,
+            &format!("{path}/cancel"),
+            Some(token),
+            Some(json!({}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let cancellation_audits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action='control_center.onboarding_import.cancel'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(cancellation_audits, 1);
     assert_eq!(committed["rows"][0]["status"], "COMMITTED");
     assert_eq!(committed["rows"][1]["status"], "REJECTED");
     let (plant, intake, welcome): (Uuid, String, String) = sqlx::query_as(

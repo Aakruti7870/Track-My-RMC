@@ -8,7 +8,7 @@ const staffFields = ['plant_id', 'email', 'full_name', 'role', 'reason'];
 
 type Result = {
   id: string;
-  status: 'PREVIEWED' | 'COMPLETED';
+  status: 'PREVIEWED' | 'COMPLETED' | 'CANCELLED';
   rows: {row: number; status: 'READY' | 'REJECTED' | 'COMMITTED'; message?: string}[];
 };
 type Upload = { rows: Record<string, string | boolean | number | null>[] };
@@ -52,7 +52,7 @@ export function BulkOnboarding() {
   const [error, setError] = useState('');
   const ready = result?.rows.filter(row => row.status === 'READY').length ?? 0;
 
-  async function submit(mode: 'preview' | 'commit' | 'refresh') {
+  async function submit(mode: 'preview' | 'commit' | 'refresh' | 'cancel') {
     if (busy || !file) return;
     setBusy(true);
     setError('');
@@ -66,6 +66,10 @@ export function BulkOnboarding() {
         setConfirmed(false);
       } else if (mode === 'commit' && upload && result && confirmed) {
         const response = await apiClient.post<Result>(endpoint + '/' + result.id, upload);
+        setResult(response.data);
+        setConfirmed(false);
+      } else if (mode === 'cancel' && result?.status === 'PREVIEWED') {
+        const response = await apiClient.post<Result>(endpoint + '/' + result.id + '/cancel');
         setResult(response.data);
         setConfirmed(false);
       } else if (mode === 'refresh' && result) {
@@ -93,13 +97,15 @@ export function BulkOnboarding() {
     {busy && <p role="status">Processing import…</p>}
     {error && <p role="alert">{error}</p>}
     {result && <div>
-      <p role="status">{result.status === 'PREVIEWED' ? ready + ' rows ready for approval' : 'Import completed'}</p>
+      <p role="status">{result.status === 'PREVIEWED' ? ready + ' rows ready for approval' : result.status === 'CANCELLED' ? 'Import cancelled' : 'Import completed'}</p>
       <ul>{result.rows.map(row => <li key={row.row}>Row {row.row} · {row.status.toLowerCase()}{row.message && ' · ' + row.message}</li>)}</ul>
       {result.status === 'PREVIEWED' && ready > 0 && <>
         <label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> I authorize onboarding for the ready rows.</label>
         <button type="button" disabled={busy || !confirmed} onClick={() => void submit('commit')}>Commit ready rows</button>
-        <button type="button" disabled={busy} onClick={() => void submit('refresh')}>Refresh status</button>
       </>}
+      {result.status === 'PREVIEWED' && <button type="button" disabled={busy}
+        onClick={() => void submit('cancel')}>Cancel preview</button>}
+      <button type="button" disabled={busy} onClick={() => void submit('refresh')}>Refresh status</button>
     </div>}
   </details>;
 }

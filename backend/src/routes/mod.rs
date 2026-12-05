@@ -145,6 +145,10 @@ pub fn build_app_router(state: AppState) -> Router {
                 .post(bulk_onboarding::commit)
                 .layer(DefaultBodyLimit::max(64 * 1024)),
         )
+        .route(
+            "/api/control-center/plants/onboarding-imports/:id/cancel",
+            post(bulk_onboarding::cancel),
+        )
         // Central Admin Plant Master is a distinct, permission-gated read model.
         .route(
             "/api/control-center/plants/master",
