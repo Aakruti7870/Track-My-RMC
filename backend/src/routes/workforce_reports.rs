@@ -165,7 +165,9 @@ const MONTHLY_EMPLOYEE_EVIDENCE: &str = r#"
           AND scheduled_for < ($3::date::timestamp AT TIME ZONE 'Asia/Kolkata')
         GROUP BY user_id
     ), expenses AS (
-        SELECT user_id, SUM(amount)::DOUBLE PRECISION AS total FROM workforce_expense_claims
+        SELECT user_id,
+            ROUND(COALESCE(SUM(amount), 0) * 100)::BIGINT AS total_paise
+        FROM workforce_expense_claims
         WHERE plant_id = $1 AND status = 'APPROVED' AND expense_date >= $2 AND expense_date < $3
         GROUP BY user_id
     )
@@ -173,7 +175,7 @@ const MONTHLY_EMPLOYEE_EVIDENCE: &str = r#"
         COALESCE(a.days, 0) AS attendance_days, COALESCE(a.completed, 0) AS completed_shifts,
         COALESCE(a.open_shifts, 0) AS open_shifts, COALESCE(a.hours, 0) AS attendance_hours,
         COALESCE(l.days, 0) AS approved_leave_days, COALESCE(t.counts, '{}'::jsonb) AS leave_days_by_type,
-        COALESCE(v.completed, 0) AS completed_client_visits, COALESCE(e.total, 0) AS approved_expenses
+        COALESCE(v.completed, 0) AS completed_client_visits, COALESCE(e.total_paise, 0) AS approved_expenses_paise
     FROM plant_staff ps
     JOIN users u ON u.id = ps.user_id AND u.is_active
     LEFT JOIN attendance a ON a.user_id = u.id
@@ -259,7 +261,7 @@ pub async fn monthly_workforce_report(
             .await?;
 
         let mut payroll_by_employee = std::collections::HashMap::new();
-        let mut total_payroll = 0.0;
+        let mut total_payroll_paise: i64 = 0;
         let mut status_counts = std::collections::HashMap::new();
         if payroll_visible {
             let payroll_rows = sqlx::query(
@@ -267,6 +269,7 @@ pub async fn monthly_workforce_report(
                 SELECT r.id, r.user_id, r.basic_pay::DOUBLE PRECISION AS basic,
                     r.allowances::DOUBLE PRECISION AS allowances, r.overtime_amount::DOUBLE PRECISION AS overtime,
                     r.deductions::DOUBLE PRECISION AS deductions, r.net_pay::DOUBLE PRECISION AS net,
+                    ROUND(r.net_pay * 100)::BIGINT AS net_paise,
                     r.paid_days::DOUBLE PRECISION AS paid_days, r.payment_status, r.transaction_ref, r.notes
                 FROM payroll_records r
                 JOIN payroll_closures c ON c.id = r.closure_id
@@ -281,7 +284,10 @@ pub async fn monthly_workforce_report(
             for row in payroll_rows {
                 let status = row.get::<String, _>("payment_status").to_uppercase();
                 let net: f64 = row.get("net");
-                total_payroll += net;
+                let net_paise: i64 = row.get("net_paise");
+                total_payroll_paise = total_payroll_paise
+                    .checked_add(net_paise)
+                    .ok_or_else(|| AppError::Conflict("Payroll total out of range".into()))?;
                 *status_counts.entry(status.clone()).or_insert(0) += 1;
                 let previous = payroll_by_employee.insert(
                     row.get::<Uuid, _>("user_id"),
@@ -305,6 +311,7 @@ pub async fn monthly_workforce_report(
                 }
             }
         }
+        let total_payroll = (total_payroll_paise as f64) / 100.0;
 
         let sum_counts = |column| {
             staff_rows
@@ -312,14 +319,17 @@ pub async fn monthly_workforce_report(
                 .map(|row| row.get::<i64, _>(column))
                 .sum::<i64>()
         };
-        let approved_expenses = staff_rows
+        let approved_expenses_paise: i64 = staff_rows
             .iter()
-            .map(|row| row.get::<f64, _>("approved_expenses"))
-            .sum::<f64>();
+            .map(|row| row.get::<i64, _>("approved_expenses_paise"))
+            .sum();
+        let approved_expenses = (approved_expenses_paise as f64) / 100.0;
         let employees: Vec<_> = staff_rows
             .iter()
             .map(|row| {
                 let id: Uuid = row.get("id");
+                let employee_expenses =
+                    (row.get::<i64, _>("approved_expenses_paise") as f64) / 100.0;
                 json!({
                     "user_id": id,
                     "user_name": row.get::<String, _>("full_name"),
@@ -331,7 +341,7 @@ pub async fn monthly_workforce_report(
                     "approved_leave_days": row.get::<i64, _>("approved_leave_days"),
                     "leave_days_by_type": row.get::<serde_json::Value, _>("leave_days_by_type"),
                     "completed_client_visits": row.get::<i64, _>("completed_client_visits"),
-                    "approved_expenses": row.get::<f64, _>("approved_expenses"),
+                    "approved_expenses": employee_expenses,
                     "payroll": payroll_by_employee.get(&id),
                 })
             })

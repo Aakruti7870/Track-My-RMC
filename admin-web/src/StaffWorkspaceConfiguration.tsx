@@ -13,6 +13,9 @@ const actionOptions = [
   { id:'production.batch', module:'production_queue', role:'operator', label:'Record batch and consume materials' },
   { id:'production.complete', module:'production_queue', role:'operator', label:'Complete production' },
   { id:'incidents.acknowledge', module:'incidents', role:'supervisor', label:'Acknowledge incident' },
+  { id:'inventory.adjust', module:'material_inventory', role:'store_manager', label:'Adjust inventory stock' },
+  { id:'fleet.status', module:'fleet_availability', role:'fleet_manager', label:'Update vehicle availability' },
+  { id:'dispatch.advance', module:'dispatch_queue', role:'dispatcher', label:'Dispatch order load' },
 ];
 const canAssignAction = (id:string, assigned:string[]) => actionOptions.some(option=>
   option.id===id && (assigned.includes(option.role) || (assigned.length===0 && id==='incidents.acknowledge')));

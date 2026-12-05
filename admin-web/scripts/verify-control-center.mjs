@@ -130,8 +130,12 @@ try {
   await application.getByLabel('state',{exact:true}).fill('Test Region');
   await application.getByLabel('pincode',{exact:true}).fill('400001');
   await page.getByLabel('Reason for privileged change',{exact:true}).fill('Approve synthetic Owner registration');
-  const approved=page.waitForResponse(response=>response.url().endsWith('/approve') && response.request().method()==='POST');
+  const blockedApproval=page.waitForResponse(response=>response.url().endsWith('/approve') && response.request().method()==='POST');
   await application.getByRole('button',{name:'Approve Plant Owner and plant',exact:true}).click();
+  assert.equal((await blockedApproval).status(),403,'unverified session must be challenged for step-up MFA');
+  await page.getByLabel('Step-up authenticator code',{exact:true}).fill(await freshCode());
+  const approved=page.waitForResponse(response=>response.url().endsWith('/approve') && response.request().method()==='POST' && response.status()===200);
+  await page.getByRole('button',{name:'Verify and continue',exact:true}).click();
   const approval=await approved;assert.equal(approval.status(),200);const identity=await approval.json();
   await page.getByText('No pending full Plant Owner onboarding requests.',{exact:true}).waitFor();
   await page.getByLabel('Registered Plant Owner account ID',{exact:true}).fill(identity.owner_id);

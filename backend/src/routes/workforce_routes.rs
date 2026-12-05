@@ -578,18 +578,46 @@ pub struct SubmitExpenseClaimPayload {
     pub receipt_reference: Option<String>,
 }
 
+fn parse_optional_date(raw: Option<String>, field: &str) -> Result<NaiveDate, AppError> {
+    match raw {
+        Some(s) => NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
+            .map_err(|_| AppError::BadRequest(format!("Invalid {field}; use YYYY-MM-DD"))),
+        None => Ok(chrono::Utc::now().naive_utc().date()),
+    }
+}
+
+fn validate_money_decimal(amount: f64) -> Result<bigdecimal::BigDecimal, AppError> {
+    if !amount.is_finite() || amount <= 0.0 || amount > 99_999_999.99 {
+        return Err(AppError::BadRequest(
+            "Expense amount must be a positive finite amount".into(),
+        ));
+    }
+    let paise = amount * 100.0;
+    if (paise - paise.round()).abs() > 1e-5 {
+        return Err(AppError::BadRequest(
+            "Expense amount may use at most two decimal places".into(),
+        ));
+    }
+    format!("{:.2}", amount)
+        .parse()
+        .map_err(|_| AppError::BadRequest("Invalid expense amount".into()))
+}
+
 pub async fn submit_expense_claim(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Json(payload): Json<SubmitExpenseClaimPayload>,
 ) -> Result<impl IntoResponse, AppError> {
     let plant_id = get_staff_plant_id(&state, &auth_user).await?;
-
-    let dt = match payload.expense_date {
-        Some(s) => NaiveDate::parse_from_str(&s, "%Y-%m-%d")
-            .unwrap_or_else(|_| chrono::Utc::now().naive_utc().date()),
-        None => chrono::Utc::now().naive_utc().date(),
-    };
+    let category = payload.category.trim();
+    let description = payload.description.trim();
+    if category.is_empty() || description.is_empty() {
+        return Err(AppError::BadRequest(
+            "Expense category and description are required".into(),
+        ));
+    }
+    let amount = validate_money_decimal(payload.amount)?;
+    let dt = parse_optional_date(payload.expense_date, "expense date")?;
 
     let id: Uuid = sqlx::query_scalar(
         r#"
@@ -602,10 +630,10 @@ pub async fn submit_expense_claim(
     )
     .bind(auth_user.user_id)
     .bind(plant_id)
-    .bind(&payload.category)
-    .bind(bigdecimal::BigDecimal::try_from(payload.amount).unwrap_or_default())
+    .bind(category)
+    .bind(amount)
     .bind(dt)
-    .bind(&payload.description)
+    .bind(description)
     .bind(payload.receipt_reference)
     .fetch_one(&state.db)
     .await?;
@@ -685,26 +713,73 @@ pub async fn accountant_expense_decision(
     Json(payload): Json<DecisionPayload>,
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["accountant", "owner", "plant_owner", "admin"])?;
-
-    let new_status = if payload.action.to_uppercase() == "VERIFY" {
-        "PENDING_APPROVAL"
-    } else {
-        "REJECTED"
+    let action = payload.action.trim().to_uppercase();
+    let new_status = match action.as_str() {
+        "VERIFY" => "PENDING_APPROVAL",
+        "REJECT" => "REJECTED",
+        _ => {
+            return Err(AppError::BadRequest(
+                "Accountant decision must be VERIFY or REJECT".into(),
+            ))
+        }
     };
+
+    let mut tx = state.db.begin().await?;
+    let (plant, claimant_id, current_status): (Uuid, Uuid, String) = sqlx::query_as(
+        "SELECT plant_id, user_id, status FROM workforce_expense_claims WHERE id=$1 FOR UPDATE",
+    )
+    .bind(claim_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Expense claim not found".into()))?;
+
+    ensure_plant_access(&state, &auth_user, plant).await?;
+    super::staff_module_permissions::require(
+        &state,
+        &auth_user,
+        plant,
+        "expenses",
+        super::staff_module_permissions::Action::Edit,
+    )
+    .await?;
+
+    if claimant_id == auth_user.user_id {
+        return Err(AppError::Forbidden(
+            "Independent verification is required for your own expense claim".into(),
+        ));
+    }
+    if current_status != "PENDING_VERIFICATION" {
+        return Err(AppError::Conflict(
+            "Only claims awaiting verification can be processed here".into(),
+        ));
+    }
 
     sqlx::query(
         r#"
         UPDATE workforce_expense_claims
         SET status = $1, accountant_note = $2, verified_by = $3, verified_at = NOW()
-        WHERE id = $4
+        WHERE id = $4 AND plant_id = $5 AND status = 'PENDING_VERIFICATION'
         "#,
     )
     .bind(new_status)
     .bind(payload.note)
     .bind(auth_user.user_id)
     .bind(claim_id)
-    .execute(&state.db)
+    .bind(plant)
+    .execute(&mut *tx)
     .await?;
+
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,$2,'workforce_expense_claim',$3,$4)",
+    )
+    .bind(auth_user.user_id)
+    .bind(if new_status == "PENDING_APPROVAL" { "workforce.expense.verify" } else { "workforce.expense.reject" })
+    .bind(claim_id.to_string())
+    .bind(json!({"plant_id": plant, "status": new_status}))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
 
     Ok(Json(
         json!({ "success": true, "status": new_status, "message": "Claim processed" }),
@@ -870,30 +945,47 @@ pub async fn owner_expense_decision(
     Json(payload): Json<DecisionPayload>,
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
-
-    let plant: Uuid =
-        sqlx::query_scalar("SELECT plant_id FROM workforce_expense_claims WHERE id=$1")
-            .bind(claim_id)
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or_else(|| AppError::NotFound("Request not found".into()))?;
-    ensure_plant_access(&state, &auth_user, plant).await?;
-    if !["APPROVE", "REJECT"].contains(&payload.action.to_uppercase().as_str()) {
+    let action = payload.action.trim().to_uppercase();
+    if !["APPROVE", "REJECT"].contains(&action.as_str()) {
         return Err(AppError::BadRequest(
             "Decision must be APPROVE or REJECT".into(),
         ));
     }
-    let status = if payload.action.to_uppercase() == "APPROVE" {
+    let status = if action == "APPROVE" {
         "APPROVED"
     } else {
         "REJECTED"
     };
 
-    sqlx::query(
+    let mut tx = state.db.begin().await?;
+    let (plant, claimant_id, current_status): (Uuid, Uuid, String) = sqlx::query_as(
+        "SELECT plant_id, user_id, status FROM workforce_expense_claims WHERE id=$1 FOR UPDATE",
+    )
+    .bind(claim_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Request not found".into()))?;
+    ensure_plant_access(&state, &auth_user, plant).await?;
+    if claimant_id == auth_user.user_id {
+        return Err(AppError::Forbidden(
+            "Self-approval is not permitted for expense claims".into(),
+        ));
+    }
+    if !matches!(
+        current_status.as_str(),
+        "PENDING_VERIFICATION" | "PENDING_APPROVAL"
+    ) {
+        return Err(AppError::Conflict(
+            "Only pending expense claims can receive an owner decision".into(),
+        ));
+    }
+
+    let updated = sqlx::query(
         r#"
         UPDATE workforce_expense_claims
         SET status = $1, owner_note = $2, approved_by = $3, approved_at = NOW()
         WHERE id = $4
+          AND status IN ('PENDING_VERIFICATION', 'PENDING_APPROVAL')
           AND ($5 = 'admin' OR EXISTS (
               SELECT 1 FROM rmc_plants p
               WHERE p.id = workforce_expense_claims.plant_id AND p.owner_id = $3
@@ -905,8 +997,14 @@ pub async fn owner_expense_decision(
     .bind(auth_user.user_id)
     .bind(claim_id)
     .bind(&auth_user.role)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::Forbidden(
+            "Active plant ownership is required to decide this expense claim".into(),
+        ));
+    }
+    tx.commit().await?;
 
     Ok(Json(
         json!({ "success": true, "status": status, "message": "Expense claim decision recorded" }),
@@ -1142,37 +1240,44 @@ pub async fn owner_unified_decision(
     Json(payload): Json<OwnerUnifiedDecisionPayload>,
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
-    let query = match kind.to_lowercase().as_str() {
-        "leave" | "leaves" => "SELECT plant_id FROM workforce_leave_requests WHERE id=$1",
-        "expense" | "expenses" => "SELECT plant_id FROM workforce_expense_claims WHERE id=$1",
-        "visit" | "visits" => "SELECT plant_id FROM workforce_client_visits WHERE id=$1",
-        _ => return Err(AppError::BadRequest("Unsupported decision kind".into())),
-    };
-    let plant: Uuid = sqlx::query_scalar(query)
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| AppError::NotFound("Request not found".into()))?;
-    ensure_plant_access(&state, &auth_user, plant).await?;
-    if !["APPROVE", "REJECT"].contains(&payload.action.to_uppercase().as_str()) {
+    let action = payload.action.trim().to_uppercase();
+    if !["APPROVE", "REJECT"].contains(&action.as_str()) {
         return Err(AppError::BadRequest(
             "Decision must be APPROVE or REJECT".into(),
         ));
     }
-    let action = payload.action.to_uppercase();
     let status = if action == "APPROVE" {
         "APPROVED"
     } else {
         "REJECTED"
     };
 
+    let mut tx = state.db.begin().await?;
     match kind.to_lowercase().as_str() {
         "leave" | "leaves" => {
-            sqlx::query(
+            let (plant, applicant_id, current_status): (Uuid, Uuid, String) = sqlx::query_as(
+                "SELECT plant_id, user_id, status FROM workforce_leave_requests WHERE id=$1 FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Request not found".into()))?;
+            ensure_plant_access(&state, &auth_user, plant).await?;
+            if applicant_id == auth_user.user_id {
+                return Err(AppError::Forbidden(
+                    "Self-approval is not permitted for leave requests".into(),
+                ));
+            }
+            if current_status != "PENDING" {
+                return Err(AppError::Conflict(
+                    "Only pending leave requests can receive an owner decision".into(),
+                ));
+            }
+            let updated = sqlx::query(
                 r#"
                 UPDATE workforce_leave_requests
                 SET status = $1, decision_note = $2, decided_by = $3, decided_at = NOW()
-                WHERE id = $4
+                WHERE id = $4 AND status = 'PENDING'
                   AND ($5 = 'admin' OR EXISTS (
                       SELECT 1 FROM rmc_plants p
                       WHERE p.id = workforce_leave_requests.plant_id AND p.owner_id = $3
@@ -1184,15 +1289,41 @@ pub async fn owner_unified_decision(
             .bind(auth_user.user_id)
             .bind(id)
             .bind(&auth_user.role)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
+            if updated.rows_affected() == 0 {
+                return Err(AppError::Forbidden(
+                    "Active plant ownership is required to decide this leave request".into(),
+                ));
+            }
         }
         "expense" | "expenses" => {
-            sqlx::query(
+            let (plant, claimant_id, current_status): (Uuid, Uuid, String) = sqlx::query_as(
+                "SELECT plant_id, user_id, status FROM workforce_expense_claims WHERE id=$1 FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Request not found".into()))?;
+            ensure_plant_access(&state, &auth_user, plant).await?;
+            if claimant_id == auth_user.user_id {
+                return Err(AppError::Forbidden(
+                    "Self-approval is not permitted for expense claims".into(),
+                ));
+            }
+            if !matches!(
+                current_status.as_str(),
+                "PENDING_VERIFICATION" | "PENDING_APPROVAL"
+            ) {
+                return Err(AppError::Conflict(
+                    "Only pending expense claims can receive an owner decision".into(),
+                ));
+            }
+            let updated = sqlx::query(
                 r#"
                 UPDATE workforce_expense_claims
                 SET status = $1, owner_note = $2, approved_by = $3, approved_at = NOW()
-                WHERE id = $4
+                WHERE id = $4 AND status IN ('PENDING_VERIFICATION', 'PENDING_APPROVAL')
                   AND ($5 = 'admin' OR EXISTS (
                       SELECT 1 FROM rmc_plants p
                       WHERE p.id = workforce_expense_claims.plant_id AND p.owner_id = $3
@@ -1204,10 +1335,23 @@ pub async fn owner_unified_decision(
             .bind(auth_user.user_id)
             .bind(id)
             .bind(&auth_user.role)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
+            if updated.rows_affected() == 0 {
+                return Err(AppError::Forbidden(
+                    "Active plant ownership is required to decide this expense claim".into(),
+                ));
+            }
         }
         "visit" | "visits" => {
+            let plant: Uuid = sqlx::query_scalar(
+                "SELECT plant_id FROM workforce_client_visits WHERE id=$1 FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Request not found".into()))?;
+            ensure_plant_access(&state, &auth_user, plant).await?;
             let updated = sqlx::query(
                 r#"
                 UPDATE workforce_client_visits
@@ -1223,7 +1367,7 @@ pub async fn owner_unified_decision(
             .bind(id)
             .bind(auth_user.user_id)
             .bind(&auth_user.role)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
             if updated.rows_affected() == 0 {
                 return Err(AppError::Conflict(
@@ -1238,6 +1382,7 @@ pub async fn owner_unified_decision(
             )))
         }
     }
+    tx.commit().await?;
 
     Ok(Json(json!({
         "success": true,

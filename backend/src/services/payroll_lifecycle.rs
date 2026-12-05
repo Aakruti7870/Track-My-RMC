@@ -74,9 +74,16 @@ async fn audit(
 const MAX_PAYROLL_CENTS: i64 = 9_999_999_999;
 
 fn payroll_cents(raw: &serde_json::value::RawValue) -> Result<i64, AppError> {
-    let token = raw.get();
     let invalid = || AppError::BadRequest("Invalid payroll amount".into());
-    if token.len() > 64
+    let owned: String;
+    let token = if raw.get().starts_with('"') {
+        owned = serde_json::from_str::<String>(raw.get()).map_err(|_| invalid())?;
+        owned.trim()
+    } else {
+        raw.get().trim()
+    };
+    if token.is_empty()
+        || token.len() > 64
         || token.split_once(['e', 'E']).is_some_and(|(_, value)| {
             value
                 .parse::<i32>()

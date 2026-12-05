@@ -25,14 +25,20 @@ pub(crate) enum AdaptiveAction {
     StartProduction,
     CompleteProduction,
     RecordProductionBatch,
+    InventoryAdjust,
+    FleetStatus,
+    DispatchAdvance,
 }
 
 impl AdaptiveAction {
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::AcknowledgeIncident,
         Self::StartProduction,
         Self::CompleteProduction,
         Self::RecordProductionBatch,
+        Self::InventoryAdjust,
+        Self::FleetStatus,
+        Self::DispatchAdvance,
     ];
 
     pub(crate) const fn id(self) -> &'static str {
@@ -41,6 +47,9 @@ impl AdaptiveAction {
             Self::StartProduction => "production.start",
             Self::CompleteProduction => "production.complete",
             Self::RecordProductionBatch => "production.batch",
+            Self::InventoryAdjust => "inventory.adjust",
+            Self::FleetStatus => "fleet.status",
+            Self::DispatchAdvance => "dispatch.advance",
         }
     }
 
@@ -50,6 +59,9 @@ impl AdaptiveAction {
             Self::StartProduction | Self::CompleteProduction | Self::RecordProductionBatch => {
                 "production_queue"
             }
+            Self::InventoryAdjust => "material_inventory",
+            Self::FleetStatus => "fleet_availability",
+            Self::DispatchAdvance => "dispatch_queue",
         }
     }
 
@@ -59,6 +71,9 @@ impl AdaptiveAction {
             Self::StartProduction | Self::CompleteProduction | Self::RecordProductionBatch => {
                 "operator"
             }
+            Self::InventoryAdjust => "store_manager",
+            Self::FleetStatus => "fleet_manager",
+            Self::DispatchAdvance => "dispatcher",
         }
     }
 

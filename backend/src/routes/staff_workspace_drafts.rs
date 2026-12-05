@@ -325,7 +325,15 @@ pub async fn save_draft(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    describe(&state, &admin, plant, next, input.requested_mode, assignments).await
+    describe(
+        &state,
+        &admin,
+        plant,
+        next,
+        input.requested_mode,
+        assignments,
+    )
+    .await
 }
 
 #[derive(Deserialize)]

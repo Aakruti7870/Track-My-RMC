@@ -32,16 +32,40 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
+export type StepUpKind = 'control-center' | 'authority';
+type StepUpHandler = (kind: StepUpKind) => Promise<boolean>;
+let stepUpHandler: StepUpHandler | null = null;
+export function registerStepUpHandler(handler: StepUpHandler | null) {
+  stepUpHandler = handler;
+}
+
 apiClient.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
     const status = error.response?.status;
     const body = error.response?.data;
+    const cfg = error.config as (typeof error.config & { _stepUpRetried?: boolean; url?: string }) | undefined;
+    const rawMsg = body && typeof body === 'object' && typeof body.message === 'string' ? body.message : '';
+    const isControlCenterStepUp = status === 403 && rawMsg.includes('Recent authenticator verification is required');
+    const isAuthorityStepUp = status === 403 && rawMsg.includes('Approved Authority review session is required');
+    if (
+      (isControlCenterStepUp || isAuthorityStepUp)
+      && stepUpHandler
+      && cfg
+      && !cfg._stepUpRetried
+      && !String(cfg.url || '').includes('/step-up')
+    ) {
+      const verified = await stepUpHandler(isAuthorityStepUp ? 'authority' : 'control-center');
+      if (verified) {
+        cfg._stepUpRetried = true;
+        return apiClient.request(cfg);
+      }
+    }
     // Non-JSON proxy pages and Blob errors must never become user-facing text.
     const message = status >= 500
       ? 'The service is temporarily unavailable. Please try again.'
-      : body && typeof body === 'object' && typeof body.message === 'string' && body.message.trim()
-        ? body.message
+      : rawMsg.trim()
+        ? rawMsg
         : status ? `Request failed (${status}). Please try again.`
           : 'Unable to reach the server. Check your connection and try again.';
     const errorData = { success: false, message, status, error_code: body?.error_code };

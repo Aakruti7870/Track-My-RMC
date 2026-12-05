@@ -597,7 +597,7 @@ pub async fn get_adaptive_collection(
             let badge: String = row.get("badge");
             let mut actions = Vec::new();
             for action in &permitted_actions {
-                let (key, label, suffix, input) = match action {
+                let (key, label, suffix, input, sign, body) = match action {
                     adaptive::AdaptiveAction::AcknowledgeIncident
                         if badge.eq_ignore_ascii_case("OPEN") =>
                     {
@@ -606,28 +606,106 @@ pub async fn get_adaptive_collection(
                             "Acknowledge / Respond",
                             "acknowledge",
                             Some("reason"),
+                            None,
+                            None,
                         )
                     }
                     adaptive::AdaptiveAction::StartProduction
                         if matches!(badge.as_str(), "confirmed" | "scheduled") =>
                     {
-                        ("start-production", "Start Production", "start", None)
+                        (
+                            "start-production",
+                            "Start Production",
+                            "start",
+                            None,
+                            None,
+                            None,
+                        )
                     }
                     adaptive::AdaptiveAction::CompleteProduction if badge == "in_production" => (
                         "complete-production",
                         "Complete Production",
                         "complete",
                         None,
+                        None,
+                        None,
                     ),
                     adaptive::AdaptiveAction::RecordProductionBatch if badge == "in_production" => {
-                        ("record-batch", "Record batch", "batch", Some("batch"))
+                        (
+                            "record-batch",
+                            "Record batch",
+                            "batch",
+                            Some("batch"),
+                            None,
+                            None,
+                        )
+                    }
+                    adaptive::AdaptiveAction::InventoryAdjust => (
+                        "restock-material",
+                        "Restock Material",
+                        "adjust",
+                        Some("amount"),
+                        Some(1),
+                        None,
+                    ),
+                    adaptive::AdaptiveAction::FleetStatus
+                        if matches!(badge.to_ascii_lowercase().as_str(), "idle" | "available") =>
+                    {
+                        (
+                            "mark-maintenance",
+                            "Set Maintenance",
+                            "status",
+                            None,
+                            None,
+                            Some(json!({"status": "maintenance"})),
+                        )
+                    }
+                    adaptive::AdaptiveAction::FleetStatus
+                        if matches!(
+                            badge.to_ascii_lowercase().as_str(),
+                            "maintenance" | "inactive"
+                        ) =>
+                    {
+                        (
+                            "mark-available",
+                            "Set Available",
+                            "status",
+                            None,
+                            None,
+                            Some(json!({"status": "idle"})),
+                        )
+                    }
+                    adaptive::AdaptiveAction::DispatchAdvance
+                        if matches!(
+                            badge.to_ascii_lowercase().as_str(),
+                            "produced" | "production_complete" | "ready_to_dispatch"
+                        ) =>
+                    {
+                        (
+                            "dispatch-load",
+                            "Dispatch Load",
+                            "dispatch",
+                            None,
+                            None,
+                            None,
+                        )
                     }
                     _ => continue,
                 };
-                actions.push(
-                    json!({"key":key,"label":label,"style":"outline","input":input,
-                    "path":format!("/staff/adaptive-workspace/{kind}/{id}/{suffix}")}),
-                );
+                let mut action_json = json!({
+                    "key": key,
+                    "label": label,
+                    "style": "outline",
+                    "input": input,
+                    "path": format!("/staff/adaptive-workspace/{kind}/{id}/{suffix}")
+                });
+                if let Some(sign_val) = sign {
+                    action_json["sign"] = json!(sign_val);
+                }
+                if let Some(body_val) = body {
+                    action_json["body"] = body_val;
+                }
+                actions.push(action_json);
             }
             json!({
                 "id":id,

@@ -284,6 +284,33 @@ pub async fn list_plant_expenses(
     Ok(Json(json!({ "success": true, "expenses": expenses })))
 }
 
+fn parse_optional_date(raw: Option<String>, field: &str) -> Result<NaiveDate, AppError> {
+    match raw {
+        Some(s) => NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
+            .map_err(|_| AppError::BadRequest(format!("Invalid {field}; use YYYY-MM-DD"))),
+        None => Ok(chrono::Utc::now().naive_utc().date()),
+    }
+}
+
+fn validate_finance_number(value: f64, positive: bool, field: &str) -> Result<f64, AppError> {
+    let valid = value.is_finite()
+        && if positive { value > 0.0 } else { value >= 0.0 }
+        && value <= 99_999_999.99;
+    if !valid {
+        return Err(AppError::BadRequest(format!(
+            "{field} must be a valid {} amount",
+            if positive { "positive" } else { "non-negative" }
+        )));
+    }
+    let paise = value * 100.0;
+    if (paise - paise.round()).abs() > 1e-5 {
+        return Err(AppError::BadRequest(format!(
+            "{field} may use at most two decimal places"
+        )));
+    }
+    Ok(value)
+}
+
 pub async fn record_plant_expense(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -301,11 +328,12 @@ pub async fn record_plant_expense(
     )
     .await?;
 
-    let dt = match payload.expense_date {
-        Some(s) => NaiveDate::parse_from_str(&s, "%Y-%m-%d")
-            .unwrap_or_else(|_| chrono::Utc::now().naive_utc().date()),
-        None => chrono::Utc::now().naive_utc().date(),
-    };
+    let category = payload.category.trim();
+    if category.is_empty() {
+        return Err(AppError::BadRequest("Expense category is required".into()));
+    }
+    let amount = validate_finance_number(payload.amount, true, "Expense amount")?;
+    let dt = parse_optional_date(payload.expense_date, "expense date")?;
 
     let id: Uuid = sqlx::query_scalar(
         r#"
@@ -318,8 +346,8 @@ pub async fn record_plant_expense(
     )
     .bind(plant_id)
     .bind(auth_user.user_id)
-    .bind(&payload.category)
-    .bind(payload.amount)
+    .bind(category)
+    .bind(amount)
     .bind(dt)
     .bind(&payload.vendor)
     .bind(&payload.reference)
@@ -438,6 +466,50 @@ pub async fn record_diesel_transaction(
     )
     .await?;
 
+    let litres = validate_finance_number(payload.litres, true, "Diesel litres")?;
+    let rate = validate_finance_number(
+        payload.rate_per_litre.unwrap_or(0.0),
+        false,
+        "Rate per litre",
+    )?;
+    let odometer =
+        validate_finance_number(payload.odometer_km.unwrap_or(0.0), false, "Odometer km")?;
+    let tx_type = payload.transaction_type.trim();
+    if tx_type.is_empty() {
+        return Err(AppError::BadRequest(
+            "Diesel transaction type is required".into(),
+        ));
+    }
+
+    if let Some(vehicle_id) = payload.vehicle_id {
+        let same_plant: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM transit_mixers WHERE id=$1 AND plant_id=$2)",
+        )
+        .bind(vehicle_id)
+        .bind(plant_id)
+        .fetch_one(&state.db)
+        .await?;
+        if !same_plant {
+            return Err(AppError::Forbidden(
+                "Selected vehicle does not belong to this plant".into(),
+            ));
+        }
+    }
+    if let Some(supplier_id) = payload.supplier_id {
+        let same_plant: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM plant_suppliers WHERE id=$1 AND plant_id=$2)",
+        )
+        .bind(supplier_id)
+        .bind(plant_id)
+        .fetch_one(&state.db)
+        .await?;
+        if !same_plant {
+            return Err(AppError::Forbidden(
+                "Selected supplier does not belong to this plant".into(),
+            ));
+        }
+    }
+
     let id: Uuid = sqlx::query_scalar(
         r#"
         INSERT INTO diesel_transactions (
@@ -450,12 +522,12 @@ pub async fn record_diesel_transaction(
     )
     .bind(plant_id)
     .bind(auth_user.user_id)
-    .bind(&payload.transaction_type)
-    .bind(payload.litres)
-    .bind(payload.rate_per_litre.unwrap_or(0.0))
+    .bind(tx_type)
+    .bind(litres)
+    .bind(rate)
     .bind(payload.vehicle_id)
     .bind(payload.supplier_id)
-    .bind(payload.odometer_km.unwrap_or(0.0))
+    .bind(odometer)
     .bind(&payload.reference)
     .bind(&payload.notes)
     .fetch_one(&state.db)
@@ -566,11 +638,55 @@ pub async fn record_purchase_receipt(
     )
     .await?;
 
-    let dt = match payload.receipt_date {
-        Some(s) => NaiveDate::parse_from_str(&s, "%Y-%m-%d")
-            .unwrap_or_else(|_| chrono::Utc::now().naive_utc().date()),
-        None => chrono::Utc::now().naive_utc().date(),
-    };
+    let receipt_number = payload.receipt_number.trim();
+    if receipt_number.is_empty() {
+        return Err(AppError::BadRequest(
+            "Purchase receipt number is required".into(),
+        ));
+    }
+    let gst_amount =
+        validate_finance_number(payload.gst_amount.unwrap_or(0.0), false, "GST amount")?;
+    let freight_amount = validate_finance_number(
+        payload.freight_amount.unwrap_or(0.0),
+        false,
+        "Freight amount",
+    )?;
+    let total_amount = validate_finance_number(payload.total_amount, false, "Total amount")?;
+    let dt = parse_optional_date(payload.receipt_date, "receipt date")?;
+
+    let supplier_in_plant: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM plant_suppliers WHERE id=$1 AND plant_id=$2)",
+    )
+    .bind(payload.supplier_id)
+    .bind(plant_id)
+    .fetch_one(&state.db)
+    .await?;
+    if !supplier_in_plant {
+        return Err(AppError::Forbidden(
+            "Selected supplier does not belong to this plant".into(),
+        ));
+    }
+    if let Some(items) = payload.lines.as_array() {
+        for item in items {
+            if let Some(raw_mat) = item.get("material_id").and_then(|v| v.as_str()) {
+                let mat_id = Uuid::parse_str(raw_mat).map_err(|_| {
+                    AppError::BadRequest("Invalid material_id in receipt lines".into())
+                })?;
+                let mat_in_plant: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM plant_materials WHERE id=$1 AND plant_id=$2)",
+                )
+                .bind(mat_id)
+                .bind(plant_id)
+                .fetch_one(&state.db)
+                .await?;
+                if !mat_in_plant {
+                    return Err(AppError::Forbidden(
+                        "Receipt line material does not belong to this plant".into(),
+                    ));
+                }
+            }
+        }
+    }
 
     let id: Uuid = sqlx::query_scalar(
         r#"
@@ -584,12 +700,12 @@ pub async fn record_purchase_receipt(
     )
     .bind(plant_id)
     .bind(payload.supplier_id)
-    .bind(&payload.receipt_number)
+    .bind(receipt_number)
     .bind(dt)
     .bind(&payload.lines)
-    .bind(payload.gst_amount.unwrap_or(0.0))
-    .bind(payload.freight_amount.unwrap_or(0.0))
-    .bind(payload.total_amount)
+    .bind(gst_amount)
+    .bind(freight_amount)
+    .bind(total_amount)
     .bind(&payload.notes)
     .fetch_one(&state.db)
     .await?;

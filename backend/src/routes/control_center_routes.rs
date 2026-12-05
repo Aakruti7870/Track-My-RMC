@@ -179,7 +179,7 @@ pub(crate) async fn require_recent_step_up_using<
 ) -> Result<(), AppError> {
     let token_hash = session_token_hash(headers)?;
     let verified: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM control_center_sessions WHERE user_id = $1 AND token_hash = $2 AND revoked_at IS NULL AND expires_at > clock_timestamp())",
+        "SELECT EXISTS(SELECT 1 FROM control_center_step_ups WHERE user_id = $1 AND token_hash = $2 AND expires_at > clock_timestamp())",
     )
     .bind(user.user_id)
     .bind(token_hash)
@@ -187,7 +187,7 @@ pub(crate) async fn require_recent_step_up_using<
     .await?;
     if !verified {
         return Err(AppError::Forbidden(
-            "Active admin session is required for this action".to_string(),
+            "Recent authenticator verification is required for this action".to_string(),
         ));
     }
     Ok(())

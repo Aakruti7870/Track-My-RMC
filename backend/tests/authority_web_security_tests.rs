@@ -1067,6 +1067,12 @@ async fn plant_order_review_requires_step_up_and_records_customer_decision(db: P
     let admin_token = signed_in["token"].as_str().unwrap();
     let path = format!("/api/control-center/plant-order-requests/{request}/decision");
     let decision = json!({"outcome":"approve_quotation","note":"The plant is ready for the quotation request."});
+    assert_eq!(
+        call(&app, &path, Some(admin_token), Some(decision.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
     let hash = format!("{:x}", Sha256::digest(admin_token.as_bytes()));
     sqlx::query("INSERT INTO control_center_step_ups(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '5 minutes')")
         .bind(admin_id).bind(hash).execute(&db).await.unwrap();

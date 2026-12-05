@@ -1107,6 +1107,8 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     .unwrap();
     sqlx::query("INSERT INTO control_center_sessions(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 hour')")
         .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO control_center_step_ups(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '5 minutes')")
+        .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
     let assignments = serde_json::json!([{
         "staff_user_id":staff,"label":"Combined","planned_email":"","modules":["dispatch_queue","incidents","production_queue"],
         "actions":["incidents.acknowledge","production.start","production.batch","production.complete"],"operational_roles":["accountant","supervisor","operator"],
@@ -1227,7 +1229,10 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
     )
     .await
     .unwrap();
-    assert_eq!(preview["live_allocations"][0]["user_id"], serde_json::json!(staff));
+    assert_eq!(
+        preview["live_allocations"][0]["user_id"],
+        serde_json::json!(staff)
+    );
     assert_eq!(preview["live_allocations"][0]["default_role"], "accountant");
     assert!(preview.get("history").is_none());
     let issued = refresh::issue_after_auth(&app, staff, "accountant", "", None, 1)
@@ -1593,4 +1598,429 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
             .await
             .is_err()
     );
+}
+
+#[sqlx::test]
+async fn adaptive_inventory_fleet_and_dispatch_require_role_context_grant_and_atomic_checks(
+    db: PgPool,
+) {
+    use axum::http::header::AUTHORIZATION;
+    use trackmyrmc_backend::auth::{
+        account_sessions::header_session_jti, control_center::WebAdmin, refresh,
+    };
+    use trackmyrmc_backend::routes::{
+        business_routes::UpdateVehicleStatusPayload,
+        staff_adaptive_workspace as adaptive, staff_collections,
+        staff_routes::{self, AdaptiveInventoryAdjustPayload},
+    };
+
+    async fn insert_user(db: &PgPool, role: &str) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO users(phone,hashed_password,full_name,role) VALUES($1,'test','Collection Action Test',$2) RETURNING id",
+        )
+        .bind(&Uuid::new_v4().simple().to_string()[..16])
+        .bind(role)
+        .fetch_one(db)
+        .await
+        .unwrap()
+    }
+    async fn insert_plant(db: &PgPool, owner: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,state,pincode,contact_phone) \
+             VALUES($1,'Collection Plant',$2,0,0,'Test','Test','Test','0','0') RETURNING id",
+        )
+        .bind(owner)
+        .bind(Uuid::new_v4().simple().to_string())
+        .fetch_one(db)
+        .await
+        .unwrap()
+    }
+
+    let owner = insert_user(&db, "owner").await;
+    let admin_id = insert_user(&db, "central_admin").await;
+    let staff = insert_user(&db, "accountant").await;
+    let driver = insert_user(&db, "driver").await;
+    let customer = insert_user(&db, "customer").await;
+    let plant = insert_plant(&db, owner).await;
+    let other_plant = insert_plant(&db, owner).await;
+    sqlx::query("INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id) VALUES('CI','CI',19,73,'APPROVED',$1)")
+        .bind(plant)
+        .execute(&db)
+        .await
+        .unwrap();
+    for id in [owner, staff, admin_id] {
+        sqlx::query("INSERT INTO user_totp_credentials(user_id,secret_key,is_enabled) VALUES($1,'fixture-only',TRUE)")
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE users SET work_email_verified_at=clock_timestamp() WHERE id=$1")
+        .bind(staff)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plant_staff(plant_id,user_id,role,is_active) VALUES($1,$2,'accountant',TRUE)",
+    )
+    .bind(plant)
+    .bind(staff)
+    .execute(&db)
+    .await
+    .unwrap();
+    let permissions = vec![
+        "plant.view".to_string(),
+        "user.view".to_string(),
+        "plant_owners.manage".to_string(),
+    ];
+    let token_hash = "b".repeat(64);
+    sqlx::query(
+        "INSERT INTO control_center_access(user_id,approved,permissions) VALUES($1,TRUE,$2)",
+    )
+    .bind(admin_id)
+    .bind(&permissions)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO control_center_sessions(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 hour')")
+        .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO control_center_step_ups(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '5 minutes')")
+        .bind(admin_id).bind(&token_hash).execute(&db).await.unwrap();
+
+    let mat_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_materials(plant_id,name,material_type,unit,current_stock,minimum_stock) VALUES($1,'OPC 53','CEMENT','bags',100,20) RETURNING id",
+    )
+    .bind(plant)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let other_mat: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_materials(plant_id,name,material_type,unit,current_stock,minimum_stock) VALUES($1,'OPC 43','CEMENT','bags',50,10) RETURNING id",
+    )
+    .bind(other_plant)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let idle_tm: Uuid = sqlx::query_scalar(
+        "INSERT INTO transit_mixers(plant_id,registration_number,capacity_m3,driver_id,status) VALUES($1,'MH01AA1001',8,$2,'idle') RETURNING id",
+    )
+    .bind(plant)
+    .bind(driver)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let active_tm: Uuid = sqlx::query_scalar(
+        "INSERT INTO transit_mixers(plant_id,registration_number,capacity_m3,driver_id,status) VALUES($1,'MH01AA1002',8,$2,'idle') RETURNING id",
+    )
+    .bind(plant)
+    .bind(driver)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let site: Uuid = sqlx::query_scalar(
+        "INSERT INTO customer_sites(customer_id,name,address_line,city,state,pincode,latitude,longitude,contact_person,contact_phone) VALUES($1,'Site A','Line 1','Mumbai','MH','400001',19.0,72.8,'Cust','9876543210') RETURNING id",
+    )
+    .bind(customer)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let order: Uuid = sqlx::query_scalar(
+        "INSERT INTO orders(order_number,customer_id,plant_id,site_id,concrete_grade,total_quantity_m3,delivery_date,delivery_time_slot,total_amount,status,kyc_guard_required) VALUES('ORD-AD-1',$1,$2,$3,'M25',6,CURRENT_DATE,'AM',1,'produced',FALSE) RETURNING id",
+    )
+    .bind(customer)
+    .bind(plant)
+    .bind(site)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let load: Uuid = sqlx::query_scalar(
+        "INSERT INTO order_loads(order_id,load_number,quantity_m3,mixer_id,driver_id,status) VALUES($1,1,6,$2,$3,'ready_to_dispatch') RETURNING id",
+    )
+    .bind(order)
+    .bind(active_tm)
+    .bind(driver)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO challans(load_id,challan_number,plant_code,customer_name,site_address,concrete_grade,quantity_m3,mixer_number,driver_name) VALUES($1,'CH-AD-1','P1','Cust','Site','M25',6,'MH01AA1002','Driver')",
+    )
+    .bind(load)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO gate_passes(load_id,pass_number) VALUES($1,'GP-AD-1')")
+        .bind(load)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let assignments = serde_json::json!([{
+        "staff_user_id": staff,
+        "label": "Operations Combo",
+        "planned_email": "",
+        "modules": ["material_inventory", "fleet_availability", "dispatch_queue"],
+        "actions": ["inventory.adjust", "fleet.status", "dispatch.advance"],
+        "operational_roles": ["store_manager", "fleet_manager", "dispatcher"],
+        "default_operational_role": "store_manager"
+    }]);
+    sqlx::query("INSERT INTO plant_staff_workspace_drafts(plant_id,version,requested_mode,assignments,updated_by) VALUES($1,1,'MULTI_ROLE',$2,$3)")
+        .bind(plant).bind(assignments).bind(admin_id).execute(&db).await.unwrap();
+
+    let app = state(db.clone());
+    let bearer = |token: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        headers
+    };
+    let admin = WebAdmin {
+        user: user(admin_id, "central_admin"),
+        permissions,
+        token_hash,
+    };
+    let owner_session = refresh::issue_after_auth(&app, owner, "owner", "", None, 1)
+        .await
+        .unwrap();
+    let _ = adaptive::owner_decision(
+        State(app.clone()),
+        user(owner, "owner"),
+        Path(plant),
+        bearer(&owner_session.token),
+        Json(serde_json::from_value(serde_json::json!({"version":1,"approve":true,"reason":"Approve operational combo workspace"})).unwrap()),
+    )
+    .await
+    .unwrap();
+    let Json(activation) = adaptive::set_activation(
+        State(app.clone()),
+        admin,
+        Path(plant),
+        Json(serde_json::from_value(serde_json::json!({"version":1,"reason":"Activate approved operational combo","owner_authorized":true,"enabled":true})).unwrap()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(activation["effective_mode"], "MULTI_ROLE_ACTIONS");
+
+    let issued = refresh::issue_after_auth(&app, staff, "accountant", "", None, 1)
+        .await
+        .unwrap();
+    let headers = bearer(&issued.token);
+    let _ = header_session_jti(&headers, &app.config.jwt_secret, staff).unwrap();
+
+    // Default role is store_manager: inventory adjustment allowed, fleet & dispatch denied.
+    let inv_collection = staff_collections::get_adaptive_collection(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path("inventory".into()),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(
+        inv_collection["items"][0]["actions"][0]["key"],
+        "restock-material"
+    );
+
+    assert!(matches!(
+        staff_routes::adjust_adaptive_inventory(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(mat_id),
+            headers.clone(),
+            Json(AdaptiveInventoryAdjustPayload {
+                delta: Some(-5.0),
+                quantity_change: None,
+                amount: None,
+                note: Some("Negative deduction must be rejected".into()),
+                reason: None,
+            }),
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+    assert!(matches!(
+        staff_routes::adjust_adaptive_inventory(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(other_mat),
+            headers.clone(),
+            Json(AdaptiveInventoryAdjustPayload {
+                delta: Some(15.0),
+                quantity_change: None,
+                amount: None,
+                note: Some("Cross-plant inventory must fail".into()),
+                reason: None,
+            }),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    staff_routes::adjust_adaptive_inventory(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path(mat_id),
+        headers.clone(),
+        Json(AdaptiveInventoryAdjustPayload {
+            delta: Some(25.0),
+            quantity_change: None,
+            amount: None,
+            note: Some("Supplier challan delivery verified at plant".into()),
+            reason: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let new_stock: i64 =
+        sqlx::query_scalar("SELECT current_stock::bigint FROM plant_materials WHERE id=$1")
+            .bind(mat_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(new_stock, 125);
+    assert!(matches!(
+        staff_routes::update_adaptive_fleet_status(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(idle_tm),
+            headers.clone(),
+            Json(UpdateVehicleStatusPayload {
+                status: "maintenance".into()
+            }),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+
+    // Switch to fleet_manager: can toggle idle mixer, blocked if active load exists.
+    let _ = adaptive::switch_operational_role(
+        State(app.clone()),
+        user(staff, "accountant"),
+        headers.clone(),
+        Json(
+            serde_json::from_value(serde_json::json!({"version":1,"role":"fleet_manager"}))
+                .unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        staff_routes::update_adaptive_fleet_status(
+            State(app.clone()),
+            user(staff, "accountant"),
+            Path(active_tm),
+            headers.clone(),
+            Json(UpdateVehicleStatusPayload {
+                status: "maintenance".into()
+            }),
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    staff_routes::update_adaptive_fleet_status(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path(idle_tm),
+        headers.clone(),
+        Json(UpdateVehicleStatusPayload {
+            status: "maintenance".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM transit_mixers WHERE id=$1")
+            .bind(idle_tm)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        "maintenance"
+    );
+
+    // Switch to dispatcher: dispatches the ready order atomically.
+    let _ = adaptive::switch_operational_role(
+        State(app.clone()),
+        user(staff, "accountant"),
+        headers.clone(),
+        Json(serde_json::from_value(serde_json::json!({"version":1,"role":"dispatcher"})).unwrap()),
+    )
+    .await
+    .unwrap();
+    let dispatch_collection = staff_collections::get_adaptive_collection(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path("dispatch".into()),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(
+        dispatch_collection["items"][0]["actions"][0]["key"],
+        "dispatch-load"
+    );
+    staff_routes::dispatch_adaptive_order(
+        State(app.clone()),
+        user(staff, "accountant"),
+        Path(order),
+        headers.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM order_loads WHERE id=$1")
+            .bind(load)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        "dispatched"
+    );
+
+    // Changing explicit standard permissions triggers invalidation of the adaptive
+    // workspace so neither role switching nor inventory mutations can bypass it.
+    sqlx::query(
+        "INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_edit,can_create,can_export,can_approve,updated_by)
+         VALUES($1,$2,'material_inventory',TRUE,FALSE,FALSE,FALSE,FALSE,$3)",
+    )
+    .bind(plant)
+    .bind(staff)
+    .bind(owner)
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(matches!(
+        adaptive::switch_operational_role(
+            State(app.clone()),
+            user(staff, "accountant"),
+            headers.clone(),
+            Json(
+                serde_json::from_value(serde_json::json!({"version":1,"role":"store_manager"}))
+                    .unwrap(),
+            ),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        staff_routes::adjust_adaptive_inventory(
+            State(app),
+            user(staff, "accountant"),
+            Path(mat_id),
+            headers,
+            Json(AdaptiveInventoryAdjustPayload {
+                delta: Some(5.0),
+                quantity_change: None,
+                amount: None,
+                note: Some("Denied after explicit can_edit revocation".into()),
+                reason: None,
+            }),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    let dispatch_audited: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM audit_logs WHERE action='adaptive.dispatch.advance' AND resource_id=$1)",
+    )
+    .bind(load.to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(dispatch_audited);
 }

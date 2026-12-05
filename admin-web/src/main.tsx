@@ -12,7 +12,7 @@ import { MarketingVcfChannel } from './MarketingVcfChannel';
 import { AdminSecurity } from './AdminSecurity';
 import { BulkOnboarding } from './BulkOnboarding';
 import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
-import apiClient, { markCentralSignedOut, rememberCentralSession, restoreCentralSession, setAccessToken } from './api';
+import apiClient, { markCentralSignedOut, registerStepUpHandler, rememberCentralSession, restoreCentralSession, setAccessToken, type StepUpKind } from './api';
 
 function GooglePlantName({ requestId }: { requestId: string }) {
   const [name, setName] = useState<string>();
@@ -405,6 +405,57 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [serviceAssignees,setServiceAssignees]=useState<{id:string;name:string}[]>([]);
   const [serviceAssignment,setServiceAssignment]=useState<Record<string,string>>({});
   const [serviceReason,setServiceReason]=useState('');
+  const [stepUpPrompt,setStepUpPrompt]=useState<{kind:StepUpKind}|null>(null);
+  const [stepUpCode,setStepUpCode]=useState('');
+  const [stepUpBusy,setStepUpBusy]=useState(false);
+  const [stepUpError,setStepUpError]=useState('');
+  const stepUpPromiseRef=useRef<{promise:Promise<boolean>;resolve:(ok:boolean)=>void}|null>(null);
+
+  useEffect(()=>{
+    registerStepUpHandler((kind)=>{
+      if(stepUpPromiseRef.current)return stepUpPromiseRef.current.promise;
+      let resolveFn:(ok:boolean)=>void = ()=>{};
+      const promise=new Promise<boolean>(resolve=>{resolveFn=resolve;});
+      stepUpPromiseRef.current={promise,resolve:resolveFn};
+      setStepUpCode('');
+      setStepUpError('');
+      setStepUpPrompt({kind});
+      return promise;
+    });
+    return ()=>{
+      registerStepUpHandler(null);
+      if(stepUpPromiseRef.current){
+        stepUpPromiseRef.current.resolve(false);
+        stepUpPromiseRef.current=null;
+      }
+    };
+  },[]);
+
+  function finishStepUp(verified:boolean){
+    const pending=stepUpPromiseRef.current;
+    stepUpPromiseRef.current=null;
+    setStepUpPrompt(null);
+    setStepUpCode('');
+    setStepUpError('');
+    pending?.resolve(verified);
+  }
+
+  async function submitStepUp(event:React.FormEvent){
+    event.preventDefault();
+    if(!stepUpPrompt)return;
+    const clean=stepUpCode.replace(/\D/g,'').slice(0,6);
+    if(clean.length!==6){setStepUpError('Enter your 6-digit authenticator code.');return;}
+    setStepUpBusy(true);setStepUpError('');
+    try{
+      const endpoint=stepUpPrompt.kind==='authority' ? '/api/authority/auth/step-up' : '/api/control-center/step-up';
+      await apiClient.post(endpoint,{code:clean});
+      finishStepUp(true);
+    }catch(failure){
+      setStepUpError(errorMessage(failure));
+    }finally{
+      setStepUpBusy(false);
+    }
+  }
 
 
   useEffect(() => {
@@ -2676,6 +2727,32 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
           </div>
         )}
 
+        {stepUpPrompt && (
+          <div role="dialog" aria-modal="true" aria-labelledby="step-up-dialog-title"
+            style={{position:'fixed',inset:0,background:'rgba(10,16,28,0.65)',display:'flex',alignItems:'center',justifyContent:'center',padding:16,zIndex:1000}}>
+            <form onSubmit={submitStepUp}
+              style={{width:'100%',maxWidth:400,background:'var(--tm-surface,#ffffff)',color:'var(--tm-ink,#111827)',border:'1px solid var(--tm-border,#d1d5db)',borderRadius:12,padding:20,boxShadow:'0 16px 40px rgba(0,0,0,0.28)'}}>
+              <h2 id="step-up-dialog-title" style={{margin:'0 0 8px',fontSize:18}}>
+                {stepUpPrompt.kind==='authority' ? 'Verify Authority authenticator' : 'Confirm administrator MFA'}
+              </h2>
+              <p style={{margin:'0 0 12px',fontSize:13,color:'var(--tm-muted)'}}>
+                Enter a fresh 6-digit authenticator code to continue this privileged action. Your session remains valid for 5 minutes after verification.
+              </p>
+              <label htmlFor="step-up-mfa-code" style={{display:'block',fontSize:13,fontWeight:600}}>Step-up authenticator code</label>
+              <input id="step-up-mfa-code" type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="off" autoFocus
+                value={stepUpCode} onChange={e=>setStepUpCode(e.target.value)} disabled={stepUpBusy}
+                style={{...inputStyle,marginBottom:10}} />
+              {stepUpError && <p role="alert" style={{margin:'0 0 10px',fontSize:13,color:'var(--tm-error-text,#b91c1c)'}}>{stepUpError}</p>}
+              <div style={{display:'flex',gap:10,justifyContent:'flex-end'}}>
+                <button type="button" disabled={stepUpBusy} onClick={()=>finishStepUp(false)}
+                  style={{...buttonStyle,width:'auto',background:'transparent',color:'var(--tm-ink,#111827)',border:'1px solid var(--tm-border,#d1d5db)'}}>Cancel</button>
+                <button type="submit" disabled={stepUpBusy} style={{...buttonStyle,width:'auto'}}>
+                  {stepUpBusy ? 'Verifying…' : 'Verify and continue'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
 
       </section>
     </main>

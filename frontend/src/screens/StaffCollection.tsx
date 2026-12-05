@@ -156,6 +156,29 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
             }
           }
         }
+        if (kind === "inventory") {
+          const path = "/staff/adaptive-workspace/inventory/" + item.id + "/adjust";
+          if (item.actions?.some(action => action.key === "restock-material" && action.path === path)) {
+            actions.push({key:"restock-material", label:"Restock Material", style:"outline", input:"amount", sign:1, path});
+          }
+        }
+        if (kind === "fleet") {
+          const path = "/staff/adaptive-workspace/fleet/" + item.id + "/status";
+          for (const [key, label, status] of [
+            ["mark-maintenance", "Set Maintenance", "maintenance"],
+            ["mark-available", "Set Available", "idle"],
+          ] as const) {
+            if (item.actions?.some(action => action.key === key && action.path === path)) {
+              actions.push({key, label, style:"outline", path, body:{status}});
+            }
+          }
+        }
+        if (kind === "dispatch") {
+          const path = "/staff/adaptive-workspace/dispatch/" + item.id + "/dispatch";
+          if (item.actions?.some(action => action.key === "dispatch-load" && action.path === path)) {
+            actions.push({key:"dispatch-load", label:"Dispatch Load", style:"outline", path});
+          }
+        }
       }
       return { ...item, nav: null, actions };
     });
@@ -252,6 +275,9 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
     if (action.input === "amount") {
       const amt = Number(num);
       if (!amt || amt <= 0) return toast("Enter a valid amount", "error");
+      if (action.key === "restock-material" && text.trim().length < 10) {
+        return toast("Explain the restock reason in at least 10 characters", "error");
+      }
       return runPost(action.path, { delta: amt * (action.sign || 1), amount: amt, note: text.trim() || null });
     }
     return runPost(action.path, { reason: text.trim() || null });
@@ -323,7 +349,13 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
           ) : modal?.action?.input === "amount" ? (
             <>
               <Input label="Quantity" value={num} onChangeText={(t) => setNum(t.replace(/[^0-9.]/g, ""))} keyboardType="numeric" placeholder="0" />
-              <Input label="Note (optional)" value={text} onChangeText={setText} placeholder="e.g. supplier delivery" />
+              <Input
+                label={modal?.action?.key === "restock-material" ? "Reason (10–500 characters)" : "Note (optional)"}
+                value={text}
+                maxLength={500}
+                onChangeText={setText}
+                placeholder={modal?.action?.key === "restock-material" ? "Describe supplier receipt or restock" : "e.g. supplier delivery"}
+              />
             </>
           ) : (
             <Input label={modal?.action?.key === "acknowledge-incident" ? "Response note (10–500 characters)" : "Reason (optional)"}

@@ -96,6 +96,12 @@ async fn only_step_up_control_center_can_issue_and_revoke_plant_owner_access(db:
     let login =
         login_before_step_up(&router, "/api/admin/auth/verify-totp", &db, &email, &secret).await;
     let token = login["token"].as_str().unwrap();
+    assert_eq!(
+        request(&router, &path, Some(token), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
     let code = TotpEngine::compute_code(&secret, chrono::Utc::now().timestamp() as u64).unwrap();
     assert_eq!(
         request(
@@ -367,6 +373,17 @@ async fn support_staff_requires_recorded_web_mfa_grants_and_fresh_status_step_up
         public["case"]["latest_note"],
         "The application needs attention"
     );
+    assert_eq!(
+        request(
+            &router,
+            &format!("{staff_path}/status"),
+            Some(token),
+            Some(close.clone())
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
     let code = TotpEngine::compute_code(&secret, chrono::Utc::now().timestamp() as u64).unwrap();
     assert_eq!(
         request(
@@ -417,7 +434,7 @@ async fn support_staff_requires_recorded_web_mfa_grants_and_fresh_status_step_up
         1
     );
     sqlx::query(
-        "UPDATE control_center_sessions SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1",
+        "UPDATE control_center_step_ups SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1",
     )
     .bind(admin)
     .execute(&db)
@@ -633,6 +650,12 @@ async fn step_up_is_session_bound_expiring_and_logout_revokes_sessions(db: PgPoo
     let code = TotpEngine::compute_code(&secret, chrono::Utc::now().timestamp() as u64).unwrap();
     let payload = json!({"enabled":false,"reason":"isolated test reviewer switch"});
     assert_eq!(
+        request(&router, "/reviewer", Some(token), Some(payload.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
         request(&router, "/step-up", Some(token), Some(json!({"code":code})))
             .await
             .0,
@@ -662,11 +685,18 @@ async fn step_up_is_session_bound_expiring_and_logout_revokes_sessions(db: PgPoo
             .0,
         StatusCode::OK
     );
+    sqlx::query(
+        "UPDATE control_center_step_ups SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1",
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
     assert_eq!(
         request(&router, "/reviewer", Some(token), Some(payload))
             .await
             .0,
-        StatusCode::OK
+        StatusCode::FORBIDDEN
     );
     let code =
         TotpEngine::compute_code(&secret, (chrono::Utc::now().timestamp() + 30) as u64).unwrap();
@@ -1068,6 +1098,13 @@ async fn native_automation_global_policy_requires_explicit_grant_and_recent_mfa(
     .await
     .unwrap();
 
+    // A live Admin session without a fresh MFA step-up is still denied.
+    assert_eq!(
+        request(&router, policy_path, Some(token), Some(activate.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN,
+    );
     let code = TotpEngine::compute_code(&secret, chrono::Utc::now().timestamp() as u64).unwrap();
     assert_eq!(
         request(
@@ -1552,8 +1589,18 @@ async fn plant_master_search_and_owner_filter_preserve_permissions(db: PgPool) {
             "failure":"provider_reported_bounce"
         }])
     );
-    let retry_path = format!("/api/control-center/plants/{}/welcome/{listing}/email/retry", ids[0]);
-    let retry = |session| request(&router, &retry_path, Some(session), Some(json!({"attempts":1})));
+    let retry_path = format!(
+        "/api/control-center/plants/{}/welcome/{listing}/email/retry",
+        ids[0]
+    );
+    let retry = |session| {
+        request(
+            &router,
+            &retry_path,
+            Some(session),
+            Some(json!({"attempts":1})),
+        )
+    };
     assert_eq!(retry(token).await.0, StatusCode::FORBIDDEN);
     assert_eq!(retry(delivery_token).await.0, StatusCode::CONFLICT);
     sqlx::query("UPDATE plant_listing_requests SET applicant_email=$2 WHERE id=$1")
@@ -1565,7 +1612,10 @@ async fn plant_master_search_and_owner_filter_preserve_permissions(db: PgPool) {
     sqlx::query("UPDATE plant_owner_welcome_deliveries SET provider_id=NULL,last_error='provider_rejected',first_attempt_at=NOW() WHERE request_id=$1 AND channel='email'")
         .bind(listing).execute(&db).await.unwrap();
     let (_, detail) = request(&router, &welcome_detail, Some(delivery_token), None).await;
-    assert_eq!(detail["welcome_deliveries"][0]["retry_request_id"], json!(listing));
+    assert_eq!(
+        detail["welcome_deliveries"][0]["retry_request_id"],
+        json!(listing)
+    );
     let (one, two) = tokio::join!(retry(delivery_token), retry(delivery_token));
     let mut statuses = [one.0, two.0];
     statuses.sort();
@@ -1687,6 +1737,38 @@ async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
         "state":"Fixture State","pincode":"410206","reason":"Fixture owner authorization confirmed"
     });
     let payload = json!({"rows":[row, row, {"kind":"staff"}]});
+    assert_eq!(
+        request(&router, plants, Some(token), Some(payload.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let step_up_code =
+        TotpEngine::compute_code(&secret, chrono::Utc::now().timestamp() as u64).unwrap();
+    assert_eq!(
+        request(
+            &router,
+            "/api/admin/auth/step-up",
+            Some(token),
+            Some(json!({"code": step_up_code})),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let other_step_up_code =
+        TotpEngine::compute_code(&other_secret, chrono::Utc::now().timestamp() as u64).unwrap();
+    assert_eq!(
+        request(
+            &router,
+            "/api/admin/auth/step-up",
+            Some(other_token),
+            Some(json!({"code": other_step_up_code})),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     assert_eq!(
         request(&router, plants, Some(limited_token), Some(payload.clone()))
             .await
