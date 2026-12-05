@@ -1259,7 +1259,8 @@ async fn adaptive_activation_requires_current_owner_approval_and_revocation_is_f
         )
     };
     assert!(matches!(start(order).await, Err(AppError::Forbidden(_))));
-    switch(1, "operator").await.unwrap();
+    let Json(operator_context) = switch(1, "operator").await.unwrap();
+    assert_eq!(operator_context["active_operational_role"], "operator");
     assert!(matches!(
         start(outside_order).await,
         Err(AppError::Forbidden(_))
