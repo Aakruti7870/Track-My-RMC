@@ -1622,13 +1622,22 @@ async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
     assert_eq!(preview["rows"][0]["status"], "READY");
     assert_eq!(preview["rows"][1]["status"], "REJECTED");
     assert_eq!(preview["rows"][2]["status"], "REJECTED");
-    for table in ["rmc_plants", "plant_owner_welcome_deliveries"] {
-        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(&db)
-            .await
-            .unwrap();
-        assert_eq!(count, 0);
-    }
+    let (plant_exists, owner_exists, welcome_exists): (bool, bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM rmc_plants WHERE name=$1),
+                EXISTS(SELECT 1 FROM users WHERE email=$2),
+                EXISTS(SELECT 1 FROM plant_owner_welcome_deliveries w
+                       JOIN plant_listing_requests r ON r.id=w.request_id
+                       WHERE r.applicant_email=$2)",
+    )
+    .bind("Bulk plant fixture")
+    .bind("import-owner@example.invalid")
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        (plant_exists, owner_exists, welcome_exists),
+        (false, false, false)
+    );
     let path = format!("{plants}/{}", preview["id"].as_str().unwrap());
     assert_eq!(
         request(&router, &path, Some(other_token), None).await.0,
