@@ -453,7 +453,8 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/master/plants/:plant_id/profile",
             get(master_data_routes::get_plant_profile)
-                .post(master_data_routes::update_plant_profile),
+                .post(master_data_routes::update_plant_profile)
+                .put(master_data_routes::update_plant_profile),
         )
         .route(
             "/api/master/plants/:plant_id/rate-cards",

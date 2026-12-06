@@ -29,7 +29,7 @@ async fn get_staff_plant_ids(
         }
     }
     let rows =
-        sqlx::query("SELECT plant_id FROM plant_staff WHERE user_id = $1 AND is_active = TRUE")
+        sqlx::query("SELECT plant_id FROM plant_staff WHERE user_id = $1 AND is_active = TRUE AND removed_at IS NULL AND employment_status = 'ACTIVE'")
             .bind(auth_user.user_id)
             .fetch_all(&state.db)
             .await?;
@@ -52,8 +52,7 @@ pub async fn list_employees(
         &["owner", "plant_owner", "accountant", "supervisor", "admin"],
     )?;
     let plant_ids = get_staff_plant_ids(&state, &auth_user).await?;
-    let can_edit =
-        auth_user.role == "owner" || auth_user.role == "plant_owner" || auth_user.role == "admin";
+    let can_edit = auth_user.role == "owner" || auth_user.role == "plant_owner";
 
     let mut plants_json = Vec::new();
     for plant_id in plant_ids {
@@ -64,7 +63,7 @@ pub async fn list_employees(
             if auth_user.role == "supervisor" {
                 "workforce"
             } else {
-                "payroll"
+                "employee_master"
             },
             super::staff_module_permissions::Action::View,
         )
@@ -227,7 +226,14 @@ pub async fn update_employee_profile(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
 
-    ensure_employee_access(&state, &auth_user, plant_id, user_id).await?;
+    ensure_employee_access(
+        &state,
+        &auth_user,
+        plant_id,
+        user_id,
+        super::staff_module_permissions::Action::Edit,
+    )
+    .await?;
     let join_dt = payload
         .join_date
         .as_deref()
@@ -237,6 +243,7 @@ pub async fn update_employee_profile(
         .map(|v| json!(v))
         .unwrap_or_else(|| json!([]));
 
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         r#"
         INSERT INTO employee_hr_profiles (
@@ -279,8 +286,17 @@ pub async fn update_employee_profile(
     .bind(payload.emergency_contact_name)
     .bind(payload.emergency_contact_phone)
     .bind(docs)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,'hr.employee_profile.update','plant_staff',$2,$3)",
+    )
+    .bind(auth_user.user_id)
+    .bind(user_id.to_string())
+    .bind(json!({"plant_id": plant_id, "actor_role": auth_user.role}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
 
     Ok(Json(
         json!({ "success": true, "message": "Employee profile saved" }),
@@ -310,7 +326,14 @@ pub async fn update_employee_salary(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
 
-    ensure_employee_access(&state, &auth_user, plant_id, user_id).await?;
+    ensure_employee_access(
+        &state,
+        &auth_user,
+        plant_id,
+        user_id,
+        super::staff_module_permissions::Action::Edit,
+    )
+    .await?;
     let eff_dt = payload
         .effective_from
         .as_deref()
@@ -326,10 +349,19 @@ pub async fn update_employee_salary(
     let esi = payload.employee_esi.unwrap_or(0.0);
     let pt = payload.professional_tax.unwrap_or(0.0);
     let tds = payload.tds.unwrap_or(0.0);
+    if ![basic, hra, other, ot, fix, pf, esi, pt, tds]
+        .iter()
+        .all(|v| v.is_finite() && *v >= 0.0 && *v <= 10_000_000.0)
+    {
+        return Err(AppError::BadRequest(
+            "Salary components must be finite non-negative numbers".into(),
+        ));
+    }
 
     let allow_total = hra + other;
     let deduct_total = fix + pf + esi + pt + tds;
 
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         r#"
         INSERT INTO employee_salary_profiles (
@@ -368,8 +400,17 @@ pub async fn update_employee_salary(
     .bind(pt)
     .bind(tds)
     .bind(deduct_total)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,'hr.salary_structure.update','plant_staff',$2,$3)",
+    )
+    .bind(auth_user.user_id)
+    .bind(user_id.to_string())
+    .bind(json!({"plant_id": plant_id, "actor_role": auth_user.role}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
 
     Ok(Json(
         json!({ "success": true, "message": "Salary structure saved" }),
@@ -383,7 +424,14 @@ pub async fn get_salary_suggestion(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "accountant", "admin"])?;
 
-    ensure_employee_access(&state, &auth_user, plant_id, user_id).await?;
+    ensure_employee_access(
+        &state,
+        &auth_user,
+        plant_id,
+        user_id,
+        super::staff_module_permissions::Action::View,
+    )
+    .await?;
     let salary = sqlx::query(
         "SELECT basic_amount, allowances, deductions FROM employee_salary_profiles WHERE plant_id = $1 AND user_id = $2",
     )
@@ -448,7 +496,14 @@ pub async fn get_employee_hr_profile(
         &["owner", "plant_owner", "accountant", "supervisor", "admin"],
     )?;
 
-    ensure_employee_access(&state, &auth_user, plant_id, user_id).await?;
+    ensure_employee_access(
+        &state,
+        &auth_user,
+        plant_id,
+        user_id,
+        super::staff_module_permissions::Action::View,
+    )
+    .await?;
     let hr_row = sqlx::query(
         r#"
         SELECT u.full_name, u.email, u.phone, ps.role,
@@ -546,6 +601,7 @@ async fn ensure_employee_access(
     user: &AuthUser,
     plant: Uuid,
     employee: Uuid,
+    action: super::staff_module_permissions::Action,
 ) -> Result<(), AppError> {
     super::business_routes::ensure_plant_staff_or_owner(state, user, plant).await?;
     super::staff_module_permissions::require(
@@ -555,9 +611,9 @@ async fn ensure_employee_access(
         if user.role == "supervisor" {
             "workforce"
         } else {
-            "payroll"
+            "employee_master"
         },
-        super::staff_module_permissions::Action::View,
+        action,
     )
     .await?;
     let exists: bool = sqlx::query_scalar(

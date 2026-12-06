@@ -667,7 +667,18 @@ async fn order_challans(
             .ok_or_else(|| AppError::NotFound("Order not found".into()))?;
 
     if user.role != "customer" || customer != user.user_id {
-        check_role(user, &["admin", "owner", "plant_owner"])?;
+        check_role(
+            user,
+            &[
+                "admin",
+                "owner",
+                "plant_owner",
+                "dispatcher",
+                "operator",
+                "supervisor",
+                "quality_engineer",
+            ],
+        )?;
         super::staff_module_permissions::require(
             state,
             user,

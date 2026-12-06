@@ -44,7 +44,7 @@ export default function ChallanScreen() {
   const { id, loadId } = useLocalSearchParams<{ id: string; loadId?: string }>();
 
   const [selected, setSelected] = React.useState<string>();
-  const base = ["plant_owner", "owner", "admin"].includes(user?.role ?? "") ? "/owner/orders/" : "/customer/orders/";
+  const base = ["plant_owner", "owner", "admin", "dispatcher", "operator", "supervisor", "quality_engineer"].includes(user?.role ?? "") ? "/owner/orders/" : "/customer/orders/";
   const { data, loading, error, reload } = useGet<{ challan: Challan; challans: Challan[] }>(
     id ? base + encodeURIComponent(id) + "/challan" + (loadId ? "/" + encodeURIComponent(loadId) : "") : null,
   );

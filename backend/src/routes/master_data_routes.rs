@@ -143,11 +143,29 @@ pub async fn update_plant_profile(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin", "accountant"])?;
     ensure_plant_staff_or_owner(&state, &auth_user, plant_id).await?;
+    if auth_user.role == "accountant" {
+        super::staff_module_permissions::require(
+            &state,
+            &auth_user,
+            plant_id,
+            "rate_cards",
+            super::staff_module_permissions::Action::View,
+        )
+        .await?;
+    }
+    let legal_name = payload.legal_name.trim();
+    let billing_address = payload.billing_address.trim();
+    if legal_name.is_empty() || billing_address.is_empty() {
+        return Err(AppError::BadRequest(
+            "Legal name and billing address are required".into(),
+        ));
+    }
 
     let inv_pfx = payload.invoice_prefix.as_deref().unwrap_or("INV");
     let ch_pfx = payload.challan_prefix.as_deref().unwrap_or("CH");
     let qt_pfx = payload.quotation_prefix.as_deref().unwrap_or("QT");
 
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         r#"
         INSERT INTO plant_profiles (
@@ -178,11 +196,11 @@ pub async fn update_plant_profile(
         "#,
     )
     .bind(plant_id)
-    .bind(&payload.legal_name)
+    .bind(legal_name)
     .bind(&payload.trade_name)
     .bind(&payload.gstin)
     .bind(&payload.pan)
-    .bind(&payload.billing_address)
+    .bind(billing_address)
     .bind(&payload.state)
     .bind(&payload.state_code)
     .bind(&payload.contact_phone)
@@ -194,8 +212,17 @@ pub async fn update_plant_profile(
     .bind(ch_pfx)
     .bind(qt_pfx)
     .bind(&payload.terms_and_conditions)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,'plant_profile.update','plant',$2,$3)",
+    )
+    .bind(auth_user.user_id)
+    .bind(plant_id.to_string())
+    .bind(json!({"actor_role": auth_user.role, "legal_name": legal_name}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
 
     Ok(Json(
         json!({ "success": true, "message": "Profile updated successfully" }),

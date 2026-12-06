@@ -6,6 +6,14 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import {
+  buildExpoEnv,
+  cleanupChildren,
+  isDiagnosticLine,
+  positiveTimeoutMs,
+  ready,
+  sanitizeFailureMessage,
+} from './lib/mobile-roles-harness.mjs';
 
 // The real Expo UI, Rust router and disposable PostgreSQL database are used.
 // Only delivery is replaced. All transient codes remain in process memory;
@@ -98,7 +106,7 @@ function start(command, args, options = {}) {
     const lines = partial.split('\n');
     partial = lines.pop().slice(-1024);
     for (const line of lines) {
-      if (/^CI-FIXTURE: [a-z0-9=_ -]+$/i.test(line.trim())) startupDiagnostics.push(line.trim());
+      if (isDiagnosticLine(line)) startupDiagnostics.push(line.trim());
     }
   });
   child.on('error', error => {
@@ -107,32 +115,6 @@ function start(command, args, options = {}) {
   });
   children.push(child);
   return child;
-}
-function positiveTimeoutMs(value, fallback) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 5000 ? parsed : fallback;
-}
-async function ready(url, child, { label = 'fixture', requestTimeoutMs = 5000, deadlineMs = 180000 } = {}) {
-  const startedAt = Date.now();
-  const deadline = startedAt + deadlineMs;
-  let lastStatus = 'unreachable';
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`${label} stopped unexpectedly (code=${child.exitCode}, signal=${child.signalCode})`);
-    }
-    const remainingMs = deadline - Date.now();
-    const timeoutMs = Math.max(1000, Math.min(requestTimeoutMs, remainingMs));
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-      if (response.ok) return;
-      lastStatus = `HTTP ${response.status}`;
-    } catch (error) {
-      lastStatus = error?.cause?.code || error?.name || 'request_error';
-    }
-    const retryWaitMs = Math.min(1000, Math.max(0, deadline - Date.now()));
-    if (retryWaitMs > 0) await new Promise(resolve => setTimeout(resolve, retryWaitMs));
-  }
-  throw new Error(`${label} startup deadline exceeded (${lastStatus})`);
 }
 let browser;
 let activeRole = 'startup', phase = 'fixture';
@@ -152,19 +134,7 @@ try {
     deadlineMs: positiveTimeoutMs(process.env.FIXTURE_STARTUP_TIMEOUT_MS, 180000),
   });
   phase = 'Expo startup';
-  const expoEnv = {
-    PATH: process.env.PATH,
-    HOME: process.env.HOME,
-    TMPDIR: process.env.TMPDIR,
-    CI: 'true',
-    EXPO_OFFLINE: '1',
-    EXPO_NO_TELEMETRY: '1',
-    EXPO_PUBLIC_BACKEND_URL: 'http://127.0.0.1:8301',
-    EXPO_PUBLIC_CROSS_ORIGIN_COOKIES: 'true',
-  };
-  if (process.env.__UNSAFE_EXPO_HOME_DIRECTORY) {
-    expoEnv.__UNSAFE_EXPO_HOME_DIRECTORY = process.env.__UNSAFE_EXPO_HOME_DIRECTORY;
-  }
+  const expoEnv = buildExpoEnv(process.env, 'http://127.0.0.1:8301');
   const web = start(process.execPath, ['node_modules/expo/bin/cli', 'start', '--web', '--localhost', '--port', '8081', '--max-workers', '2'], {
     cwd: fileURLToPath(new URL('../../frontend/', import.meta.url)),
     env: expoEnv,
@@ -834,7 +804,7 @@ try {
 } catch (error) {
   // Playwright errors can contain fill values. Never print the original error.
   console.error(`FAIL: synthetic mobile browser role=${activeRole} phase=${phase}. No credential-bearing diagnostics retained.`);
-  const safeFailure = String(error?.message).includes('strict mode violation') ? 'Ambiguous locator' : String(error?.message).includes('Timeout') ? 'Timeout' : 'Assertion or runtime failure';
+  const safeFailure = sanitizeFailureMessage(error);
   console.error(`Failure category: ${safeFailure}`);
   for (const diagnostic of safeDiagnostics) console.error(diagnostic);
   console.error(`Completed API paths: ${[...safeSuccessfulPaths].join(', ')}`);
@@ -845,16 +815,7 @@ try {
   process.exitCode = 1;
 } finally {
   await browser?.close();
-  for (const child of children.reverse()) {
-    if (child.exitCode === null && child.signalCode === null && child.pid) {
-      try {
-        if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM');
-        else child.kill('SIGTERM');
-      } catch {
-        try { child.kill('SIGTERM'); } catch {}
-      }
-    }
-  }
+  await cleanupChildren(children);
   deliveries.clear();
   authenticators.clear();
   await new Promise(resolve => sink.close(resolve));
