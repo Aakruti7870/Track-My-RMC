@@ -8,6 +8,19 @@ import { radius } from "@/src/theme/tokens";
 const MAPS_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_KEY || "";
 
 type LatLng = { lat: number; lng: number };
+function serializeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+function sameWindowOrigin(): string {
+  if (typeof window === "undefined") return "";
+  const origin = window.origin;
+  return typeof origin === "string" && origin !== "null" ? origin : "";
+}
 
 /**
  * Live Google map for delivery tracking. Renders a real map (mixer marker,
@@ -36,37 +49,41 @@ export function LiveMap({
   const payload = useMemo(() => ({kind:"tracking-update",destination,mixer,origin,polyline}),[destination,mixer,origin,polyline]);
   const latest = useRef(payload);
   latest.current=payload;
+  const targetOrigin = sameWindowOrigin();
   const updateMap = () => {
-    frame.current?.contentWindow?.postMessage(latest.current,"*");
-    native.current?.injectJavaScript(`window.updateTracking && window.updateTracking(${JSON.stringify(latest.current).replace(/</g,"\\u003c")});true;`);
+    if (targetOrigin) frame.current?.contentWindow?.postMessage(latest.current, targetOrigin);
+    native.current?.injectJavaScript(`window.updateTracking && window.updateTracking(${serializeInlineJson(latest.current)});true;`);
   };
   useEffect(() => {
-    frame.current?.contentWindow?.postMessage(payload,"*");
-    native.current?.injectJavaScript(`window.updateTracking && window.updateTracking(${JSON.stringify(payload).replace(/</g,"\\u003c")});true;`);
-  },[payload]);
+    if (targetOrigin) frame.current?.contentWindow?.postMessage(payload, targetOrigin);
+    native.current?.injectJavaScript(`window.updateTracking && window.updateTracking(${serializeInlineJson(payload)});true;`);
+  },[payload, targetOrigin]);
 
   const html = useMemo(() => {
     if (!canRender) return "";
-    const initial = JSON.stringify(latest.current).replace(/</g,"\\u003c");
+    const initial = serializeInlineJson(latest.current);
+    const parentOrigin = serializeInlineJson(targetOrigin);
     return `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>html,body,#map{height:100%;margin:0;padding:0;background:#eee}</style></head>
 <body><div id="map"></div><script>
-var map,siteMarker,mixerMarker,plantMarker,line,lastPoly,fit=false,lastRouteAt=0,routeBusy=false,latest=${initial};
+var map,siteMarker,mixerMarker,plantMarker,line,lastPoly,fit=false,lastRouteAt=0,routeBusy=false,latest=${initial},expectedOrigin=${parentOrigin};
+function validPoint(p){return p&&typeof p.lat==='number'&&Number.isFinite(p.lat)&&typeof p.lng==='number'&&Number.isFinite(p.lng)}
 window.updateTracking=function(data){
+ if(!data||typeof data!=='object')return;
  latest=data;if(!map)return;
- if(data.destination){if(!siteMarker)siteMarker=new google.maps.Marker({map:map,title:'Delivery site'});siteMarker.setPosition(data.destination)}
- if(data.mixer){if(!mixerMarker)mixerMarker=new google.maps.Marker({map:map,title:'Transit mixer'});mixerMarker.setPosition(data.mixer);mixerMarker.setMap(map)}else if(mixerMarker)mixerMarker.setMap(null);
- if(data.origin){if(!plantMarker)plantMarker=new google.maps.Marker({map:map,title:'Origin plant'});plantMarker.setPosition(data.origin);plantMarker.setMap(map)}else if(plantMarker)plantMarker.setMap(null);
- if(data.polyline!==lastPoly){lastPoly=data.polyline;if(line)line.setMap(null);if(lastPoly&&google.maps.geometry)line=new google.maps.Polyline({path:google.maps.geometry.encoding.decodePath(lastPoly),map:map,strokeColor:'#F18A20',strokeWeight:5})}
- if(data.mixer&&data.destination&&!data.polyline&&!routeBusy&&Date.now()-lastRouteAt>60000){
+ if(validPoint(data.destination)){if(!siteMarker)siteMarker=new google.maps.Marker({map:map,title:'Delivery site'});siteMarker.setPosition({lat:data.destination.lat,lng:data.destination.lng})}
+ if(validPoint(data.mixer)){if(!mixerMarker)mixerMarker=new google.maps.Marker({map:map,title:'Transit mixer'});mixerMarker.setPosition({lat:data.mixer.lat,lng:data.mixer.lng});mixerMarker.setMap(map)}else if(mixerMarker)mixerMarker.setMap(null);
+ if(validPoint(data.origin)){if(!plantMarker)plantMarker=new google.maps.Marker({map:map,title:'Origin plant'});plantMarker.setPosition({lat:data.origin.lat,lng:data.origin.lng});plantMarker.setMap(map)}else if(plantMarker)plantMarker.setMap(null);
+ if(typeof data.polyline==='string'&&data.polyline!==lastPoly){lastPoly=data.polyline;if(line)line.setMap(null);if(lastPoly&&google.maps.geometry)line=new google.maps.Polyline({path:google.maps.geometry.encoding.decodePath(lastPoly),map:map,strokeColor:'#F18A20',strokeWeight:5})}else if(!data.polyline&&line){lastPoly=null;line.setMap(null)}
+ if(validPoint(data.mixer)&&validPoint(data.destination)&&!data.polyline&&!routeBusy&&Date.now()-lastRouteAt>60000){
   routeBusy=true;lastRouteAt=Date.now();
-  new google.maps.DirectionsService().route({origin:data.mixer,destination:data.destination,travelMode:'DRIVING'},function(result,status){
+  new google.maps.DirectionsService().route({origin:{lat:data.mixer.lat,lng:data.mixer.lng},destination:{lat:data.destination.lat,lng:data.destination.lng},travelMode:'DRIVING'},function(result,status){
     routeBusy=false;if(status==='OK'&&result.routes[0]){if(line)line.setMap(null);line=new google.maps.Polyline({path:result.routes[0].overview_path,map:map,strokeColor:'#F18A20',strokeWeight:5});}
   });
  }
- if(!fit&&data.destination){var bounds=new google.maps.LatLngBounds();bounds.extend(data.destination);if(data.origin)bounds.extend(data.origin);if(data.mixer)bounds.extend(data.mixer);map.fitBounds(bounds,50);fit=true;}
+ if(!fit&&validPoint(data.destination)){var bounds=new google.maps.LatLngBounds();bounds.extend({lat:data.destination.lat,lng:data.destination.lng});if(validPoint(data.origin))bounds.extend({lat:data.origin.lat,lng:data.origin.lng});if(validPoint(data.mixer))bounds.extend({lat:data.mixer.lat,lng:data.mixer.lng});map.fitBounds(bounds,50);fit=true;}
 };
-window.addEventListener('message',function(event){if(event.source===parent&&event.data.kind==='tracking-update')window.updateTracking(event.data)});
+window.addEventListener('message',function(event){if(event.source===window.parent&&(!expectedOrigin||event.origin===expectedOrigin)&&event.data&&typeof event.data==='object'&&event.data.kind==='tracking-update')window.updateTracking(event.data)});
 function init(){
  map=new google.maps.Map(document.getElementById('map'),{center:latest.destination,zoom:13,gestureHandling:'cooperative'});
  window.updateTracking(latest);
@@ -77,7 +94,7 @@ setTimeout(function(){if(!map)mapFailed()},15000);
 </script>
 <script async onerror="mapFailed()" src="https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(MAPS_KEY)}&libraries=geometry&loading=async&callback=init"></script>
 </body></html>`;
-  }, [canRender]);
+  }, [canRender, targetOrigin]);
   const source = useMemo(() => ({html}),[html]);
 
   if (!canRender) {

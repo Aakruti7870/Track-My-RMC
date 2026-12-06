@@ -20,11 +20,11 @@
 | Frontend (`frontend`) quality & E2E gates | **PASS** | `typecheck`, `expo lint` (0 errors), `expo-doctor`, static `check:*`, `17` unit tests, `9` Playwright browser suites |
 | Admin Web (`admin-web`) quality & E2E gates | **PASS** | Vite production `build`, `test:qr`, `test:browser` isolation suite, `9/9` harness unit tests (`node --test`) |
 | Infrastructure & security unit suites (`ops`) | **PASS** | `ops/tests` (`121` passed) & `ops/security` (`9` passed) |
-| Semgrep static security scan | **PASS** | Rules rev `a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2`: `0` blocking findings; all `29` review findings (`11` Rust, `15` JS/TS, `3` Actions) verified safe |
-| OWASP ZAP 2.17.1 local DAST | **PASS (Dev Env Advisories Only)** | Local Rust API + Admin Web + Expo Web static bundle: `High: 0`, `Medium: 2`, `Low: 5`, `Informational: 3` (`285` instances; header findings reflect direct loopback dev servers without Nginx/Cloudflare edge) |
-| Gitleaks & Trivy IAC scans | **PASS** | Gitleaks (`HEAD` + `1,539` git commits): `0` leaks; Trivy + `verify-isolation.mjs`: `0` HIGH/CRITICAL misconfigurations |
-| Cargo & npm dependency audits | **PASS (Documented Exceptions)** | `cargo-audit`: `PASS_WITH_DOCUMENTED_OPTIONAL_RISK` (only unselected optional `rsa@0.9.10`); `admin-web` npm audit: `0` vulns; `frontend` npm audit: `0` Critical, `0` High (`check-dependency-safety.cjs` PASS) |
-| Android native build, ABI alignment & MobSFScan | **PASS (Unsigned Build)** | Unsigned AAB (`d29e795cd583...`) & APK (`e437639eac76...`) built (`702 actionable tasks`); `46` `.so` libs verified for 16 KiB ELF alignment; merged manifest verified; MobSFScan `ERROR`s confirmed prebuild-only `targetSdkVersion` false positives |
+| Semgrep static security scan | **PASS** | Rules rev `a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2`: `0` blocking findings (`28` review findings: `11` Rust, `14` JS/TS, `3` Actions after eliminating both `LiveMap.tsx` wildcard `postMessage` hits) |
+| OWASP ZAP 2.17.1 local DAST | **PASS (Dev Env Advisories Only)** | Local Rust API + Admin Web + Expo Web static bundle: `High: 0`, `Medium: 2`, `Low: 5`, `Informational: 3` (`285` instances); production Nginx headers & `server_tokens off` verified in `ops/aws-deploy-ec2.sh` + `ops/tests/test_public_security_headers.py` |
+| Gitleaks & Trivy IAC scans | **PASS** | Gitleaks (`HEAD` + git history): `0` leaks; Trivy + `verify-isolation.mjs`: `0` HIGH/CRITICAL misconfigurations |
+| Cargo & npm dependency audits | **PASS (Documented Exceptions)** | `cargo-audit`: `PASS_WITH_DOCUMENTED_OPTIONAL_RISK` (`RUSTSEC-2023-0071` unselected `rsa`); `admin-web` npm: `0` vulns; `frontend` npm: `0` Critical, `0` High (`glob`/`minimatch` build/dev-only advisories) |
+| Android native build, ABI alignment & MobSF | **PASS (Unsigned); Full MobSF Not Available** | Unsigned AAB/APK built, `bundletool` + `zipalign -c -P 16` + 16 KiB ELF alignment + compiled manifest verified, `mobsfscan` source findings triaged; full compiled-artifact MobSF server not locally available (Docker daemon stopped/no image) |
 
 ---
 
@@ -74,12 +74,12 @@ Across the 20 modules defined in `staff_module_permissions::ALL_KEYS` (`dispatch
 
 ## 4. Static & Dynamic Security Disposition
 
-### 4.1 Semgrep CE 1.188.0 (`0` Blocking Findings; All `29` Review Findings Disposed Safe)
+### 4.1 Semgrep CE 1.188.0 (`0` Blocking Findings; All `28` Review Findings Disposed Safe)
 Pinned rule revision: `a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2`.
 
 | Group / Rule ID | File & Line | Severity | Disposition & Technical Rationale |
 |---|---|---|---|
-| **Rust (`13` rules, `170/170` targets — `11` review findings)** | | | |
+| **Rust (`13` rules, `172/172` targets — `11` review findings)** | | | |
 | `rust.lang.security.args.args` | `backend/src/main.rs:19` | INFO | CLI entrypoint reads trusted startup arguments only (`std::env::args`); no untrusted command execution. |
 | `trackmyrmc-rust-dynamic-sqlx` | `backend/src/routes/control_center_routes.rs:800` | WARNING | Parameterized static SQLx query fragment (`$N` bound arguments; no user string interpolation). |
 | `trackmyrmc-rust-dynamic-sqlx` | `backend/src/routes/control_center_routes.rs:810` | WARNING | Parameterized static SQLx query fragment (`$N` bound arguments). |
@@ -91,10 +91,11 @@ Pinned rule revision: `a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2`.
 | `trackmyrmc-rust-dynamic-sqlx` | `backend/src/routes/staff_collections.rs:547` | WARNING | Parameterized static SQLx query fragment (`$N` bound arguments). |
 | `trackmyrmc-rust-dynamic-sqlx` | `backend/src/routes/staff_workspace_drafts.rs:193` | WARNING | Parameterized static SQLx query fragment (`$N` bound arguments). |
 | `trackmyrmc-rust-dynamic-sqlx` | `backend/tests/rmc_rfq_flow_tests.rs:162` | WARNING | Integration test fixture helper using bound query parameters. |
-| **JS/TS (`188` rules, `327/327` targets — `15` review findings)** | | | |
+| **JS/TS (`188` rules, `330/330` targets — `14` review findings)** | | | |
 | `javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp` | `admin-web/scripts/test-workspace-isolation.mjs:182` | WARNING | Verification script constructing anchored static pattern regex for isolation test assertions. |
-| `javascript.lang.security.audit.detect-redos.detect-redos` | `frontend/app/dealer-enquiry.tsx:82` | WARNING | Bounded input validation pattern without nested unbounded backtracking under tested strings. |
-| `javascript.lang.security.html-in-template-string.html-in-template-string` | `frontend/app/invoice-editor.tsx:166` | WARNING | Printable invoice HTML template populated with structured domain fields inside internal invoice generator. |
+| `javascript.lang.security.audit.detect-redos.detect-redos` | `frontend/app/dealer-enquiry.tsx:82` | WARNING | Bounded input validation pattern (`domainPattern`) without nested unbounded backtracking under tested strings. |
+| `javascript.lang.security.html-in-template-string.html-in-template-string` | `frontend/app/invoice-editor.tsx:167` | WARNING | Print CSS injection constrained to static allowlisted scale factor (`PRINT_SCALE_FACTORS`: `1`, `0.9`, `0.8`) and doctype-checked server HTML escaped via `invoice_print.rs::esc`. |
+| `javascript.lang.security.html-in-template-string.html-in-template-string` | `frontend/app/invoice-editor.tsx:169` | WARNING | Inserts validated print CSS tag before `</head>` on server-escaped HTML (`invoice_print.rs`); preview iframe uses `sandbox="allow-modals"`, popup window clears `win.opener = null`. |
 | `javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal` | `frontend/plugins/with-play-store-compatibility.js:63` | WARNING | Expo config plugin build-time path resolution under `config.modRequest.platformProjectRoot`. |
 | `javascript.lang.security.audit.detect-non-literal-fs-filename.detect-non-literal-fs-filename` | `frontend/plugins/with-play-store-compatibility.js:70` | WARNING | Expo build-time static XML resource write (`network_security_config.xml`). |
 | `javascript.lang.security.audit.detect-non-literal-fs-filename.detect-non-literal-fs-filename` | `frontend/plugins/with-play-store-compatibility.js:72` | WARNING | Expo build-time static XML resource write using internal plugin path. |
@@ -102,9 +103,7 @@ Pinned rule revision: `a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2`.
 | `javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp` | `frontend/scripts/cmd-guard/vendor/wildcard-match.js:164` *(x2)* | WARNING | Vendored CI/dev command-guard glob matcher (`domainPattern` / escaped wildcards); build/tooling script only. |
 | `javascript.lang.security.audit.unsafe-dynamic-method.unsafe-dynamic-method` | `frontend/scripts/test-login-browser.cjs:27` | WARNING | Playwright browser test script invoking Playwright helper lookup; test-only code. |
 | `javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp` | `frontend/scripts/test-theme-legibility.cjs:20` | WARNING | Automated contrast/legibility test script helper; test-only code. |
-| `javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration` | `frontend/src/components/LiveMap.tsx:40` | WARNING | Sandboxed `srcDoc` `null`-origin iframe bridge; target origin `"*"` is required for opaque `null` origins and only non-sensitive map coordinates/markers cross the boundary. |
-| `javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration` | `frontend/src/components/LiveMap.tsx:44` | WARNING | Same sandboxed `srcDoc` `null`-origin map WebView message channel. |
-| `javascript.lang.security.html-in-template-string.html-in-template-string` | `frontend/src/components/LiveMap.tsx:51` | WARNING | Leaflet map `srcDoc` HTML template escapes `<` sequences before embedding map initialization script. |
+| `javascript.lang.security.html-in-template-string.html-in-template-string` | `frontend/src/components/LiveMap.tsx:66` | WARNING | Leaflet/Google Maps `srcDoc` HTML template escapes `<`, `>`, `&`, `\u2028`, `\u2029` (`serializeInlineJson`), validates `event.source === window.parent && event.origin === expectedOrigin` and finite numeric coordinates; wildcard `postMessage(..., "*")` removed. |
 | `javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring` | `frontend/src/utils/storage/storage-base.ts:22` | INFO | Fixed internal diagnostic warning prefix formatting storage adapter key/error context. |
 | **GitHub Actions (`13` rules, `6/6` targets — `3` review findings)** | | | |
 | `yaml.github-actions.security.audit.unsafe-add-mask-workflow-command.unsafe-add-mask-workflow-command` | `.github/workflows/android-build.yml:179` | WARNING | Masks retrieved secret output using `::add-mask::` in controlled CI environment without untrusted PR expression input. |
@@ -120,9 +119,14 @@ Executed spider + passive + safe active scan against isolated Rust API (`http://
 - **Low:** `Server` version header (`127.0.0.1:4173/`), missing `X-Content-Type-Options` (`127.0.0.1:8305/health` on direct backend without edge proxy), `Application Error Disclosure` (`127.0.0.1:8305/api/auth/otp/email/send` returning expected error status when no live `EMAIL_API_KEY` is configured), `Private IP Disclosure` & `Timestamp Disclosure - Unix` (loopback `127.0.0.1:8305` test `EXPO_PUBLIC_API_BASE_URL` baked into the local test bundle).
 
 ### 4.3 Dependency & Secret Audits
-- **`cargo-audit` (`ops/security/assess-cargo-audit.py`):** `PASS_WITH_DOCUMENTED_OPTIONAL_RISK` (`selected_production_graph_findings: []`, `selected_rsa: false`, `selected_sqlx_mysql: false`; only unselected optional `rsa@0.9.10` `RUSTSEC-2023-0071`).
-- **`npm audit` (`ops/security/assess-npm-audit.cjs`):** `admin-web` reports `0` vulnerabilities (`all` & `production`); `frontend` reports `0` Critical / `0` High (`16` Moderate, `7` Low in `all`; `16` Moderate, `2` Low in `production`), and `frontend/scripts/check-dependency-safety.cjs` passes across 1,006 lockfile packages. Remaining advisories require semver-major `expo`/`react-native` upgrades excluded from RC stability scope.
-- **Gitleaks & Trivy:** `0` secrets across `HEAD` and `1,539` commits; `0` HIGH/CRITICAL IaC misconfigurations.
+- **`cargo-audit` (`ops/security/assess-cargo-audit.py`):** `PASS_WITH_DOCUMENTED_OPTIONAL_RISK` (`selected_production_graph_findings: []`, `selected_rsa: false`, `selected_sqlx_mysql: false`). Unselected optional/non-production findings in `Cargo.lock`: `RUSTSEC-2023-0071` (`rsa@0.9.10`, timing sidechannel in unused `sqlx-mysql` path), `RUSTSEC-2026-0543` (`chrono@0.4.45`, unmaintained advisory), and `RUSTSEC-2026-0486` (`rustix@1.1.5`, Linux dev/build tree only, absent from `cargo tree --target x86_64-unknown-linux-gnu --edges normal,build`).
+- **`npm audit` (`ops/security/assess-npm-audit.cjs`):** `admin-web` reports `0` vulnerabilities (`all` & `production`); `frontend` reports `0` Critical / `0` High (`16` Moderate, `7` Low in `all`; `16` Moderate, `2` Low in `production`), and `frontend/scripts/check-dependency-safety.cjs` passes across 1,006 lockfile packages. All remaining advisories stem from two build/tooling leaf advisories (`glob` `1251594` Moderate via `@react-native/codegen`/`babel-jest`/`rimraf`; `minimatch` `1251593` Low via `@expo/cli`/`@expo/fingerprint`/`@typescript-eslint/typescript-estree`) requiring semver-major `react-native@0.88.1`/`expo@58.1.1` bumps excluded from RC stability scope.
+- **Gitleaks & Trivy:** `0` secrets across `HEAD` and git history; `0` HIGH/CRITICAL IaC misconfigurations.
+
+### 4.4 Post-Audit Security Hardening & Permanent CI Integration
+- **Client HTML / `postMessage` / Invoice Hardening:** Removed wildcard `"*"` `postMessage` in `frontend/src/components/LiveMap.tsx`, validated `event.source === window.parent && event.origin === expectedOrigin`, finite coordinate checks, and extended `<`/`>`/`&`/`\u2028`/`\u2029` inline JSON escaping; constrained `frontend/app/invoice-editor.tsx` print scaling to a static allowlist (`PRINT_SCALE_FACTORS`), enforced doctype verification and `win.opener = null`, and expanded `backend/src/routes/invoice_print.rs` escaping unit tests.
+- **Production Nginx Proxy Headers (`ops/aws-deploy-ec2.sh` & `ops/tests/test_public_security_headers.py`):** Added `server_tokens off;`, `X-Frame-Options "DENY" always;` on SPA/admin HTML locations, and `X-Content-Type-Options "nosniff" always;` + explicit HSTS on `/api/`, auth locations, and `/health` (`122/122` `ops/tests` passing). Live edge header checks remain pending authorized staging/AWS deployment.
+- **Permanent GitHub Actions Integration:** Wired `admin-web/scripts/test-verify-mobile-roles-harness.mjs` into `.github/workflows/backend.yml` and `.github/workflows/frontend.yml`, and wired `admin-web/scripts/verify-plant-admin.mjs` into `.github/workflows/backend.yml` (`postgres: 18`) against a dedicated disposable `trackmyrmc_plant_admin_test` database (`createdb`/`trap dropdb`, `timeout-minutes: 10`).
 
 ---
 

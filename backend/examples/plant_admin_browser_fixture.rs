@@ -100,9 +100,11 @@ fn verify_isolated_test_environment(config: &AppConfig) {
     let valid_user = url.starts_with("postgres://trackmyrmc_user:")
         || url.starts_with("postgresql://trackmyrmc_user:");
     let valid_host = url.contains("@127.0.0.1:") || url.contains("@localhost:");
+    let valid_db =
+        url.ends_with("/trackmyrmc_test") || url.ends_with("/trackmyrmc_plant_admin_test");
     assert!(
-        valid_user && valid_host && url.ends_with("/trackmyrmc_test"),
-        "Fixture requires loopback trackmyrmc_user /trackmyrmc_test DATABASE_URL"
+        valid_user && valid_host && valid_db,
+        "Fixture requires loopback trackmyrmc_user /trackmyrmc_test or /trackmyrmc_plant_admin_test DATABASE_URL"
     );
 }
 

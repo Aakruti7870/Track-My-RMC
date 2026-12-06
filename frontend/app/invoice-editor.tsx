@@ -39,6 +39,7 @@ type Workspace = {
   challans: { id: string; challan_number: string; quantity_m3: string; status: string }[];
   order_history: History[]; ledger: Ledger[]; e_invoice_required?: boolean | null;
 };
+const PRINT_SCALE_FACTORS: Record<number, string> = { 100: "1", 90: "0.9", 80: "0.8" };
 const rupees=(value: string | number) => "₹" + Number(value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const emptyToNull=(value: string | null | undefined) => value?.trim() || null;
 
@@ -162,8 +163,10 @@ export default function InvoiceEditor() {
     Alert.alert("Issue tax invoice?", warning,
       [{text:"Review",style:"cancel"},{text:"Issue Invoice",onPress:()=>{void issue();}}]);
   };
-  const documentHtml = html.replace("</head>",
-    `<style>@media print { article { transform:scale(${printScale/100}); transform-origin:top left; } }</style></head>`);
+  const printScaleFactor = PRINT_SCALE_FACTORS[printScale] ?? "1";
+  const printStyleTag = `<style>@media print { article { transform:scale(${printScaleFactor}); transform-origin:top left; } }</style>`;
+  const trustedHtml = html.trimStart().toLowerCase().startsWith("<!doctype html>") ? html : "";
+  const documentHtml = trustedHtml ? trustedHtml.replace("</head>", `${printStyleTag}</head>`) : "";
   const declareCompliance=async(required:boolean)=>{
     if(!token || !workspace) return;
     setPending(true);
@@ -187,10 +190,11 @@ export default function InvoiceEditor() {
     ]);
   };
   const openWebPrint = () => {
-    if (Platform.OS !== "web" || !html) return;
-    // Print documents are only opened from an explicit user tap.
+    if (Platform.OS !== "web" || !documentHtml) return;
+    // Print documents are only opened from an explicit user tap and sever opener access.
     const win=window.open("", "_blank");
     if (!win) return toast("Allow popups to open the print document","error");
+    win.opener = null;
     win.document.open(); win.document.write(documentHtml); win.document.close();
   };
 

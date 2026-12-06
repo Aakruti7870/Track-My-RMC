@@ -264,10 +264,24 @@ mod tests {
     use super::*;
     #[test]
     fn render_is_escaped() {
-        let v = serde_json::json!({"seller":{"name":"<script>alert(1)</script>"},"buyer":{},"items":[],"total":"0.00"});
+        let v = serde_json::json!({
+            "invoice_number": "INV\"<svg>",
+            "delivery_address": "<iframe src=x>",
+            "challan_display_reference": "CH&1<script>",
+            "note": "<img onerror=alert(1)>",
+            "seller": { "name": "<script>alert(1)</script>", "address": "A&B<1>" },
+            "buyer": { "name": "B\"<script>", "address": "C'&<d>", "gstin": "27<x>" },
+            "challans": ["CH-<script>"],
+            "items": [{ "grade": "M25<img/>", "hsn": "3824<x>", "quantity_m3": "1", "rate_per_m3": "10", "gst_rate": "18", "taxable": "10", "line_total": "11.8" }],
+            "total": "0.00"
+        });
         let result = render(&v, true);
         assert!(!result.contains("<script>"));
+        assert!(!result.contains("<iframe"));
+        assert!(!result.contains("<img"));
+        assert!(!result.contains("<svg>"));
         assert!(result.contains("&lt;script&gt;"));
+        assert!(result.contains("&lt;img onerror=alert(1)&gt;"));
     }
     #[test]
     fn words_are_in_indian_groups() {

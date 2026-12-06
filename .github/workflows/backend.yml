@@ -149,6 +149,10 @@ jobs:
           done
           node admin-web/scripts/verify-control-center.mjs
 
+      - name: Verify mobile-role harness process cleanup and redaction utilities
+        if: success() && matrix.postgres == 18
+        run: node --test admin-web/scripts/test-verify-mobile-roles-harness.mjs
+
       - name: Verify actual Expo role journeys against Rust and PostgreSQL
         if: success() && matrix.postgres == 18
         timeout-minutes: 15
@@ -160,6 +164,23 @@ jobs:
         run: |
           npm ci --prefix frontend
           node admin-web/scripts/verify-mobile-roles.mjs
+
+      - name: Verify isolated Plant Admin Expo journey against Rust and PostgreSQL
+        if: success() && matrix.postgres == 18
+        timeout-minutes: 10
+        env:
+          PGHOST: localhost
+          PGUSER: trackmyrmc_user
+          PGPASSWORD: securepassword
+          DATABASE_URL: postgres://trackmyrmc_user:securepassword@localhost:5432/trackmyrmc_plant_admin_test
+          JWT_SECRET: isolated_ci_only_secret_that_exceeds_sixty_four_bytes_12345678901234567890
+          OTP_PEPPER: isolated_ci_only_otp_pepper_12345678901234567890
+          APP_ENV: test
+        run: |
+          set -euo pipefail
+          createdb trackmyrmc_plant_admin_test
+          trap 'dropdb --if-exists trackmyrmc_plant_admin_test' EXIT
+          node admin-web/scripts/verify-plant-admin.mjs
       - name: Upload synthetic customer acceptance screenshots
         if: always() && matrix.postgres == 18
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
