@@ -8,13 +8,13 @@ Every row uses `GET /api/staff/adaptive-workspace/collection/{kind}` through `st
 
 | Module key | Collection kind | Existing adaptive write contract | Operational acceptance |
 | --- | --- | --- | --- |
-| dispatch_queue | dispatch | None | NOT RUN |
-| fleet_availability | fleet | None | NOT RUN |
-| challan_gate_pass | challans | None | NOT RUN |
-| material_inventory | inventory | None | NOT RUN |
-| billing_ledger | invoices, ledger | None | NOT RUN |
-| payroll | payroll | None | NOT RUN |
-| production_queue | production | `production.start` | Start action wired. Batch entry, consumption and completion remain open. |
+| dispatch_queue | dispatch | `dispatch.advance` (`POST /api/staff/adaptive-workspace/dispatch/:order_id/dispatch`) | Verified via `adaptive_inventory_fleet_and_dispatch_require_role_context_grant_and_atomic_checks` |
+| fleet_availability | fleet | `fleet.status` (`POST /api/staff/adaptive-workspace/fleet/:vehicle_id/status`) | Verified via `adaptive_inventory_fleet_and_dispatch_require_role_context_grant_and_atomic_checks` |
+| challan_gate_pass | challans | None | NOT APPLICABLE (generated atomically on dispatch preparation) |
+| material_inventory | inventory | `inventory.adjust` (`POST /api/staff/adaptive-workspace/inventory/:material_id/adjust`) | Verified via `adaptive_inventory_fleet_and_dispatch_require_role_context_grant_and_atomic_checks` |
+| billing_ledger | invoices, ledger | None | Read-only in adaptive mode by policy |
+| payroll | payroll | None | Read-only in adaptive mode by policy |
+| production_queue | production | `production.start`, `production.batch`, `production.complete` | Verified via `adaptive_production_tests` and `staff_collections_tests` |
 | quality_register | quality | None | NOT RUN |
 | mix_designs | mix-designs | None | NOT RUN |
 | diesel_ledger | diesel | None | NOT RUN |

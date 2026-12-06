@@ -85,7 +85,13 @@ await new Promise(resolve => sink.listen(8302, '127.0.0.1', resolve));
 const children = [];
 const startupDiagnostics = [];
 function start(command, args, options = {}) {
-  const child = spawn(command, args, { cwd: root, env: process.env, stdio: ['pipe', 'ignore', 'pipe'], ...options });
+  const child = spawn(command, args, {
+    cwd: root,
+    env: process.env,
+    stdio: ['pipe', 'ignore', 'pipe'],
+    detached: process.platform !== 'win32',
+    ...options,
+  });
   let partial = '';
   child.stderr.on('data', chunk => {
     partial += chunk;
@@ -95,17 +101,38 @@ function start(command, args, options = {}) {
       if (/^CI-FIXTURE: [a-z0-9=_ -]+$/i.test(line.trim())) startupDiagnostics.push(line.trim());
     }
   });
-  child.on('error', () => {});
+  child.on('error', error => {
+    const code = error?.code ? String(error.code) : 'SPAWN_ERROR';
+    startupDiagnostics.push(`CI-FIXTURE: child_error=${code}`);
+  });
   children.push(child);
   return child;
 }
-async function ready(url, child) {
-  for (let attempt = 0; attempt < 180; attempt++) {
-    if (child.exitCode !== null) throw new Error('Fixture process stopped');
-    try { if ((await fetch(url, { signal: AbortSignal.timeout(1000) })).ok) return; } catch { /* starting */ }
-    await new Promise(resolve => setTimeout(resolve, 1000));
+function positiveTimeoutMs(value, fallback) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 5000 ? parsed : fallback;
+}
+async function ready(url, child, { label = 'fixture', requestTimeoutMs = 5000, deadlineMs = 180000 } = {}) {
+  const startedAt = Date.now();
+  const deadline = startedAt + deadlineMs;
+  let lastStatus = 'unreachable';
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`${label} stopped unexpectedly (code=${child.exitCode}, signal=${child.signalCode})`);
+    }
+    const remainingMs = deadline - Date.now();
+    const timeoutMs = Math.max(1000, Math.min(requestTimeoutMs, remainingMs));
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      if (response.ok) return;
+      lastStatus = `HTTP ${response.status}`;
+    } catch (error) {
+      lastStatus = error?.cause?.code || error?.name || 'request_error';
+    }
+    const retryWaitMs = Math.min(1000, Math.max(0, deadline - Date.now()));
+    if (retryWaitMs > 0) await new Promise(resolve => setTimeout(resolve, retryWaitMs));
   }
-  throw new Error('Fixture startup deadline exceeded');
+  throw new Error(`${label} startup deadline exceeded (${lastStatus})`);
 }
 let browser;
 let activeRole = 'startup', phase = 'fixture';
@@ -119,19 +146,35 @@ async function respectOtpCooldown(){
 try {
   const api = start('cargo', ['run', '--manifest-path', 'backend/Cargo.toml', '--example', 'mobile_browser_fixture']);
   api.stdin.end(JSON.stringify({ capture_token: captureToken, totp_secrets: Object.fromEntries([...authenticators].map(([role, bytes]) => [role, base32(bytes)])) }));
-  await ready('http://127.0.0.1:8301/health', api);
+  await ready('http://127.0.0.1:8301/health', api, {
+    label: 'API fixture',
+    requestTimeoutMs: 5000,
+    deadlineMs: positiveTimeoutMs(process.env.FIXTURE_STARTUP_TIMEOUT_MS, 180000),
+  });
   phase = 'Expo startup';
+  const expoEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    TMPDIR: process.env.TMPDIR,
+    CI: 'true',
+    EXPO_OFFLINE: '1',
+    EXPO_NO_TELEMETRY: '1',
+    EXPO_PUBLIC_BACKEND_URL: 'http://127.0.0.1:8301',
+    EXPO_PUBLIC_CROSS_ORIGIN_COOKIES: 'true',
+  };
+  if (process.env.__UNSAFE_EXPO_HOME_DIRECTORY) {
+    expoEnv.__UNSAFE_EXPO_HOME_DIRECTORY = process.env.__UNSAFE_EXPO_HOME_DIRECTORY;
+  }
   const web = start(process.execPath, ['node_modules/expo/bin/cli', 'start', '--web', '--localhost', '--port', '8081', '--max-workers', '2'], {
     cwd: fileURLToPath(new URL('../../frontend/', import.meta.url)),
-    env: {
-      PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
-      CI: 'true', EXPO_OFFLINE: '1', EXPO_NO_TELEMETRY: '1',
-      __UNSAFE_EXPO_HOME_DIRECTORY:process.env.__UNSAFE_EXPO_HOME_DIRECTORY,
-      EXPO_PUBLIC_BACKEND_URL: 'http://127.0.0.1:8301',
-      EXPO_PUBLIC_CROSS_ORIGIN_COOKIES: 'true',
-    },
+    env: expoEnv,
   });
-  await ready('http://127.0.0.1:8081', web);
+  const expoDeadlineMs = positiveTimeoutMs(process.env.EXPO_STARTUP_TIMEOUT_MS, 240000);
+  await ready('http://127.0.0.1:8081', web, {
+    label: 'Expo dev server',
+    requestTimeoutMs: Math.min(120000, expoDeadlineMs),
+    deadlineMs: expoDeadlineMs,
+  });
   browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE} : {});
   for (const user of manifest.users) {
     activeRole = user.role;
@@ -796,10 +839,22 @@ try {
   for (const diagnostic of safeDiagnostics) console.error(diagnostic);
   console.error(`Completed API paths: ${[...safeSuccessfulPaths].join(', ')}`);
   for (const diagnostic of startupDiagnostics) console.error(diagnostic);
+  if (activeRole === 'startup' && /^(API fixture|Expo dev server) /.test(String(error?.message))) {
+    console.error(String(error.message));
+  }
   process.exitCode = 1;
 } finally {
   await browser?.close();
-  for (const child of children.reverse()) child.kill('SIGTERM');
+  for (const child of children.reverse()) {
+    if (child.exitCode === null && child.signalCode === null && child.pid) {
+      try {
+        if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM');
+        else child.kill('SIGTERM');
+      } catch {
+        try { child.kill('SIGTERM'); } catch {}
+      }
+    }
+  }
   deliveries.clear();
   authenticators.clear();
   await new Promise(resolve => sink.close(resolve));
