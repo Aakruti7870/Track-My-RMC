@@ -708,7 +708,8 @@ pub async fn record_purchase_receipt(
         .bind(&lock_ids)
         .fetch_all(&mut *tx)
         .await?;
-        let material_units: std::collections::HashMap<_, _> = locked_materials.into_iter().collect();
+        let material_units: std::collections::HashMap<_, _> =
+            locked_materials.into_iter().collect();
 
         for (item, mat_id) in items.iter().zip(material_ids) {
             if let Some(mat_id) = mat_id {
