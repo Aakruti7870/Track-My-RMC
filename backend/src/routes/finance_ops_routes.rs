@@ -292,10 +292,12 @@ fn parse_optional_date(raw: Option<String>, field: &str) -> Result<NaiveDate, Ap
     }
 }
 
+const MAX_FINANCE_AMOUNT: f64 = 99_999_999.99;
+
 fn validate_finance_number(value: f64, positive: bool, field: &str) -> Result<f64, AppError> {
     let valid = value.is_finite()
         && if positive { value > 0.0 } else { value >= 0.0 }
-        && value <= 99_999_999.99;
+        && value <= MAX_FINANCE_AMOUNT;
     if !valid {
         return Err(AppError::BadRequest(format!(
             "{field} must be a valid {} amount",
@@ -671,7 +673,14 @@ pub async fn record_purchase_receipt(
         false,
         "Freight amount",
     )?;
-    let total_amount = validate_finance_number(payload.total_amount, false, "Total amount")?;
+    // Existing clients may send an unrounded total calculated from fractional quantities.
+    let receipt_total = payload.total_amount;
+    let rounded_total = if (0.0..=MAX_FINANCE_AMOUNT).contains(&receipt_total) {
+        (receipt_total * 100.0).round() / 100.0
+    } else {
+        receipt_total
+    };
+    let total_amount = validate_finance_number(rounded_total, false, "Total amount")?;
     let dt = parse_optional_date(payload.receipt_date, "receipt date")?;
 
     let mut tx = state.db.begin().await?;

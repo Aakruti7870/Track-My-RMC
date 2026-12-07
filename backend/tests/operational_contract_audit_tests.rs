@@ -279,7 +279,7 @@ async fn record_purchase_receipt_updates_material_stock_atomically_and_rolls_bac
         Some(json!({
             "supplier_id": supplier_a,
             "receipt_number": "GRN-001",
-            "total_amount": 18500.0,
+            "total_amount": 18500.12345,
             "lines": [
                 { "material_id": mat_a, "quantity": 2.5, "unit": "MT" }
             ]
@@ -288,6 +288,16 @@ async fn record_purchase_receipt_updates_material_stock_atomically_and_rolls_bac
     .await;
     assert_eq!(status, StatusCode::OK, "Purchase receipt failed: {body}");
     let receipt_id = body["id"].as_str().unwrap();
+    let recorded_total: bigdecimal::BigDecimal =
+        sqlx::query_scalar("SELECT total_amount FROM purchase_receipts WHERE id=$1")
+            .bind(Uuid::parse_str(receipt_id).unwrap())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        recorded_total,
+        "18500.12".parse::<bigdecimal::BigDecimal>().unwrap()
+    );
 
     let stock_after: bigdecimal::BigDecimal =
         sqlx::query_scalar("SELECT current_stock FROM plant_materials WHERE id=$1")
