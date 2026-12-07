@@ -689,19 +689,30 @@ pub async fn record_purchase_receipt(
     }
     let mut stock_increments: Vec<(Uuid, f64)> = Vec::new();
     if let Some(items) = payload.lines.as_array() {
-        for item in items {
-            if let Some(raw_mat) = item.get("material_id").and_then(|v| v.as_str()) {
-                let mat_id = Uuid::parse_str(raw_mat).map_err(|_| {
-                    AppError::BadRequest("Invalid material_id in receipt lines".into())
-                })?;
-                let mat_unit: Option<String> = sqlx::query_scalar(
-                    "SELECT unit FROM plant_materials WHERE id=$1 AND plant_id=$2 FOR UPDATE",
-                )
-                .bind(mat_id)
-                .bind(plant_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let Some(inv_unit) = mat_unit else {
+        let material_ids = items
+            .iter()
+            .map(|item| {
+                item.get("material_id")
+                    .and_then(|value| value.as_str())
+                    .map(Uuid::parse_str)
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| AppError::BadRequest("Invalid material_id in receipt lines".into()))?;
+        let lock_ids: Vec<_> = material_ids.iter().flatten().copied().collect();
+        // Match the material lock order used by production batches.
+        let locked_materials: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id,unit FROM plant_materials WHERE plant_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE",
+        )
+        .bind(plant_id)
+        .bind(&lock_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        let material_units: std::collections::HashMap<_, _> = locked_materials.into_iter().collect();
+
+        for (item, mat_id) in items.iter().zip(material_ids) {
+            if let Some(mat_id) = mat_id {
+                let Some(inv_unit) = material_units.get(&mat_id) else {
                     return Err(AppError::Forbidden(
                         "Receipt line material does not belong to this plant".into(),
                     ));
