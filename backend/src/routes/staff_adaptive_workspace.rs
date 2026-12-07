@@ -471,7 +471,7 @@ async fn require_owner(
     if !matches!(auth.role.as_str(), "owner" | "plant_owner") {
         return Err(AppError::Forbidden("Plant owner required".into()));
     }
-    let owner = drafts::lock_plant(tx, plant).await?;
+    let owner = drafts::lock_plant(tx, plant, drafts::PlantLock::Exclusive).await?;
     let mfa: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM user_totp_credentials WHERE user_id=$1 AND is_enabled)",
     )
@@ -635,7 +635,7 @@ pub async fn set_activation(
     drafts::lock_admin(&mut tx, &admin, true).await?;
     // Deactivation must work even when a plant or its owner is no longer active.
     let owner = if body.enabled {
-        Some(drafts::lock_plant(&mut tx, plant).await?)
+        Some(drafts::lock_plant(&mut tx, plant, drafts::PlantLock::Exclusive).await?)
     } else {
         let found: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM rmc_plants WHERE id=$1 FOR UPDATE")

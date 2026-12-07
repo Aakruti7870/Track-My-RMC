@@ -376,19 +376,30 @@ pub(crate) async fn lock_admin(
     Ok(())
 }
 
+pub(crate) enum PlantLock {
+    Shared,
+    Exclusive,
+}
+
 pub(crate) async fn lock_plant(
     tx: &mut Transaction<'_, Postgres>,
     plant: Uuid,
+    lock: PlantLock,
 ) -> Result<Uuid, AppError> {
-    let owner: Option<Uuid> = sqlx::query_scalar(
+    let mode = match lock {
+        PlantLock::Shared => "FOR SHARE OF p",
+        PlantLock::Exclusive => "FOR UPDATE OF p",
+    };
+    let query = format!(
         "SELECT p.owner_id FROM rmc_plants p JOIN users u ON u.id=p.owner_id
         WHERE p.id=$1 AND p.is_active AND u.is_active AND u.role IN ('owner','plant_owner')
         AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED')
-        FOR UPDATE OF p",
-    )
-    .bind(plant)
-    .fetch_optional(&mut **tx)
-    .await?;
+        {mode}",
+    );
+    let owner: Option<Uuid> = sqlx::query_scalar(&query)
+        .bind(plant)
+        .fetch_optional(&mut **tx)
+        .await?;
     owner
         .ok_or_else(|| AppError::Conflict("An active approved plant and owner are required".into()))
 }
@@ -427,7 +438,8 @@ pub async fn register_planned(
     require_admin(&admin)?;
     let mut tx = state.db.begin().await?;
     lock_admin(&mut tx, &admin, false).await?;
-    lock_plant(&mut tx, plant).await?;
+    // The draft row serializes edits. Share the plant lock with regular invitations.
+    lock_plant(&mut tx, plant, PlantLock::Shared).await?;
     let (mode, mut assignments) = locked_draft(&mut tx, plant, body.version).await?;
     if mode != "MULTI_ROLE" {
         return Err(AppError::Conflict("Select a multi-role draft".into()));
