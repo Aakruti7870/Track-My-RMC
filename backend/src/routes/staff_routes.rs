@@ -907,7 +907,8 @@ pub async fn adjust_adaptive_inventory(
         || !(10..=255).contains(&reason.chars().count())
     {
         return Err(AppError::BadRequest(
-            "Provide a positive restock quantity and an audit reason of 10 to 255 characters".into(),
+            "Provide a positive restock quantity and an audit reason of 10 to 255 characters"
+                .into(),
         ));
     }
     let session = crate::auth::account_sessions::header_session_jti(
