@@ -904,11 +904,10 @@ pub async fn adjust_adaptive_inventory(
     if !delta.is_finite()
         || delta <= 0.0
         || delta > 1_000_000.0
-        || !(10..=500).contains(&reason.len())
+        || !(10..=255).contains(&reason.chars().count())
     {
         return Err(AppError::BadRequest(
-            "Provide a positive restock quantity and an audit reason of 10 to 500 characters"
-                .into(),
+            "Provide a positive restock quantity and an audit reason of 10 to 255 characters".into(),
         ));
     }
     let session = crate::auth::account_sessions::header_session_jti(
@@ -1044,7 +1043,7 @@ pub async fn dispatch_adaptive_order(
     )?;
     let mut tx = state.db.begin().await?;
     let plant: Uuid = sqlx::query_scalar(
-        "SELECT plant_id FROM orders WHERE id=$1 AND plant_id IS NOT NULL FOR SHARE",
+        "SELECT plant_id FROM orders WHERE id=$1 AND plant_id IS NOT NULL FOR UPDATE",
     )
     .bind(order_id)
     .fetch_optional(&mut *tx)

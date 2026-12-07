@@ -275,7 +275,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
     if (action.input === "amount") {
       const amt = Number(num);
       if (!amt || amt <= 0) return toast("Enter a valid amount", "error");
-      if (action.key === "restock-material" && text.trim().length < 10) {
+      if (action.key === "restock-material" && Array.from(text.trim()).length < 10) {
         return toast("Explain the restock reason in at least 10 characters", "error");
       }
       return runPost(action.path, { delta: amt * (action.sign || 1), amount: amt, note: text.trim() || null });
@@ -350,9 +350,9 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress, ad
             <>
               <Input label="Quantity" value={num} onChangeText={(t) => setNum(t.replace(/[^0-9.]/g, ""))} keyboardType="numeric" placeholder="0" />
               <Input
-                label={modal?.action?.key === "restock-material" ? "Reason (10–500 characters)" : "Note (optional)"}
+                label={modal?.action?.key === "restock-material" ? "Reason (10–255 characters)" : "Note (optional)"}
                 value={text}
-                maxLength={500}
+                maxLength={modal?.action?.key === "restock-material" ? 255 : 500}
                 onChangeText={setText}
                 placeholder={modal?.action?.key === "restock-material" ? "Describe supplier receipt or restock" : "e.g. supplier delivery"}
               />

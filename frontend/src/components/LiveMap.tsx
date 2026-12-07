@@ -66,7 +66,7 @@ export function LiveMap({
     return `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>html,body,#map{height:100%;margin:0;padding:0;background:#eee}</style></head>
 <body><div id="map"></div><script>
-var map,siteMarker,mixerMarker,plantMarker,line,lastPoly,fit=false,lastRouteAt=0,routeBusy=false,latest=${initial},expectedOrigin=${parentOrigin};
+var map,siteMarker,mixerMarker,plantMarker,line,lastPoly=null,fit=false,lastRouteAt=0,routeBusy=false,latest=${initial},expectedOrigin=${parentOrigin};
 function validPoint(p){return p&&typeof p.lat==='number'&&Number.isFinite(p.lat)&&typeof p.lng==='number'&&Number.isFinite(p.lng)}
 window.updateTracking=function(data){
  if(!data||typeof data!=='object')return;
@@ -74,11 +74,16 @@ window.updateTracking=function(data){
  if(validPoint(data.destination)){if(!siteMarker)siteMarker=new google.maps.Marker({map:map,title:'Delivery site'});siteMarker.setPosition({lat:data.destination.lat,lng:data.destination.lng})}
  if(validPoint(data.mixer)){if(!mixerMarker)mixerMarker=new google.maps.Marker({map:map,title:'Transit mixer'});mixerMarker.setPosition({lat:data.mixer.lat,lng:data.mixer.lng});mixerMarker.setMap(map)}else if(mixerMarker)mixerMarker.setMap(null);
  if(validPoint(data.origin)){if(!plantMarker)plantMarker=new google.maps.Marker({map:map,title:'Origin plant'});plantMarker.setPosition({lat:data.origin.lat,lng:data.origin.lng});plantMarker.setMap(map)}else if(plantMarker)plantMarker.setMap(null);
- if(typeof data.polyline==='string'&&data.polyline!==lastPoly){lastPoly=data.polyline;if(line)line.setMap(null);if(lastPoly&&google.maps.geometry)line=new google.maps.Polyline({path:google.maps.geometry.encoding.decodePath(lastPoly),map:map,strokeColor:'#F18A20',strokeWeight:5})}else if(!data.polyline&&line){lastPoly=null;line.setMap(null)}
- if(validPoint(data.mixer)&&validPoint(data.destination)&&!data.polyline&&!routeBusy&&Date.now()-lastRouteAt>60000){
+ var encoded=typeof data.polyline==='string'&&data.polyline?data.polyline:null;
+ if(encoded!==lastPoly){
+  if(line){line.setMap(null);line=null;}
+  lastPoly=encoded;
+  if(encoded&&google.maps.geometry)line=new google.maps.Polyline({path:google.maps.geometry.encoding.decodePath(encoded),map:map,strokeColor:'#F18A20',strokeWeight:5});
+ }
+ if(validPoint(data.mixer)&&validPoint(data.destination)&&!encoded&&!routeBusy&&Date.now()-lastRouteAt>60000){
   routeBusy=true;lastRouteAt=Date.now();
   new google.maps.DirectionsService().route({origin:{lat:data.mixer.lat,lng:data.mixer.lng},destination:{lat:data.destination.lat,lng:data.destination.lng},travelMode:'DRIVING'},function(result,status){
-    routeBusy=false;if(status==='OK'&&result.routes[0]){if(line)line.setMap(null);line=new google.maps.Polyline({path:result.routes[0].overview_path,map:map,strokeColor:'#F18A20',strokeWeight:5});}
+    routeBusy=false;if(!lastPoly&&status==='OK'&&result.routes[0]){if(line)line.setMap(null);line=new google.maps.Polyline({path:result.routes[0].overview_path,map:map,strokeColor:'#F18A20',strokeWeight:5});}
   });
  }
  if(!fit&&validPoint(data.destination)){var bounds=new google.maps.LatLngBounds();bounds.extend({lat:data.destination.lat,lng:data.destination.lng});if(validPoint(data.origin))bounds.extend({lat:data.origin.lat,lng:data.origin.lng});if(validPoint(data.mixer))bounds.extend({lat:data.mixer.lat,lng:data.mixer.lng});map.fitBounds(bounds,50);fit=true;}
