@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { canOpenStandardModule, roleRouteFor as routeFor } from "../src/auth/roleRoutes.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -44,6 +45,37 @@ const expectedRoutes = {
 };
 
 const failures = [];
+const adaptive = { modules: ["dispatch_queue","billing_ledger"] };
+for (const role of ["dispatcher","operator","supervisor","accountant","quality_engineer","fleet_manager","store_manager"]) {
+  if (routeFor(role, adaptive) !== "/adaptive-staff" || routeFor(role,null) !== expectedRoutes[role]) failures.push("Adaptive routing failed for " + role);
+}
+for (const role of ["owner","plant_owner","customer","driver","admin","central_admin","authority"]) {
+  if (routeFor(role, adaptive) === "/adaptive-staff") failures.push("Non-eligible role routed to adaptive workspace: " + role);
+}
+if (!fs.existsSync(path.join(root,"app/adaptive-staff.tsx"))) failures.push("Adaptive workspace route missing");
+const workspace = { plant_id: "plant-a", modules: ["dispatch_queue", "billing_ledger"] };
+const canonical = { plant_id: "plant-a", role: "dispatcher", permissions: [
+  { key: "dispatch_queue", view: true }, { key: "billing_ledger", view: false },
+] };
+const navigationCases = [
+  ["dispatcher", workspace, canonical, "dispatch_queue", true],
+  ["dispatcher", workspace, canonical, "billing_ledger", false],
+  ["dispatcher", workspace, canonical, "payroll", false],
+  ["dispatcher", workspace, { ...canonical, plant_id: "plant-b" }, "dispatch_queue", false],
+  ["dispatcher", workspace, { ...canonical, role: "accountant" }, "dispatch_queue", false],
+  ["dispatcher", workspace, null, "dispatch_queue", false],
+  ["dispatcher", null, canonical, "dispatch_queue", false],
+  ["dispatcher", { ...workspace, modules: [] }, canonical, "dispatch_queue", false],
+  ["owner", workspace, { ...canonical, role: "owner" }, "dispatch_queue", false],
+  ["dispatcher", workspace, { ...canonical, permissions: [] }, "dispatch_queue", false],
+];
+for (const [role, allocation, grants, key, expected] of navigationCases) {
+  if (canOpenStandardModule(role, allocation, grants, key) !== expected) {
+    failures.push("Adaptive canonical navigation permission case failed: " + role + "/" + key);
+  }
+}
+
+
 
 for (const [role, route] of Object.entries(expectedRoutes)) {
   const expected = `${role}: \"${route}\"`;
@@ -116,7 +148,7 @@ for (const forbiddenRole of ["authority", "central_admin", "super_admin"]) {
   }
 }
 
-if (!login.includes("return roleRouteFor(user.role)") || !login.includes("router.replace(signedInRoute(me))")) {
+if (!login.includes("return roleRouteFor(user.role, user.adaptive_workspace)") || !login.includes("router.replace(signedInRoute(me))")) {
   failures.push("Successful login flows must route using the server-provided account role");
 }
 
@@ -230,7 +262,7 @@ if (!login.includes("!hydrating && token && user") || !login.includes("router.re
   failures.push("Login must redirect an already authenticated session");
 }
 
-if (!index.includes("roleRouteFor(user.role)") || !index.includes('href="/mfa-setup"')) {
+if (!index.includes("roleRouteFor(user.role, user.adaptive_workspace)") || !index.includes('href="/mfa-setup"')) {
   failures.push("Cold-start routing must enforce MFA setup before role routing for eligible staff");
 }
 

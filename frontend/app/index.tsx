@@ -25,7 +25,7 @@ export default function Index() {
     return <Redirect href="/mfa-setup" />;
   }
 
-  return <Redirect href={roleRouteFor(user.role) as any} />;
+  return <Redirect href={roleRouteFor(user.role, user.adaptive_workspace) as any} />;
 }
 
 const styles = StyleSheet.create({

@@ -96,6 +96,12 @@ async fn only_step_up_control_center_can_issue_and_revoke_plant_owner_access(db:
     let login =
         login_before_step_up(&router, "/api/admin/auth/verify-totp", &db, &email, &secret).await;
     let token = login["token"].as_str().unwrap();
+    assert_eq!(
+        request(&router, &path, Some(token), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
     let code = TotpEngine::compute_code(&secret, chrono::Utc::now().timestamp() as u64).unwrap();
     assert_eq!(
         request(
@@ -367,6 +373,17 @@ async fn support_staff_requires_recorded_web_mfa_grants_and_fresh_status_step_up
         public["case"]["latest_note"],
         "The application needs attention"
     );
+    assert_eq!(
+        request(
+            &router,
+            &format!("{staff_path}/status"),
+            Some(token),
+            Some(close.clone())
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
     let code = TotpEngine::compute_code(&secret, chrono::Utc::now().timestamp() as u64).unwrap();
     assert_eq!(
         request(
@@ -417,7 +434,7 @@ async fn support_staff_requires_recorded_web_mfa_grants_and_fresh_status_step_up
         1
     );
     sqlx::query(
-        "UPDATE control_center_sessions SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1",
+        "UPDATE control_center_step_ups SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1",
     )
     .bind(admin)
     .execute(&db)
@@ -633,6 +650,12 @@ async fn step_up_is_session_bound_expiring_and_logout_revokes_sessions(db: PgPoo
     let code = TotpEngine::compute_code(&secret, chrono::Utc::now().timestamp() as u64).unwrap();
     let payload = json!({"enabled":false,"reason":"isolated test reviewer switch"});
     assert_eq!(
+        request(&router, "/reviewer", Some(token), Some(payload.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
         request(&router, "/step-up", Some(token), Some(json!({"code":code})))
             .await
             .0,
@@ -662,11 +685,18 @@ async fn step_up_is_session_bound_expiring_and_logout_revokes_sessions(db: PgPoo
             .0,
         StatusCode::OK
     );
+    sqlx::query(
+        "UPDATE control_center_step_ups SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1",
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
     assert_eq!(
         request(&router, "/reviewer", Some(token), Some(payload))
             .await
             .0,
-        StatusCode::OK
+        StatusCode::FORBIDDEN
     );
     let code =
         TotpEngine::compute_code(&secret, (chrono::Utc::now().timestamp() + 30) as u64).unwrap();
@@ -1068,6 +1098,13 @@ async fn native_automation_global_policy_requires_explicit_grant_and_recent_mfa(
     .await
     .unwrap();
 
+    // A live Admin session without a fresh MFA step-up is still denied.
+    assert_eq!(
+        request(&router, policy_path, Some(token), Some(activate.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN,
+    );
     let code = TotpEngine::compute_code(&secret, chrono::Utc::now().timestamp() as u64).unwrap();
     assert_eq!(
         request(
@@ -1469,5 +1506,410 @@ async fn reviewer_shared_code_ceiling_expires_across_fixture_roles(db: PgPool) {
             .await
             .0,
         StatusCode::OK
+    );
+}
+
+#[sqlx::test]
+async fn plant_master_search_and_owner_filter_preserve_permissions(db: PgPool) {
+    let router = trackmyrmc_backend::routes::build_app_router(state(db.clone()));
+    let (_, email, secret) =
+        identity(&db, "central_admin", true, vec!["plant.view", "user.view"]).await;
+    let login =
+        login_before_step_up(&router, "/api/admin/auth/verify-totp", &db, &email, &secret).await;
+    let token = login["token"].as_str().unwrap();
+    let (owner, owner_email, _) = identity(&db, "owner", false, vec![]).await;
+    let (non_owner, _, _) = identity(&db, "customer", false, vec![]).await;
+    sqlx::query("UPDATE users SET phone='12025550123' WHERE id=$1")
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (user, code) in [(owner, "DIR-ASSIGNED"), (non_owner, "DIR-UNASSIGNED")] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,
+                address_line,city,state,pincode,contact_phone)
+             VALUES($1,'Directory CI',$2,19,73,'Fixture batching lane','Panvel',
+                'MH','410206','0000000000') RETURNING id",
+        )
+        .bind(user)
+        .bind(code)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    let listing: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id)
+         VALUES('Welcome fixture','Fixture',19,73,'APPROVED',$1) RETURNING id",
+    )
+    .bind(ids[0])
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO plant_owner_welcome_deliveries
+         (request_id,channel,owner_id,status,attempts,provider_id,last_error)
+         VALUES ($1,'email',$2,'FAILED',1,'private-fixture-id','provider_reported_bounce'),
+                ($1,'whatsapp',$3,'DELIVERED',1,'other-owner-id',NULL)",
+    )
+    .bind(listing)
+    .bind(owner)
+    .bind(non_owner)
+    .execute(&db)
+    .await
+    .unwrap();
+    let welcome_detail = format!("/api/control-center/plants/{}/master", ids[0]);
+    let (status, record) = request(&router, &welcome_detail, Some(token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(record.get("welcome_deliveries").is_none());
+
+    let (_, delivery_email, delivery_secret) = identity(
+        &db,
+        "central_admin",
+        true,
+        vec!["plant.view", "user.view", "plant_owners.manage"],
+    )
+    .await;
+    let delivery_login = login_before_step_up(
+        &router,
+        "/api/admin/auth/verify-totp",
+        &db,
+        &delivery_email,
+        &delivery_secret,
+    )
+    .await;
+    let delivery_token = delivery_login["token"].as_str().unwrap();
+    let (status, record) = request(&router, &welcome_detail, Some(delivery_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        record["welcome_deliveries"],
+        json!([{
+            "channel":"email","status":"FAILED","attempts":1,
+            "failure":"provider_reported_bounce"
+        }])
+    );
+    let retry_path = format!(
+        "/api/control-center/plants/{}/welcome/{listing}/email/retry",
+        ids[0]
+    );
+    let retry = |session| {
+        request(
+            &router,
+            &retry_path,
+            Some(session),
+            Some(json!({"attempts":1})),
+        )
+    };
+    assert_eq!(retry(token).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(retry(delivery_token).await.0, StatusCode::CONFLICT);
+    sqlx::query("UPDATE plant_listing_requests SET applicant_email=$2 WHERE id=$1")
+        .bind(listing)
+        .bind(&owner_email)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE plant_owner_welcome_deliveries SET provider_id=NULL,last_error='provider_rejected',first_attempt_at=NOW() WHERE request_id=$1 AND channel='email'")
+        .bind(listing).execute(&db).await.unwrap();
+    let (_, detail) = request(&router, &welcome_detail, Some(delivery_token), None).await;
+    assert_eq!(
+        detail["welcome_deliveries"][0]["retry_request_id"],
+        json!(listing)
+    );
+    let (one, two) = tokio::join!(retry(delivery_token), retry(delivery_token));
+    let mut statuses = [one.0, two.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    let attempts: i32 = sqlx::query_scalar(
+        "SELECT attempts FROM plant_owner_welcome_deliveries WHERE request_id=$1 AND channel='email' AND status='PENDING'",
+    )
+    .bind(listing)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(attempts, 1);
+    let path = "/api/control-center/plants/master";
+    for query in [
+        format!("q={}", owner_email.replace('@', "%40")),
+        "q=%2B1%20%28202%29%20555-0123".to_string(),
+        format!("q={}", ids[0]),
+        "q=Directory%20CI&owner=assigned".to_string(),
+    ] {
+        let (status, result) =
+            request(&router, &format!("{path}?{query}"), Some(token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["items"][0]["id"], json!(ids[0]));
+    }
+    let (status, result) = request(
+        &router,
+        &format!("{path}?q=Fixture%20batching%20lane&owner=unassigned"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["items"][0]["id"], json!(ids[1]));
+    assert!(result["items"][0]["owner_id"].is_null());
+    assert_eq!(result["items"][0]["owner_active"], false);
+    let detail = format!("/api/control-center/plants/{}/master", ids[1]);
+    let (status, record) = request(&router, &detail, Some(token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(record["plant"]["owner_email"].is_null());
+    assert_eq!(record["plant"]["owner_active"], false);
+    assert_eq!(
+        request(&router, &format!("{path}?owner=invalid"), Some(token), None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, limited_email, limited_secret) =
+        identity(&db, "central_admin", true, vec!["plant.view"]).await;
+    let limited = login_before_step_up(
+        &router,
+        "/api/admin/auth/verify-totp",
+        &db,
+        &limited_email,
+        &limited_secret,
+    )
+    .await;
+    let limited_token = limited["token"].as_str().unwrap();
+    for uri in [path, detail.as_str()] {
+        assert_eq!(
+            request(&router, uri, Some(limited_token), None).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
+#[sqlx::test]
+async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
+    let router = trackmyrmc_backend::routes::build_app_router(state(db.clone()));
+    let (_, email, secret) = identity(
+        &db,
+        "central_admin",
+        true,
+        vec![
+            "plant.view",
+            "user.view",
+            "plant_owners.manage",
+            "audit.view",
+        ],
+    )
+    .await;
+    let login =
+        login_before_step_up(&router, "/api/admin/auth/verify-totp", &db, &email, &secret).await;
+    let token = login["token"].as_str().unwrap();
+    let (_, limited_email, limited_secret) =
+        identity(&db, "central_admin", true, vec!["plant.view", "user.view"]).await;
+    let limited = login_before_step_up(
+        &router,
+        "/api/admin/auth/verify-totp",
+        &db,
+        &limited_email,
+        &limited_secret,
+    )
+    .await;
+    let limited_token = limited["token"].as_str().unwrap();
+    let (_, other_email, other_secret) = identity(
+        &db,
+        "central_admin",
+        true,
+        vec!["plant.view", "user.view", "plant_owners.manage"],
+    )
+    .await;
+    let other = login_before_step_up(
+        &router,
+        "/api/admin/auth/verify-totp",
+        &db,
+        &other_email,
+        &other_secret,
+    )
+    .await;
+    let other_token = other["token"].as_str().unwrap();
+
+    let plants = "/api/control-center/plants/onboarding-imports";
+    let row = json!({
+        "kind":"plant","confirm_location":true,"plant_name":"Bulk plant fixture",
+        "address":"Synthetic batch lane","lat":19.4,"lng":73.4,"owner_name":"Fixture Owner",
+        "email":"import-owner@example.invalid","mobile":"12025550161","city":"Fixture City",
+        "state":"Fixture State","pincode":"410206","reason":"Fixture owner authorization confirmed"
+    });
+    let payload = json!({"rows":[row, row, {"kind":"staff"}]});
+    assert_eq!(
+        request(&router, plants, Some(token), Some(payload.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let step_up_code =
+        TotpEngine::compute_code(&secret, chrono::Utc::now().timestamp() as u64).unwrap();
+    assert_eq!(
+        request(
+            &router,
+            "/api/admin/auth/step-up",
+            Some(token),
+            Some(json!({"code": step_up_code})),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let other_step_up_code =
+        TotpEngine::compute_code(&other_secret, chrono::Utc::now().timestamp() as u64).unwrap();
+    assert_eq!(
+        request(
+            &router,
+            "/api/admin/auth/step-up",
+            Some(other_token),
+            Some(json!({"code": other_step_up_code})),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&router, plants, Some(limited_token), Some(payload.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (code, preview) = request(&router, plants, Some(token), Some(payload.clone())).await;
+    assert_eq!(code, StatusCode::OK, "{preview}");
+    assert_eq!(preview["rows"][0]["status"], "READY");
+    assert_eq!(preview["rows"][1]["status"], "REJECTED");
+    assert_eq!(preview["rows"][2]["status"], "REJECTED");
+    let (plant_exists, owner_exists, welcome_exists): (bool, bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM rmc_plants WHERE name=$1),
+                EXISTS(SELECT 1 FROM users WHERE email=$2),
+                EXISTS(SELECT 1 FROM plant_owner_welcome_deliveries w
+                       JOIN plant_listing_requests r ON r.id=w.request_id
+                       WHERE r.applicant_email=$2)",
+    )
+    .bind("Bulk plant fixture")
+    .bind("import-owner@example.invalid")
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        (plant_exists, owner_exists, welcome_exists),
+        (false, false, false)
+    );
+    let path = format!("{plants}/{}", preview["id"].as_str().unwrap());
+    assert_eq!(
+        request(&router, &path, Some(other_token), None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&router, &path, Some(token), Some(json!({"rows":[row]})))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let cancel = format!("{path}/cancel");
+    assert_eq!(
+        request(&router, &cancel, Some(other_token), Some(json!({})))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (cancelled, repeated) = tokio::join!(
+        request(&router, &cancel, Some(token), Some(json!({}))),
+        request(&router, &cancel, Some(token), Some(json!({}))),
+    );
+    assert_eq!(cancelled.0, StatusCode::OK);
+    assert_eq!(cancelled.1["status"], "CANCELLED");
+    assert_eq!(cancelled, repeated);
+    assert_eq!(
+        request(&router, &path, Some(token), Some(payload.clone()))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let (code, fresh) = request(&router, plants, Some(token), Some(payload.clone())).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_ne!(fresh["id"], preview["id"]);
+    assert_eq!(
+        request(&router, &path, Some(token), None).await.1["status"],
+        "CANCELLED"
+    );
+    let path = format!("{plants}/{}", fresh["id"].as_str().unwrap());
+    let (first, second) = tokio::join!(
+        request(&router, &path, Some(token), Some(payload.clone())),
+        request(&router, &path, Some(token), Some(payload)),
+    );
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(first, second);
+    let committed = first.1;
+    assert_eq!(committed["status"], "COMPLETED");
+    assert_eq!(
+        request(
+            &router,
+            &format!("{path}/cancel"),
+            Some(token),
+            Some(json!({}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let cancellation_audits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action='control_center.onboarding_import.cancel'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(cancellation_audits, 1);
+    assert_eq!(committed["rows"][0]["status"], "COMMITTED");
+    assert_eq!(committed["rows"][1]["status"], "REJECTED");
+    let (plant, intake, welcome): (Uuid, String, String) = sqlx::query_as(
+        "SELECT p.id,c.order_intake_mode,w.status FROM rmc_plants p
+         JOIN plant_admin_controls c ON c.plant_id=p.id
+         JOIN plant_listing_requests r ON r.plant_id=p.id
+         JOIN plant_owner_welcome_deliveries w ON w.request_id=r.id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(intake, "RFQ_ONLY");
+    assert_eq!(welcome, "PENDING");
+
+    let staff = json!({"rows":[{
+        "kind":"staff","plant_id":plant,"email":"import-staff@example.invalid",
+        "full_name":"Fixture Staff","role":"operator","reason":"Synthetic plant assignment"
+    }]});
+    let (code, preview) = request(&router, plants, Some(token), Some(staff.clone())).await;
+    assert_eq!(code, StatusCode::OK, "{preview}");
+    assert_eq!(preview["rows"][0]["status"], "READY");
+    let path = format!("{plants}/{}", preview["id"].as_str().unwrap());
+    let (code, result) = request(&router, &path, Some(token), Some(staff)).await;
+    assert_eq!(code, StatusCode::OK, "{result}");
+    assert_eq!(result["rows"][0]["status"], "COMMITTED");
+    let assignment: (String, bool) =
+        sqlx::query_as("SELECT employment_status,is_active FROM plant_staff WHERE plant_id=$1")
+            .bind(plant)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(assignment, ("PENDING".into(), false));
+    let audit_path = "/api/control-center/collections/audit";
+    let (code, audit) = request(&router, audit_path, Some(token), None).await;
+    assert_eq!(code, StatusCode::OK, "{audit}");
+    let events = audit["items"].as_array().unwrap();
+    assert!(events
+        .iter()
+        .any(|event| event["source"] == "staff_lifecycle"
+            && event["action"] == "INVITED"
+            && event["plant_id"] == json!(plant)
+            && event["actor_role"] == "central_admin"));
+    assert!(events.iter().any(|event| event["source"] == "platform"
+        && event["action"] == "control_center.onboarding_import.commit"));
+    assert!(!audit.to_string().contains("import-staff@example.invalid"));
+    assert_eq!(
+        request(&router, audit_path, Some(limited_token), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
     );
 }

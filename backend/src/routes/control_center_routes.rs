@@ -36,7 +36,25 @@ pub async fn collection(
         "service_enquiries"=>("support.view","SELECT jsonb_build_object('id',id,'service_type',service_type,'contact_name',contact_name,'contact_phone',contact_phone,'location',location,'required_date',required_date,'details',details,'status',status,'assigned_to',assigned_to,'assignee',(SELECT full_name FROM users WHERE id=assigned_to),'created_at',created_at) FROM customer_service_enquiries ORDER BY created_at DESC LIMIT $1 OFFSET $2"),
         "rmc_rfq_leads"=>("support.view","SELECT jsonb_build_object('id',id,'customer_name',customer_name,'customer_email',customer_email,'customer_gstin',customer_gstin,'site_contact_phone',site_contact_phone,'grade',grade,'quantity_m3',quantity_m3::DOUBLE PRECISION,'site_address',site_address,'delivery_date',delivery_date,'pump_required',pump_required,'google_place_id',google_place_id,'status',status,'outreach_status',outreach_status,'outreach_notes',outreach_notes,'created_at',created_at) FROM rmc_rfq_leads ORDER BY created_at DESC LIMIT $1 OFFSET $2"),
         "kyc"=>("kyc.view","SELECT jsonb_build_object('customer_id',p.user_id,'customer',u.full_name,'verified_name',p.verified_name,'status',p.kyc_status,'evidence_verified',EXISTS(SELECT 1 FROM customer_digilocker_sessions d WHERE d.user_id=p.user_id AND d.status='PENDING' AND d.verified_at IS NOT NULL AND d.provider_environment=$3)) FROM user_profiles p JOIN users u ON u.id=p.user_id WHERE u.role='customer' AND u.is_active AND p.kyc_status='pending' ORDER BY p.updated_at LIMIT $1 OFFSET $2"),
-        "audit"=>("audit.view","SELECT jsonb_build_object('id',id,'action',action,'resource_type',resource_type,'resource_id',resource_id,'created_at',created_at) FROM audit_logs ORDER BY id LIMIT $1 OFFSET $2"),
+        "audit"=>("audit.view",r#"
+            SELECT jsonb_build_object('id',id,'source',source,'action',action,'resource_type',resource_type,
+                'resource_id',resource_id,'created_at',occurred,'actor_id',actor_id,
+                'actor_role',actor_role,'plant_id',plant_id,'module',module)
+            FROM (
+                SELECT id,'platform'::text AS source,action::text,resource_type::text,resource_id::text,
+                    created_at AS occurred,user_id AS actor_id,NULL::text AS actor_role,
+                    NULL::uuid AS plant_id,NULL::text AS module
+                FROM audit_logs
+                UNION ALL
+                SELECT id,'staff_lifecycle',action,'staff_assignment',assignment_id::text,
+                    occurred_at,actor_user_id,actor_role,plant_id,NULL
+                FROM plant_staff_lifecycle_audit
+                UNION ALL
+                SELECT id,'staff_permissions','staff_permission.update','staff_membership',staff_user_id::text,
+                    changed_at,actor_user_id,NULL,plant_id,module_key
+                FROM plant_staff_module_permission_audit
+            ) events ORDER BY occurred DESC,source,id DESC LIMIT $1 OFFSET $2
+        "#),
         "sessions"=>("session.view","SELECT jsonb_build_object('user_id',user_id,'created_at',created_at,'expires_at',expires_at,'revoked',revoked_at IS NOT NULL) FROM control_center_sessions ORDER BY created_at,token_hash LIMIT $1 OFFSET $2"),
         _=>return Err(AppError::NotFound("Control Center workspace not found".into())),
     };
@@ -161,7 +179,7 @@ pub(crate) async fn require_recent_step_up_using<
 ) -> Result<(), AppError> {
     let token_hash = session_token_hash(headers)?;
     let verified: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM control_center_sessions WHERE user_id = $1 AND token_hash = $2 AND revoked_at IS NULL AND expires_at > clock_timestamp())",
+        "SELECT EXISTS(SELECT 1 FROM control_center_step_ups WHERE user_id = $1 AND token_hash = $2 AND expires_at > clock_timestamp())",
     )
     .bind(user.user_id)
     .bind(token_hash)
@@ -169,7 +187,7 @@ pub(crate) async fn require_recent_step_up_using<
     .await?;
     if !verified {
         return Err(AppError::Forbidden(
-            "Active admin session is required for this action".to_string(),
+            "Recent authenticator verification is required for this action".to_string(),
         ));
     }
     Ok(())
@@ -687,6 +705,7 @@ pub struct PlantMasterFilter {
     state: Option<String>,
     pincode: Option<String>,
     area: Option<String>,
+    owner: Option<String>,
     status: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
@@ -714,6 +733,10 @@ pub async fn list_plant_master(
     let state_filter = bounded_plant_filter(filters.state, "state")?;
     let pincode = bounded_plant_filter(filters.pincode, "pincode")?;
     let area = bounded_plant_filter(filters.area, "area")?;
+    let owner = filters.owner.as_deref().unwrap_or("all");
+    if !matches!(owner, "all" | "assigned" | "unassigned") {
+        return Err(AppError::BadRequest("Invalid plant owner filter".into()));
+    }
     let status = filters.status.as_deref().unwrap_or("all");
     if !matches!(
         status,
@@ -731,11 +754,25 @@ pub async fn list_plant_master(
     // total, independent of the current page. Never interpolate client input.
     let predicate = r#"
         FROM rmc_plants p
-        JOIN users u ON u.id = p.owner_id
-        WHERE ($1 = '' OR p.name ILIKE '%' || $1 || '%'
-               OR p.code ILIKE '%' || $1 || '%'
-               OR COALESCE(p.pincode, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(p.google_place_id, '') ILIKE '%' || $1 || '%')
+        LEFT JOIN users u ON u.id = p.owner_id AND u.role IN ('owner', 'plant_owner')
+        WHERE ($1 = ''
+               OR strpos(lower(p.name), lower($1)) > 0
+               OR strpos(lower(p.code), lower($1)) > 0
+               OR strpos(lower(p.id::text), lower($1)) > 0
+               OR strpos(lower(COALESCE(p.pincode, '')), lower($1)) > 0
+               OR strpos(lower(COALESCE(p.google_place_id, '')), lower($1)) > 0
+               OR strpos(lower(p.address_line), lower($1)) > 0
+               OR strpos(lower(p.city), lower($1)) > 0
+               OR strpos(lower(COALESCE(u.full_name, '')), lower($1)) > 0
+               OR strpos(lower(COALESCE(u.email, '')), lower($1)) > 0
+               OR ($1 ~ '^[+0-9 ()-]+$'
+                   AND length(regexp_replace($1, '[^0-9]', '', 'g')) >= 7
+                   AND (strpos(regexp_replace(COALESCE(u.phone, ''), '[^0-9]', '', 'g'),
+                               regexp_replace($1, '[^0-9]', '', 'g')) > 0
+                        OR strpos(regexp_replace(p.contact_phone, '[^0-9]', '', 'g'),
+                                  regexp_replace($1, '[^0-9]', '', 'g')) > 0)))
+          AND ($7 = 'all' OR ($7 = 'assigned' AND u.id IS NOT NULL)
+               OR ($7 = 'unassigned' AND u.id IS NULL))
           AND ($2 = '' OR p.city ILIKE '%' || $2 || '%')
           AND ($3 = '' OR p.state ILIKE '%' || $3 || '%')
           AND ($5 = '' OR COALESCE(p.pincode, '') ILIKE '%' || $5 || '%')
@@ -767,6 +804,7 @@ pub async fn list_plant_master(
         .bind(status)
         .bind(&pincode)
         .bind(&area)
+        .bind(owner)
         .fetch_one(&state.db)
         .await?;
     let rows: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
@@ -779,14 +817,14 @@ pub async fn list_plant_master(
             'google_place_blocked',EXISTS(SELECT 1 FROM google_plant_visibility_exclusions x
                 WHERE x.place_id=p.google_place_id AND NOT x.is_visible),
             'owner_id',u.id,'owner_name',u.full_name,'owner_email',u.email,
-            'owner_active',u.is_active,
+            'owner_active',COALESCE(u.is_active,FALSE),
             'onboarding_approved',EXISTS(
                 SELECT 1 FROM plant_listing_requests lr
                 WHERE lr.plant_id=p.id AND lr.status='APPROVED'),
             'intake_mode',COALESCE((SELECT order_intake_mode FROM plant_admin_controls WHERE plant_id=p.id),'DIRECT'),
             'staff_count',(SELECT COUNT(*) FROM plant_staff ps
                 WHERE ps.plant_id=p.id AND ps.is_active AND ps.removed_at IS NULL))
-        {predicate} ORDER BY p.updated_at DESC,p.id LIMIT $7 OFFSET $8
+        {predicate} ORDER BY p.updated_at DESC,p.id LIMIT $8 OFFSET $9
     "#
     ))
     .bind(&q)
@@ -795,6 +833,7 @@ pub async fn list_plant_master(
     .bind(status)
     .bind(&pincode)
     .bind(&area)
+    .bind(owner)
     .bind(limit)
     .bind(offset)
     .fetch_all(&state.db)
@@ -825,12 +864,12 @@ pub async fn get_plant_master(
                 WHERE x.place_id=p.google_place_id AND NOT x.is_visible),
             'capacity_m3_per_hr',p.capacity_m3_per_hr,
             'owner_id',u.id,'owner_name',u.full_name,'owner_email',u.email,
-            'owner_active',u.is_active,'owner_verified',u.is_verified,
+            'owner_active',COALESCE(u.is_active,FALSE),'owner_verified',COALESCE(u.is_verified,FALSE),
             'onboarding_approved',EXISTS(
                 SELECT 1 FROM plant_listing_requests lr
                 WHERE lr.plant_id=p.id AND lr.status='APPROVED'),
             'intake_mode',COALESCE((SELECT order_intake_mode FROM plant_admin_controls WHERE plant_id=p.id),'DIRECT'))
-        FROM rmc_plants p JOIN users u ON u.id=p.owner_id WHERE p.id=$1
+        FROM rmc_plants p LEFT JOIN users u ON u.id=p.owner_id AND u.role IN ('owner', 'plant_owner') WHERE p.id=$1
     "#,
     )
     .bind(plant_id)
@@ -851,7 +890,86 @@ pub async fn get_plant_master(
     .bind(plant_id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!({"plant":plant,"staff":staff})))
+    let mut response = json!({"plant":plant,"staff":staff});
+    if admin.require("plant_owners.manage").is_ok() {
+        let deliveries: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
+            r#"
+            SELECT DISTINCT ON (d.channel) jsonb_build_object(
+                'channel',d.channel,'status',d.status,'attempts',d.attempts,
+                'failure',CASE
+                    WHEN d.last_error IN (
+                        'provider_reported_bounce','provider_reported_failure',
+                        'provider_outcome_unknown','recipient_ineligible',
+                        'idempotency_window_expired','provider_rate_limited',
+                        'provider_retryable','provider_rejected','provider_unreachable',
+                        'invalid_receipt'
+                    ) THEN d.last_error
+                    WHEN d.last_error IS NOT NULL THEN 'delivery_error'
+                END) || CASE WHEN {retryable} THEN jsonb_build_object('retry_request_id',d.request_id)
+                    ELSE jsonb_build_object() END
+            FROM plant_owner_welcome_deliveries d
+            JOIN plant_listing_requests lr ON lr.id=d.request_id AND lr.status='APPROVED'
+            JOIN rmc_plants p ON p.id=lr.plant_id AND p.owner_id=d.owner_id
+            JOIN users u ON u.id=p.owner_id
+            WHERE p.id=$1
+            ORDER BY d.channel,d.created_at DESC,d.request_id DESC
+            "#,
+            retryable = crate::services::plant_owner_welcome::MANUAL_RETRY
+        ))
+        .bind(plant_id)
+        .fetch_all(&state.db)
+        .await?;
+        response["welcome_deliveries"] = json!(deliveries);
+    }
+    Ok(Json(response))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WelcomeRetry {
+    attempts: i32,
+}
+
+pub async fn retry_owner_welcome(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    Path((plant, request, channel)): Path<(Uuid, Uuid, String)>,
+    Json(body): Json<WelcomeRetry>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let mut tx = state.db.begin().await?;
+    super::staff_workspace_drafts::lock_admin(&mut tx, &admin, true).await?;
+    let updated = sqlx::query(&format!(
+        "UPDATE plant_owner_welcome_deliveries d SET status='PENDING',last_error=NULL
+         FROM plant_listing_requests lr JOIN rmc_plants p ON p.id=lr.plant_id
+         JOIN users u ON u.id=p.owner_id
+         WHERE d.request_id=$1 AND d.channel=$2 AND d.attempts=$3 AND p.id=$4
+           AND lr.id=d.request_id AND lr.status='APPROVED' AND p.is_active
+           AND d.owner_id=u.id AND u.is_active AND u.role IN ('owner','plant_owner')
+           AND {retryable}",
+        retryable = crate::services::plant_owner_welcome::MANUAL_RETRY
+    ))
+    .bind(request)
+    .bind(&channel)
+    .bind(body.attempts)
+    .bind(plant)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "Delivery is no longer eligible for retry".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+         VALUES($1,'control_center.welcome_retry','rmc_plant',$2,$3)",
+    )
+    .bind(admin.user_id)
+    .bind(plant.to_string())
+    .bind(json!({"request_id":request,"channel":channel,"previous_attempts":body.attempts}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"status":"PENDING"})))
 }
 
 #[cfg(test)]

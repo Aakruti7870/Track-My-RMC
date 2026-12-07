@@ -31,7 +31,7 @@ pub(crate) async fn ensure_plant_staff_or_owner(
         }
     }
     let is_staff: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM plant_staff WHERE plant_id = $1 AND user_id = $2 AND is_active = TRUE)",
+        "SELECT EXISTS(SELECT 1 FROM plant_staff WHERE plant_id = $1 AND user_id = $2 AND is_active = TRUE AND removed_at IS NULL AND employment_status = 'ACTIVE')",
     )
     .bind(plant_id)
     .bind(auth_user.user_id)
@@ -407,12 +407,25 @@ pub async fn update_vehicle_status(
     )
     .await?;
 
-    sqlx::query("UPDATE transit_mixers SET status = $1 WHERE id = $2 AND plant_id = $3")
-        .bind(&payload.status)
-        .bind(vehicle_id)
-        .bind(plant_id)
-        .execute(&state.db)
+    let mut tx = state.db.begin().await?;
+    let updated =
+        sqlx::query("UPDATE transit_mixers SET status = $1 WHERE id = $2 AND plant_id = $3")
+            .bind(&payload.status)
+            .bind(vehicle_id)
+            .bind(plant_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    if updated != 1 {
+        return Err(AppError::NotFound("Vehicle not found in this plant".into()));
+    }
+    sqlx::query("INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,'fleet.vehicle.status','transit_mixer',$2,$3)")
+        .bind(auth_user.user_id)
+        .bind(vehicle_id.to_string())
+        .bind(json!({"plant_id":plant_id,"status":payload.status,"actor_role":auth_user.role}))
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
 
     Ok(Json(
         json!({ "success": true, "message": "Vehicle status updated" }),

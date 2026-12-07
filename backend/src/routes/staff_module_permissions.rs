@@ -128,7 +128,7 @@ pub const ALL_KEYS: [&str; 20] = [
 pub fn known_module(key: &str) -> bool {
     ALL_KEYS.contains(&key)
 }
-const ALL_LABELS: [&str; 20] = [
+pub(crate) const ALL_LABELS: [&str; 20] = [
     "Dispatch Queue",
     "Fleet Availability",
     "Challan & Gate Pass",
@@ -211,7 +211,9 @@ pub fn role_ceiling(role: &str, key: &str) -> Option<Grant> {
         }
         _ => Grant::new(false, false, false),
     };
-    if key == "plant_reports" && ceiling.view {
+    if (key == "plant_reports" || (key == "payroll" && matches!(role, "accountant" | "admin")))
+        && ceiling.view
+    {
         ceiling.export = true;
     }
     if ALL_KEYS.contains(&key) {
@@ -298,6 +300,7 @@ async fn active_staff_role<'e>(
         "SELECT ps.role FROM plant_staff ps JOIN users u ON u.id=ps.user_id \
          JOIN rmc_plants p ON p.id=ps.plant_id \
          WHERE ps.plant_id=$1 AND ps.user_id=$2 AND ps.is_active=TRUE \
+         AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE' \
          AND u.is_active=TRUE AND u.role=ps.role AND p.is_active=TRUE",
     )
     .bind(plant)

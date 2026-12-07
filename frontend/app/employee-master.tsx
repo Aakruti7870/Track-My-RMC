@@ -47,8 +47,9 @@ export default function EmployeeMasterScreen() {
   const router = useRouter();
   const toast = useToast();
   const insets = useSafeAreaInsets();
-  const allowed = user?.role === "plant_owner" || user?.role === "accountant";
-  const canEdit = user?.role === "plant_owner";
+  const isOwner = user?.role === "plant_owner" || user?.role === "owner";
+  const allowed = isOwner || user?.role === "accountant";
+  const canEdit = isOwner;
 
   const [data, setData] = useState<HrResponse | null>(null);
   const [selected, setSelected] = useState<Employee | null>(null);

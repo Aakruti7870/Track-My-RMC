@@ -130,44 +130,55 @@ async fn invite_inner(
     body: Invitation,
     admin_headers: Option<&HeaderMap>,
 ) -> Result<Json<Value>, AppError> {
+    let mut tx = state.db.begin().await?;
+    let result = invite_in_tx(&mut tx, actor, plant, body, admin_headers).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+// The planner can register an identity and link the saved draft atomically.
+pub(crate) async fn invite_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &AuthUser,
+    plant: Uuid,
+    body: Invitation,
+    admin_headers: Option<&HeaderMap>,
+) -> Result<Json<Value>, AppError> {
     let why = reason(&body.reason)?;
-    let email = body.email.trim().to_ascii_lowercase();
-    if email.len() > 254
-        || !email.contains('@')
-        || email.split('@').count() != 2
-        || email.contains(char::is_whitespace)
-        || body.full_name.trim().is_empty()
-        || body.full_name.len() > 120
+    let email = super::plant_onboarding::normalized_email(&body.email)?;
+    let name = body.full_name.trim();
+    if name.is_empty()
+        || name.len() > 120
+        || name.chars().any(char::is_control)
         || !ROLES.contains(&body.role.as_str())
     {
         return Err(AppError::BadRequest(
-            "Enter a valid work email, name and existing staff role".into(),
+            "Enter a valid name and existing staff role".into(),
         ));
     }
-    let mut tx = state.db.begin().await?;
     // Serialize same-email registration, including case variants. The unique
     // registered-email index also protects independent registration paths.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(&email)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     let found: Option<(Uuid, String, bool)> = sqlx::query_as(
         "SELECT id,role,is_active FROM users WHERE lower(btrim(email))=$1 FOR UPDATE",
     )
     .bind(&email)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let staff=match found {
         Some((id,role,true)) if role==body.role && id!=actor.user_id => id,
         Some(_) => return Err(AppError::Conflict("Email belongs to an incompatible or inactive identity".into())),
         None => sqlx::query_scalar("INSERT INTO users(phone,email,hashed_password,full_name,role) VALUES($1,$2,'!email-otp-mfa-only',$3,$4) RETURNING id")
-            .bind(format!("s-{}",&Uuid::new_v4().simple().to_string()[..18])).bind(&email).bind(body.full_name.trim()).bind(&body.role).fetch_one(&mut *tx).await?,
+            .bind(format!("s-{}",&Uuid::new_v4().simple().to_string()[..18])).bind(&email).bind(name).bind(&body.role).fetch_one(&mut **tx).await?,
     };
     let occupied: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM plant_staff WHERE user_id=$1 AND removed_at IS NULL)",
     )
     .bind(staff)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if occupied {
         return Err(AppError::Conflict(
@@ -175,36 +186,35 @@ async fn invite_inner(
         ));
     }
     if let Some(headers) = admin_headers {
-        super::control_center_routes::require_recent_step_up_using(&mut *tx, actor, headers)
+        super::control_center_routes::require_recent_step_up_using(&mut **tx, actor, headers)
             .await?;
         let authorized: Option<Uuid> = sqlx::query_scalar("SELECT p.id FROM rmc_plants p
             JOIN users u ON u.id=p.owner_id WHERE p.id=$1 AND p.is_active
             AND u.is_active AND u.role IN ('owner','plant_owner')
             AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED')
-            FOR SHARE OF p,u").bind(plant).fetch_optional(&mut *tx).await?;
+            FOR SHARE OF p,u").bind(plant).fetch_optional(&mut **tx).await?;
         if authorized != Some(plant) {
             return Err(AppError::Conflict(
                 "Staff require an active onboarded plant and active owner".into(),
             ));
         }
     } else {
-        super::plant_staff_manager::lock_authorization(&mut tx, actor, plant, "staff").await?;
+        super::plant_staff_manager::lock_authorization(tx, actor, plant, "staff").await?;
     }
     let expires = Utc::now() + Duration::days(7);
     sqlx::query("INSERT INTO plant_staff(plant_id,user_id,role,is_active,employment_status,invitation_expires_at,status_reason)
         VALUES($1,$2,$3,FALSE,'PENDING',$4,$5) ON CONFLICT(plant_id,user_id) DO UPDATE SET
         assignment_id=uuid_generate_v4(),role=EXCLUDED.role,is_active=FALSE,removed_at=NULL,removed_by=NULL,
         employment_status='PENDING',invitation_expires_at=$4,status_reason=$5")
-        .bind(plant).bind(staff).bind(&body.role).bind(expires).bind(why).execute(&mut *tx).await.map_err(slot_error)?;
+        .bind(plant).bind(staff).bind(&body.role).bind(expires).bind(why).execute(&mut **tx).await.map_err(slot_error)?;
     // Rehire never restores old permissions, delegations or credentials.
-    revoke_in_tx(&mut tx, staff, actor.user_id).await?;
+    revoke_in_tx(tx, staff, actor.user_id).await?;
     sqlx::query("DELETE FROM plant_staff_module_permissions WHERE plant_id=$1 AND user_id=$2")
         .bind(plant)
         .bind(staff)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    audit(&mut tx, actor, plant, staff, "INVITED", None, why).await?;
-    tx.commit().await?;
+    audit(tx, actor, plant, staff, "INVITED", None, why).await?;
     Ok(Json(
         json!({"success":true,"staff_user_id":staff,"status":"PENDING","expires_at":expires,
         "message":"Work email registered. Employee must verify email and complete authenticator MFA before activation."}),

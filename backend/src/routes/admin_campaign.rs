@@ -209,67 +209,16 @@ pub struct CampaignDecision {
 }
 
 async fn approved_meta_template(state: &AppState, name: &str) -> Result<(), AppError> {
-    let token = state
-        .config
-        .meta_whatsapp_token
-        .as_deref()
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| AppError::Forbidden("Meta token unavailable".into()))?;
-    let waba = state
-        .config
-        .meta_whatsapp_waba_id
-        .as_deref()
-        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        .ok_or_else(|| {
-            AppError::Forbidden("Meta WhatsApp Business Account not configured".into())
-        })?;
     let language = std::env::var("META_ADMIN_MARKETING_LOCALE").unwrap_or_else(|_| "en_US".into());
-    let url = crate::routes::admin_whatsapp::meta_graph_endpoint(
-        &state.config.meta_graph_api_version,
-        waba,
-        "message_templates",
-    )?;
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|_| AppError::InternalError("HTTP client unavailable".into()))?;
-    let response = client
-        .get(url)
-        .bearer_auth(token)
-        .query(&[
-            ("name", name),
-            ("fields", "name,status,category,language"),
-            ("limit", "30"),
-        ])
-        .send()
-        .await
-        .map_err(|_| AppError::Forbidden("Meta template approval could not be verified".into()))?;
-    if !response.status().is_success() {
-        return Err(AppError::Forbidden(
-            "Cannot verify Meta marketing template approval".into(),
-        ));
-    }
-    let data: Value = response
-        .json()
-        .await
-        .map_err(|_| AppError::Forbidden("Invalid Meta template approval response".into()))?;
-    let approved = data["data"].as_array().is_some_and(|items| {
-        items.iter().any(|item| {
-            item["name"].as_str() == Some(name)
-                && item["status"] == "APPROVED"
-                && item["category"] == "MARKETING"
-                && item["language"].as_str() == Some(language.as_str())
-        })
-    });
-    if !approved {
-        return Err(AppError::Forbidden(
-            "Meta template must be APPROVED as MARKETING for the configured locale".into(),
-        ));
-    }
-    Ok(())
+    crate::services::whatsapp_service::require_approved_template(
+        state,
+        name,
+        &language,
+        "MARKETING",
+    )
+    .await
 }
+
 pub async fn approve(
     State(state): State<AppState>,
     admin: WebAdmin,
@@ -390,6 +339,51 @@ pub async fn launch(
         json!({"success":true,"queued":inserted,"status":"SENDING"}),
     ))
 }
+pub async fn sending_state(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
+    Path((id, operation)): Path<(Uuid, String)>,
+    Json(body): Json<CampaignDecision>,
+) -> Result<Json<Value>, AppError> {
+    admin.require("support.manage")?;
+    let why = reason(&body.reason)?;
+    let (before, after, action) = match operation.as_str() {
+        "pause" => ("SENDING", "PAUSED", "marketing.campaign.paused"),
+        "resume" if activation_enabled() => ("PAUSED", "SENDING", "marketing.campaign.resumed"),
+        "resume" => return Err(AppError::Conflict("Marketing sending is disabled".into())),
+        _ => return Err(AppError::NotFound("Unknown campaign operation".into())),
+    };
+    let mut tx = state.db.begin().await?;
+    crate::routes::control_center_routes::require_recent_step_up_using(&mut *tx, &admin, &headers)
+        .await?;
+    let updated = sqlx::query(
+        "UPDATE admin_marketing_campaign_drafts SET status=$3 WHERE id=$1 AND status=$2",
+    )
+    .bind(id)
+    .bind(before)
+    .bind(after)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Err(AppError::Conflict("Campaign state changed; refresh".into()));
+    }
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+         VALUES($1,$2,'marketing_campaign',$3,$4)",
+    )
+    .bind(admin.user_id)
+    .bind(action)
+    .bind(id.to_string())
+    .bind(json!({"reason":why,"in_flight_delivery_may_complete":true}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"success":true,"status":after,"in_flight_may_complete":true}),
+    ))
+}
+
 pub async fn cancel(
     State(state): State<AppState>,
     admin: WebAdmin,
@@ -403,7 +397,7 @@ pub async fn cancel(
     let mut tx = state.db.begin().await?;
     let updated = sqlx::query(
         "UPDATE admin_marketing_campaign_drafts SET status='CANCELLED',cancelled_at=NOW()
-       WHERE id=$1 AND status IN ('DRAFT','APPROVED','SENDING')",
+       WHERE id=$1 AND status IN ('DRAFT','APPROVED','SENDING','PAUSED')",
     )
     .bind(id)
     .execute(&mut *tx)
@@ -541,8 +535,16 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         .await?;
         if !allowed || !activation_enabled() {
             sqlx::query(
-                "UPDATE admin_marketing_deliveries SET status='cancelled',updated_at=NOW()
-            WHERE id=$1 AND status='uncertain'",
+                "UPDATE admin_marketing_deliveries d
+                 SET status=CASE WHEN k.status IN ('PAUSED','SENDING')
+                         AND c.consent_status='OPTED_IN' AND c.consent_recorded_at IS NOT NULL
+                         AND NOT EXISTS (SELECT 1 FROM whatsapp_marketing_opt_outs o
+                                         WHERE o.phone_e164=c.phone_e164)
+                         AND c.consent_evidence IS NOT NULL AND length(btrim(c.consent_evidence))>=12
+                         THEN 'pending' ELSE 'cancelled' END,
+                     reserved_at=NULL,updated_at=NOW()
+                 FROM admin_marketing_campaign_drafts k,admin_marketing_contacts c
+                 WHERE d.id=$1 AND d.status='uncertain' AND k.id=d.campaign_id AND c.id=d.contact_id",
             )
             .bind(id)
             .execute(&state.db)

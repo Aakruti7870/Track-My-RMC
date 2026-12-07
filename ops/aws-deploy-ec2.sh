@@ -156,6 +156,7 @@ server {
     listen 443 ssl;
     listen [::]:443 ssl;
     server_name trackmyrmc.com;
+    server_tokens off;
 
     ssl_certificate /etc/letsencrypt/live/trackmyrmc.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/trackmyrmc.com/privkey.pem;
@@ -187,6 +188,7 @@ server {
         add_header Cache-Control "no-cache, no-store, must-revalidate";
         add_header Strict-Transport-Security "max-age=31536000" always;
         add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://trackmyrmc.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
 
@@ -196,6 +198,7 @@ server {
         alias /opt/trackmyrmc/admin-web/assets/;
         add_header Strict-Transport-Security "max-age=31536000" always;
         add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://trackmyrmc.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
 
@@ -213,6 +216,7 @@ server {
         alias /opt/trackmyrmc/admin-web/;
         add_header Strict-Transport-Security "max-age=31536000" always;
         add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://trackmyrmc.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
         add_header Cache-Control "no-store" always;
@@ -224,6 +228,7 @@ server {
         limit_req_status 429;
         add_header Cache-Control "no-store" always;
         add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options "nosniff" always;
         proxy_pass http://127.0.0.1:8000;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -238,6 +243,7 @@ server {
         limit_req_status 429;
         add_header Cache-Control "no-store" always;
         add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options "nosniff" always;
         proxy_pass http://127.0.0.1:8000;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -248,6 +254,8 @@ server {
     }
 
     location /api/ {
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options "nosniff" always;
         proxy_pass http://127.0.0.1:8000;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -259,6 +267,8 @@ server {
     }
 
     location = /health {
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options "nosniff" always;
         proxy_pass http://127.0.0.1:8000/health;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -298,6 +308,7 @@ server {
         add_header Cache-Control "public, max-age=31536000, immutable";
         add_header Strict-Transport-Security "max-age=31536000" always;
         add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header Content-Security-Policy "object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
     }
@@ -307,6 +318,7 @@ server {
         add_header Cache-Control "no-cache, no-store, must-revalidate" always;
         add_header Strict-Transport-Security "max-age=31536000" always;
         add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "no-referrer" always;
         # Minimal web-app CSP; do not impose Admin's script-src restrictions on Expo.
         add_header Content-Security-Policy "object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;

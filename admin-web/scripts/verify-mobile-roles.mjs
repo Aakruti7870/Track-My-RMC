@@ -6,6 +6,14 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import {
+  buildExpoEnv,
+  cleanupChildren,
+  isDiagnosticLine,
+  positiveTimeoutMs,
+  ready,
+  sanitizeFailureMessage,
+} from './lib/mobile-roles-harness.mjs';
 
 // The real Expo UI, Rust router and disposable PostgreSQL database are used.
 // Only delivery is replaced. All transient codes remain in process memory;
@@ -85,27 +93,28 @@ await new Promise(resolve => sink.listen(8302, '127.0.0.1', resolve));
 const children = [];
 const startupDiagnostics = [];
 function start(command, args, options = {}) {
-  const child = spawn(command, args, { cwd: root, env: process.env, stdio: ['pipe', 'ignore', 'pipe'], ...options });
+  const child = spawn(command, args, {
+    cwd: root,
+    env: process.env,
+    stdio: ['pipe', 'ignore', 'pipe'],
+    detached: process.platform !== 'win32',
+    ...options,
+  });
   let partial = '';
   child.stderr.on('data', chunk => {
     partial += chunk;
     const lines = partial.split('\n');
     partial = lines.pop().slice(-1024);
     for (const line of lines) {
-      if (/^CI-FIXTURE: [a-z0-9=_ -]+$/i.test(line.trim())) startupDiagnostics.push(line.trim());
+      if (isDiagnosticLine(line)) startupDiagnostics.push(line.trim());
     }
   });
-  child.on('error', () => {});
+  child.on('error', error => {
+    const code = error?.code ? String(error.code) : 'SPAWN_ERROR';
+    startupDiagnostics.push(`CI-FIXTURE: child_error=${code}`);
+  });
   children.push(child);
   return child;
-}
-async function ready(url, child) {
-  for (let attempt = 0; attempt < 180; attempt++) {
-    if (child.exitCode !== null) throw new Error('Fixture process stopped');
-    try { if ((await fetch(url, { signal: AbortSignal.timeout(1000) })).ok) return; } catch { /* starting */ }
-    await new Promise(resolve => setTimeout(resolve, 1000));
-  }
-  throw new Error('Fixture startup deadline exceeded');
 }
 let browser;
 let activeRole = 'startup', phase = 'fixture';
@@ -119,19 +128,23 @@ async function respectOtpCooldown(){
 try {
   const api = start('cargo', ['run', '--manifest-path', 'backend/Cargo.toml', '--example', 'mobile_browser_fixture']);
   api.stdin.end(JSON.stringify({ capture_token: captureToken, totp_secrets: Object.fromEntries([...authenticators].map(([role, bytes]) => [role, base32(bytes)])) }));
-  await ready('http://127.0.0.1:8301/health', api);
+  await ready('http://127.0.0.1:8301/health', api, {
+    label: 'API fixture',
+    requestTimeoutMs: 5000,
+    deadlineMs: positiveTimeoutMs(process.env.FIXTURE_STARTUP_TIMEOUT_MS, 180000),
+  });
   phase = 'Expo startup';
+  const expoEnv = buildExpoEnv(process.env, 'http://127.0.0.1:8301');
   const web = start(process.execPath, ['node_modules/expo/bin/cli', 'start', '--web', '--localhost', '--port', '8081', '--max-workers', '2'], {
     cwd: fileURLToPath(new URL('../../frontend/', import.meta.url)),
-    env: {
-      PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
-      CI: 'true', EXPO_OFFLINE: '1', EXPO_NO_TELEMETRY: '1',
-      __UNSAFE_EXPO_HOME_DIRECTORY:process.env.__UNSAFE_EXPO_HOME_DIRECTORY,
-      EXPO_PUBLIC_BACKEND_URL: 'http://127.0.0.1:8301',
-      EXPO_PUBLIC_CROSS_ORIGIN_COOKIES: 'true',
-    },
+    env: expoEnv,
   });
-  await ready('http://127.0.0.1:8081', web);
+  const expoDeadlineMs = positiveTimeoutMs(process.env.EXPO_STARTUP_TIMEOUT_MS, 240000);
+  await ready('http://127.0.0.1:8081', web, {
+    label: 'Expo dev server',
+    requestTimeoutMs: Math.min(120000, expoDeadlineMs),
+    deadlineMs: expoDeadlineMs,
+  });
   browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE} : {});
   for (const user of manifest.users) {
     activeRole = user.role;
@@ -791,15 +804,18 @@ try {
 } catch (error) {
   // Playwright errors can contain fill values. Never print the original error.
   console.error(`FAIL: synthetic mobile browser role=${activeRole} phase=${phase}. No credential-bearing diagnostics retained.`);
-  const safeFailure = String(error?.message).includes('strict mode violation') ? 'Ambiguous locator' : String(error?.message).includes('Timeout') ? 'Timeout' : 'Assertion or runtime failure';
+  const safeFailure = sanitizeFailureMessage(error);
   console.error(`Failure category: ${safeFailure}`);
   for (const diagnostic of safeDiagnostics) console.error(diagnostic);
   console.error(`Completed API paths: ${[...safeSuccessfulPaths].join(', ')}`);
   for (const diagnostic of startupDiagnostics) console.error(diagnostic);
+  if (activeRole === 'startup' && /^(API fixture|Expo dev server) /.test(String(error?.message))) {
+    console.error(String(error.message));
+  }
   process.exitCode = 1;
 } finally {
   await browser?.close();
-  for (const child of children.reverse()) child.kill('SIGTERM');
+  await cleanupChildren(children);
   deliveries.clear();
   authenticators.clear();
   await new Promise(resolve => sink.close(resolve));

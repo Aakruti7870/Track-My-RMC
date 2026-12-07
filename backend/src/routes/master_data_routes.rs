@@ -143,11 +143,29 @@ pub async fn update_plant_profile(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin", "accountant"])?;
     ensure_plant_staff_or_owner(&state, &auth_user, plant_id).await?;
+    if auth_user.role == "accountant" {
+        super::staff_module_permissions::require(
+            &state,
+            &auth_user,
+            plant_id,
+            "rate_cards",
+            super::staff_module_permissions::Action::View,
+        )
+        .await?;
+    }
+    let legal_name = payload.legal_name.trim();
+    let billing_address = payload.billing_address.trim();
+    if legal_name.is_empty() || billing_address.is_empty() {
+        return Err(AppError::BadRequest(
+            "Legal name and billing address are required".into(),
+        ));
+    }
 
     let inv_pfx = payload.invoice_prefix.as_deref().unwrap_or("INV");
     let ch_pfx = payload.challan_prefix.as_deref().unwrap_or("CH");
     let qt_pfx = payload.quotation_prefix.as_deref().unwrap_or("QT");
 
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         r#"
         INSERT INTO plant_profiles (
@@ -178,11 +196,11 @@ pub async fn update_plant_profile(
         "#,
     )
     .bind(plant_id)
-    .bind(&payload.legal_name)
+    .bind(legal_name)
     .bind(&payload.trade_name)
     .bind(&payload.gstin)
     .bind(&payload.pan)
-    .bind(&payload.billing_address)
+    .bind(billing_address)
     .bind(&payload.state)
     .bind(&payload.state_code)
     .bind(&payload.contact_phone)
@@ -194,8 +212,17 @@ pub async fn update_plant_profile(
     .bind(ch_pfx)
     .bind(qt_pfx)
     .bind(&payload.terms_and_conditions)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,'plant_profile.update','plant',$2,$3)",
+    )
+    .bind(auth_user.user_id)
+    .bind(plant_id.to_string())
+    .bind(json!({"actor_role": auth_user.role, "legal_name": legal_name}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
 
     Ok(Json(
         json!({ "success": true, "message": "Profile updated successfully" }),
@@ -218,6 +245,14 @@ pub async fn list_rate_cards(
     Path(plant_id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
     ensure_plant_staff_or_owner(&state, &auth_user, plant_id).await?;
+    super::staff_module_permissions::require(
+        &state,
+        &auth_user,
+        plant_id,
+        "rate_cards",
+        super::staff_module_permissions::Action::View,
+    )
+    .await?;
 
     let rows = sqlx::query(
         r#"
@@ -263,11 +298,38 @@ pub async fn create_rate_card(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin", "accountant"])?;
     ensure_plant_staff_or_owner(&state, &auth_user, plant_id).await?;
+    super::staff_module_permissions::require(
+        &state,
+        &auth_user,
+        plant_id,
+        "rate_cards",
+        super::staff_module_permissions::Action::Create,
+    )
+    .await?;
 
+    let grade = payload.grade.trim();
+    if grade.is_empty() || grade.len() > 64 {
+        return Err(AppError::BadRequest(
+            "Concrete grade must be 1 to 64 characters".into(),
+        ));
+    }
     let gst_rate = payload.gst_rate.unwrap_or(18.0);
     let transport = payload.transport_rate_per_km.unwrap_or(0.0);
     let pumping = payload.pumping_rate_per_m3.unwrap_or(0.0);
     let active = payload.active.unwrap_or(true);
+    if !payload.rate_per_m3.is_finite()
+        || payload.rate_per_m3 <= 0.0
+        || !gst_rate.is_finite()
+        || !(0.0..=100.0).contains(&gst_rate)
+        || !transport.is_finite()
+        || transport < 0.0
+        || !pumping.is_finite()
+        || pumping < 0.0
+    {
+        return Err(AppError::BadRequest(
+            "Rate card amounts must be finite and non-negative".into(),
+        ));
+    }
 
     let id: Uuid = sqlx::query_scalar(
         r#"
@@ -279,7 +341,7 @@ pub async fn create_rate_card(
         "#,
     )
     .bind(plant_id)
-    .bind(&payload.grade)
+    .bind(grade)
     .bind(payload.rate_per_m3)
     .bind(gst_rate)
     .bind(transport)
@@ -795,9 +857,9 @@ pub async fn export_plant_summary(
     let Json(summary) = get_plant_summary(State(state), user, Path(plant)).await?;
     let mut csv = String::from("metric,value\r\n");
     for row in summary["reports"].as_array().into_iter().flatten() {
-        let name = row["name"].as_str().unwrap_or("").replace('"', "\"\"");
-        let value = row["status"].as_str().unwrap_or("").replace('"', "\"\"");
-        csv.push_str(&format!("\"{name}\",\"{value}\"\r\n"));
+        let name = safe_csv_cell(row["name"].as_str().unwrap_or(""));
+        let value = safe_csv_cell(row["status"].as_str().unwrap_or(""));
+        csv.push_str(&format!("{name},{value}\r\n"));
     }
     Ok((
         [
@@ -810,4 +872,16 @@ pub async fn export_plant_summary(
         csv,
     )
         .into_response())
+}
+
+fn safe_csv_cell(raw: &str) -> String {
+    let mut text = raw.to_owned();
+    if text.starts_with(['\r', '\n', '\t'])
+        || text
+            .trim_start()
+            .starts_with(['=', '+', '-', '@', '\t', '\r'])
+    {
+        text.insert(0, '\'');
+    }
+    format!("\"{}\"", text.replace('"', "\"\""))
 }

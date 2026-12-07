@@ -630,7 +630,7 @@ async fn monthly_reports_use_scoped_evidence_and_delegated_payroll_grants(db: Pg
             actor,
             Path((mine, "2028-02".into(), employee)),
             Json(workforce_reports::PayrollDraftPayload {
-                basic_amount: 2000.0,
+                basic_amount: serde_json::from_str("2000.0").unwrap(),
                 allowances: None,
                 overtime_amount: None,
                 deductions: None,
@@ -858,4 +858,397 @@ async fn roster_keeps_the_measured_geofence_for_each_punch(db: PgPool) {
     assert_eq!(attendance["check_in_geofence"]["within_geofence"], false);
     assert_eq!(attendance["check_out_geofence"]["radius_m"], 200.0);
     assert_eq!(attendance["check_out_geofence"]["within_geofence"], true);
+}
+
+#[sqlx::test]
+async fn payroll_export_requires_explicit_grant_and_active_membership(db: PgPool) {
+    use trackmyrmc_backend::routes::payroll_routes::export_payroll_csv;
+
+    let owner = user(&db, "owner").await;
+    let accountant = user(&db, "accountant").await;
+    let mine = plant(&db, owner).await;
+    let other = plant(&db, owner).await;
+    sqlx::query("INSERT INTO plant_staff(plant_id,user_id,role) VALUES($1,$2,'accountant')")
+        .bind(mine)
+        .bind(accountant)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_edit,can_export,updated_by) VALUES($1,$2,'payroll',TRUE,FALSE,FALSE,$3)")
+        .bind(mine).bind(accountant).bind(owner).execute(&db).await.unwrap();
+
+    let app = state(db.clone());
+    let actor = identity(accountant, "accountant");
+    let export = |plant| {
+        export_payroll_csv(
+            State(app.clone()),
+            actor.clone(),
+            Path((plant, "2026-01".to_owned())),
+        )
+    };
+    assert!(matches!(export(mine).await, Err(AppError::Forbidden(_))));
+    sqlx::query("UPDATE plant_staff_module_permissions SET can_export=TRUE WHERE plant_id=$1 AND user_id=$2 AND module_key='payroll'")
+        .bind(mine).bind(accountant).execute(&db).await.unwrap();
+    let response = export(mine).await.unwrap().into_response();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    assert!(matches!(export(other).await, Err(AppError::Forbidden(_))));
+
+    sqlx::query("UPDATE plant_staff SET is_active=FALSE, employment_status='SUSPENDED' WHERE plant_id=$1 AND user_id=$2")
+        .bind(mine).bind(accountant).execute(&db).await.unwrap();
+    assert!(matches!(export(mine).await, Err(AppError::Forbidden(_))));
+}
+
+#[sqlx::test]
+async fn cross_plant_and_sod_guards_enforce_expense_rate_cards_and_finance_isolation(db: PgPool) {
+    use trackmyrmc_backend::routes::{
+        finance_ops_routes::{
+            record_diesel_transaction, record_purchase_receipt, DieselPayload,
+            PurchaseReceiptPayload,
+        },
+        master_data_routes::{
+            create_rate_card, export_plant_summary, list_rate_cards, RateCardPayload,
+        },
+        workforce_reports,
+        workforce_routes::{
+            accountant_expense_decision, owner_expense_decision, submit_expense_claim,
+            DecisionPayload, SubmitExpenseClaimPayload,
+        },
+    };
+
+    let owner = user(&db, "owner").await;
+    let accountant_a = user(&db, "accountant").await;
+    let fleet_mgr = user(&db, "fleet_manager").await;
+    let store_mgr = user(&db, "store_manager").await;
+    let claimant_staff = user(&db, "supervisor").await;
+    let driver_b = user(&db, "driver").await;
+    let plant_a = plant(&db, owner).await;
+    let plant_b = plant(&db, owner).await;
+
+    for (p, u, role) in [
+        (plant_a, accountant_a, "accountant"),
+        (plant_a, fleet_mgr, "fleet_manager"),
+        (plant_a, store_mgr, "store_manager"),
+        (plant_a, claimant_staff, "supervisor"),
+    ] {
+        sqlx::query("INSERT INTO plant_staff(plant_id,user_id,role) VALUES($1,$2,$3)")
+            .bind(p)
+            .bind(u)
+            .bind(role)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    let tm_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO transit_mixers(plant_id,registration_number,capacity_m3,driver_id,status) VALUES($1,'MH02BB2222',7,$2,'idle') RETURNING id",
+    )
+    .bind(plant_b)
+    .bind(driver_b)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let sup_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_suppliers(plant_id,name) VALUES($1,'Plant B Supplier') RETURNING id",
+    )
+    .bind(plant_b)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let sup_a: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_suppliers(plant_id,name) VALUES($1,'Plant A Supplier') RETURNING id",
+    )
+    .bind(plant_a)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let mat_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_materials(plant_id,name,material_type,unit,current_stock,minimum_stock) VALUES($1,'Fly Ash B','FLY_ASH','kg',10,1) RETURNING id",
+    )
+    .bind(plant_b)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_edit,can_create,updated_by) VALUES($1,$2,'workforce',TRUE,FALSE,FALSE,$3)")
+        .bind(plant_a).bind(accountant_a).bind(owner).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_edit,can_create,updated_by) VALUES($1,$2,'expenses',TRUE,TRUE,TRUE,$3)")
+        .bind(plant_a).bind(accountant_a).bind(owner).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_edit,can_create,updated_by) VALUES($1,$2,'diesel_ledger',TRUE,TRUE,TRUE,$3)")
+        .bind(plant_a).bind(fleet_mgr).bind(owner).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_edit,can_create,updated_by) VALUES($1,$2,'purchases',TRUE,TRUE,TRUE,$3)")
+        .bind(plant_a).bind(store_mgr).bind(owner).execute(&db).await.unwrap();
+
+    let app = state(db.clone());
+    // Cross-plant diesel & purchase receipt references are denied.
+    assert!(matches!(
+        record_diesel_transaction(
+            State(app.clone()),
+            identity(fleet_mgr, "fleet_manager"),
+            Path(plant_a),
+            Json(DieselPayload {
+                transaction_type: "ISSUE".into(),
+                litres: 50.0,
+                rate_per_litre: Some(92.5),
+                vehicle_id: Some(tm_b),
+                supplier_id: None,
+                odometer_km: Some(1000.0),
+                reference: None,
+                notes: None,
+            }),
+        )
+        .await,
+        Err(AppError::Forbidden(ref msg)) if msg.contains("does not belong to this plant")
+    ));
+    assert!(matches!(
+        record_purchase_receipt(
+            State(app.clone()),
+            identity(store_mgr, "store_manager"),
+            Path(plant_a),
+            Json(PurchaseReceiptPayload {
+                supplier_id: sup_b,
+                receipt_number: "PR-1".into(),
+                receipt_date: Some("2028-02-05".into()),
+                lines: serde_json::json!([]),
+                gst_amount: Some(10.0),
+                freight_amount: Some(5.0),
+                total_amount: 115.0,
+                notes: None,
+            }),
+        )
+        .await,
+        Err(AppError::Forbidden(ref msg)) if msg.contains("does not belong to this plant")
+    ));
+    assert!(matches!(
+        record_purchase_receipt(
+            State(app.clone()),
+            identity(store_mgr, "store_manager"),
+            Path(plant_a),
+            Json(PurchaseReceiptPayload {
+                supplier_id: sup_a,
+                receipt_number: "PR-2".into(),
+                receipt_date: Some("2028-02-05".into()),
+                lines: serde_json::json!([{"material_id": mat_b, "qty": 2}]),
+                gst_amount: Some(10.0),
+                freight_amount: Some(5.0),
+                total_amount: 115.0,
+                notes: None,
+            }),
+        )
+        .await,
+        Err(AppError::Forbidden(ref msg)) if msg.contains("does not belong to this plant")
+    ));
+    assert!(matches!(
+        record_purchase_receipt(
+            State(app.clone()),
+            identity(store_mgr, "store_manager"),
+            Path(plant_a),
+            Json(PurchaseReceiptPayload {
+                supplier_id: sup_a,
+                receipt_number: "PR-3".into(),
+                receipt_date: Some("bad-date".into()),
+                lines: serde_json::json!([]),
+                gst_amount: None,
+                freight_amount: None,
+                total_amount: 100.0,
+                notes: None,
+            }),
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+
+    // Rate card permission checks & CSV summary export.
+    sqlx::query("INSERT INTO plant_staff_module_permissions(plant_id,user_id,module_key,can_view,can_edit,can_create,updated_by) VALUES($1,$2,'rate_cards',TRUE,FALSE,FALSE,$3)")
+        .bind(plant_a).bind(accountant_a).bind(owner).execute(&db).await.unwrap();
+    assert!(list_rate_cards(
+        State(app.clone()),
+        identity(accountant_a, "accountant"),
+        Path(plant_a)
+    )
+    .await
+    .is_ok());
+    assert!(matches!(
+        create_rate_card(
+            State(app.clone()),
+            identity(accountant_a, "accountant"),
+            Path(plant_a),
+            Json(RateCardPayload {
+                grade: "M30".into(),
+                rate_per_m3: 5200.0,
+                gst_rate: Some(18.0),
+                transport_rate_per_km: Some(0.0),
+                pumping_rate_per_m3: Some(0.0),
+                active: Some(true),
+            }),
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    let summary_csv =
+        export_plant_summary(State(app.clone()), identity(owner, "owner"), Path(plant_a))
+            .await
+            .unwrap();
+    assert_eq!(summary_csv.status(), axum::http::StatusCode::OK);
+
+    // Expense invalid dates, negative amounts, and SoD self-verification/approval.
+    assert!(matches!(
+        submit_expense_claim(
+            State(app.clone()),
+            identity(accountant_a, "accountant"),
+            Json(SubmitExpenseClaimPayload {
+                category: "Travel".into(),
+                amount: -10.0,
+                expense_date: Some("2028-02-10".into()),
+                description: "Bad amount".into(),
+                receipt_reference: None,
+            }),
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+    assert!(matches!(
+        submit_expense_claim(
+            State(app.clone()),
+            identity(accountant_a, "accountant"),
+            Json(SubmitExpenseClaimPayload {
+                category: "Travel".into(),
+                amount: 10.0,
+                expense_date: Some("not-a-date".into()),
+                description: "Bad date".into(),
+                receipt_reference: None,
+            }),
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+    let self_claim_body = submit_expense_claim(
+        State(app.clone()),
+        identity(accountant_a, "accountant"),
+        Json(SubmitExpenseClaimPayload {
+            category: "Travel".into(),
+            amount: 0.50,
+            expense_date: Some("2028-02-10".into()),
+            description: "Self claim blocked for self verification".into(),
+            receipt_reference: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    let self_claim_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(self_claim_body.into_body(), 10_000)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let self_claim_id = Uuid::parse_str(self_claim_json["id"].as_str().unwrap()).unwrap();
+
+    // Same accountant cannot verify their own claim (SoD).
+    let self_decision = accountant_expense_decision(
+        State(app.clone()),
+        identity(accountant_a, "accountant"),
+        Path(self_claim_id),
+        Json(DecisionPayload {
+            action: "VERIFY".into(),
+            note: Some("self".into()),
+        }),
+    )
+    .await
+    .err();
+    assert!(
+        matches!(&self_decision, Some(AppError::Forbidden(msg)) if msg.contains("own")),
+        "expected self-verification Forbidden, got: {self_decision:?}"
+    );
+
+    let claim_body = submit_expense_claim(
+        State(app.clone()),
+        identity(claimant_staff, "supervisor"),
+        Json(SubmitExpenseClaimPayload {
+            category: "Travel".into(),
+            amount: 0.10,
+            expense_date: Some("2028-02-10".into()),
+            description: "Exact paise item 1".into(),
+            receipt_reference: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    let claim_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(claim_body.into_body(), 10_000)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let claim_id = Uuid::parse_str(claim_json["id"].as_str().unwrap()).unwrap();
+    accountant_expense_decision(
+        State(app.clone()),
+        identity(accountant_a, "accountant"),
+        Path(claim_id),
+        Json(DecisionPayload {
+            action: "VERIFY".into(),
+            note: Some("ok".into()),
+        }),
+    )
+    .await
+    .unwrap();
+    owner_expense_decision(
+        State(app.clone()),
+        identity(owner, "owner"),
+        Path(claim_id),
+        Json(DecisionPayload {
+            action: "APPROVE".into(),
+            note: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        owner_expense_decision(
+            State(app.clone()),
+            identity(owner, "owner"),
+            Path(claim_id),
+            Json(DecisionPayload {
+                action: "REJECT".into(),
+                note: None
+            }),
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+
+    sqlx::query(
+        "INSERT INTO workforce_expense_claims(plant_id,user_id,category,amount,expense_date,description,status)
+         VALUES($1,$2,'Travel',0.20,'2028-02-11','Exact paise item 2','APPROVED')",
+    )
+    .bind(plant_a)
+    .bind(claimant_staff)
+    .execute(&db)
+    .await
+    .unwrap();
+    let report_res = workforce_reports::monthly_workforce_report(
+        State(app),
+        identity(owner, "owner"),
+        Path("2028-02".into()),
+        Query(workforce_reports::MonthlyReportFilters {
+            plant_id: Some(plant_a),
+            payroll_only: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    let report_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(report_res.into_body(), 100_000)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let plant_report = &report_json["reports"][0];
+    assert_eq!(plant_report["approved_expenses"], 0.3);
+    let staff_report = plant_report["employees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["user_id"] == serde_json::json!(claimant_staff.to_string()))
+        .unwrap();
+    assert_eq!(staff_report["approved_expenses"], 0.3);
 }

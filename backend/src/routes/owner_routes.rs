@@ -68,7 +68,7 @@ pub async fn list_owner_plants(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
 
-    let plants=sqlx::query_as::<_,crate::models::plant::RmcPlant>("SELECT p.* FROM rmc_plants p WHERE p.owner_id=$1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=$1 AND ps.is_active=TRUE)) ORDER BY p.created_at DESC")
+    let plants=sqlx::query_as::<_,crate::models::plant::RmcPlant>("SELECT p.* FROM rmc_plants p WHERE p.is_active AND (p.owner_id=$1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=$1 AND ps.role='admin' AND ps.is_active=TRUE AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE'))) ORDER BY p.created_at DESC")
       .bind(auth_user.user_id).bind(&auth_user.role).fetch_all(&state.db).await?;
 
     Ok(Json(json!({ "success": true, "plants": plants })))
@@ -92,8 +92,8 @@ pub async fn get_billing_overview(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
 
-    let active_mixers:i64=sqlx::query_scalar("SELECT COUNT(*) FROM transit_mixers tm JOIN rmc_plants p ON p.id=tm.plant_id WHERE tm.status<>'inactive' AND (p.owner_id=$1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=$1 AND ps.is_active=TRUE)))").bind(auth_user.user_id).bind(&auth_user.role).fetch_one(&state.db).await?;
-    let monthly_volume_m3:f64=sqlx::query_scalar("SELECT COALESCE(SUM(o.total_quantity_m3),0)::DOUBLE PRECISION FROM orders o JOIN rmc_plants p ON p.id=o.plant_id WHERE o.created_at>=date_trunc('month',CURRENT_DATE) AND (p.owner_id=$1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=$1 AND ps.is_active=TRUE)))").bind(auth_user.user_id).bind(&auth_user.role).fetch_one(&state.db).await?;
+    let active_mixers:i64=sqlx::query_scalar("SELECT COUNT(*) FROM transit_mixers tm JOIN rmc_plants p ON p.id=tm.plant_id WHERE p.is_active AND tm.status<>'inactive' AND (p.owner_id=$1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=$1 AND ps.role='admin' AND ps.is_active=TRUE AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE')))").bind(auth_user.user_id).bind(&auth_user.role).fetch_one(&state.db).await?;
+    let monthly_volume_m3:f64=sqlx::query_scalar("SELECT COALESCE(SUM(o.total_quantity_m3),0)::DOUBLE PRECISION FROM orders o JOIN rmc_plants p ON p.id=o.plant_id WHERE p.is_active AND o.created_at>=date_trunc('month',CURRENT_DATE) AND (p.owner_id=$1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=$1 AND ps.role='admin' AND ps.is_active=TRUE AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE')))").bind(auth_user.user_id).bind(&auth_user.role).fetch_one(&state.db).await?;
 
     Ok(Json(json!({
         "success": true,
@@ -108,8 +108,28 @@ pub(crate) async fn visible_plant_ids(
     state: &AppState,
     user: &AuthUser,
 ) -> Result<Vec<Uuid>, AppError> {
-    sqlx::query_scalar("SELECT p.id FROM rmc_plants p WHERE p.is_active AND (p.owner_id=$1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=$1 AND ps.is_active))) ORDER BY p.id")
+    sqlx::query_scalar("SELECT p.id FROM rmc_plants p WHERE p.is_active AND (p.owner_id=$1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=$1 AND ps.role='admin' AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE'))) ORDER BY p.id")
         .bind(user.user_id).bind(&user.role).fetch_all(&state.db).await.map_err(AppError::from)
+}
+
+async fn admin_permitted_plants(
+    state: &AppState,
+    user: &AuthUser,
+    module_key: &str,
+) -> Result<Vec<Uuid>, AppError> {
+    let mut plants = visible_plant_ids(state, user).await?;
+    if user.role == "admin" {
+        let allowed = match plants.as_slice() {
+            [plant] => super::staff_module_permissions::viewable_modules(state, user, *plant)
+                .await?
+                .contains(module_key),
+            _ => false,
+        };
+        if !allowed {
+            plants.clear();
+        }
+    }
+    Ok(plants)
 }
 
 #[derive(Default, Deserialize)]
@@ -288,24 +308,24 @@ pub async fn list_owner_orders(
     {
         return Err(AppError::BadRequest("Invalid delivery date range".into()));
     }
+    let plants = admin_permitted_plants(&state, &auth_user, "dispatch_queue").await?;
     let search = filters.q.unwrap_or_default().trim().to_lowercase();
     // strpos treats percent/underscore literally, unlike an unescaped LIKE query.
     let query = format!(
         r#"{} WHERE
-        (p.owner_id=$1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=$1 AND ps.is_active=TRUE)))
-        AND (cardinality($3::text[])=0 OR lower(o.status)=ANY($3))
-        AND ($4='' OR strpos(lower(concat_ws(' ',o.order_number,u.full_name,s.name,s.address_line)), $4)>0)
-        AND ($5::date IS NULL OR o.delivery_date >= $5)
-        AND ($6::date IS NULL OR o.delivery_date <= $6)
-        AND ($7::uuid IS NULL OR o.plant_id=$7)
-        AND ($8::text IS NULL OR lower(o.concrete_grade)=lower($8))
-        AND (NOT $9::boolean OR o.delivery_date=(NOW() AT TIME ZONE 'Asia/Kolkata')::date)
-        ORDER BY o.created_at DESC,o.id DESC LIMIT $10 OFFSET $11"#,
+        o.plant_id=ANY($1)
+        AND (cardinality($2::text[])=0 OR lower(o.status)=ANY($2))
+        AND ($3='' OR strpos(lower(concat_ws(' ',o.order_number,u.full_name,s.name,s.address_line)), $3)>0)
+        AND ($4::date IS NULL OR o.delivery_date >= $4)
+        AND ($5::date IS NULL OR o.delivery_date <= $5)
+        AND ($6::uuid IS NULL OR o.plant_id=$6)
+        AND ($7::text IS NULL OR lower(o.concrete_grade)=lower($7))
+        AND (NOT $8::boolean OR o.delivery_date=(NOW() AT TIME ZONE 'Asia/Kolkata')::date)
+        ORDER BY o.created_at DESC,o.id DESC LIMIT $9 OFFSET $10"#,
         crate::services::order_service::MOBILE_ORDER_SELECT
     );
     let mut orders: Vec<serde_json::Value> = sqlx::query_scalar(&query)
-        .bind(auth_user.user_id)
-        .bind(&auth_user.role)
+        .bind(&plants)
         .bind(&statuses)
         .bind(&search)
         .bind(filters.date_from)
@@ -355,6 +375,14 @@ pub async fn approve_order(
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
 
     super::loads_routes::ensure_order_access(&state, &auth_user, order_id, false).await?;
+    super::staff_module_permissions::require_order(
+        &state,
+        &auth_user,
+        order_id,
+        "dispatch_queue",
+        super::staff_module_permissions::Action::Edit,
+    )
+    .await?;
     let mut tx = state.db.begin().await?;
     crate::services::customer_order::require_order_kyc(&mut tx, order_id).await?;
     let (current, preference): (String, Option<String>) =
@@ -407,6 +435,14 @@ pub async fn reject_order(
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
 
     super::loads_routes::ensure_order_access(&state, &auth_user, order_id, false).await?;
+    super::staff_module_permissions::require_order(
+        &state,
+        &auth_user,
+        order_id,
+        "dispatch_queue",
+        super::staff_module_permissions::Action::Edit,
+    )
+    .await?;
     let mut tx = state.db.begin().await?;
     let (current, customer_id, order_number): (String, Uuid, String) =
         sqlx::query_as("SELECT status,customer_id,order_number FROM orders WHERE id=$1 FOR UPDATE")
@@ -470,6 +506,7 @@ pub async fn list_owner_fleet(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
 
+    let plants = admin_permitted_plants(&state, &auth_user, "fleet_availability").await?;
     let rows = sqlx::query(
         r#"
         SELECT m.id, m.registration_number, m.capacity_m3, m.status,
@@ -478,12 +515,11 @@ pub async fn list_owner_fleet(
         FROM transit_mixers m
         INNER JOIN rmc_plants p ON p.id = m.plant_id
         LEFT JOIN users u ON u.id = m.driver_id
-        WHERE p.owner_id = $1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff scope WHERE scope.plant_id=p.id AND scope.user_id=$1 AND scope.is_active=TRUE))
+        WHERE p.id = ANY($1)
         ORDER BY p.name, m.registration_number
         "#,
     )
-    .bind(auth_user.user_id)
-    .bind(&auth_user.role)
+    .bind(&plants)
     .fetch_all(&state.db)
     .await?;
 
@@ -523,6 +559,7 @@ pub async fn list_owner_drivers(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
 
+    let plants = admin_permitted_plants(&state, &auth_user, "driver_roster").await?;
     let rows = sqlx::query(
         r#"
         SELECT u.id, u.full_name, u.phone, u.email,
@@ -531,12 +568,11 @@ pub async fn list_owner_drivers(
         INNER JOIN rmc_plants p ON p.id = ps.plant_id
         INNER JOIN users u ON u.id = ps.user_id
         LEFT JOIN transit_mixers m ON m.driver_id = u.id AND m.plant_id = p.id
-        WHERE (p.owner_id = $1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff scope WHERE scope.plant_id=p.id AND scope.user_id=$1 AND scope.is_active=TRUE))) AND (ps.role = 'driver' OR u.role = 'driver')
+        WHERE p.id = ANY($1) AND (ps.role = 'driver' OR u.role = 'driver') AND ps.is_active = TRUE AND ps.removed_at IS NULL
         ORDER BY p.name, u.full_name
         "#,
     )
-    .bind(auth_user.user_id)
-    .bind(&auth_user.role)
+    .bind(&plants)
     .fetch_all(&state.db)
     .await?;
 
@@ -705,8 +741,9 @@ async fn owner_invoices(
 ) -> Result<Json<serde_json::Value>, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
 
-    let invoices:Vec<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',i.id,'invoice_number',i.invoice_number,'invoice_date',i.invoice_date,'order_number',o.order_number,'customer_name',u.full_name,'grade',o.concrete_grade,'quantity',o.total_quantity_m3::DOUBLE PRECISION,'subtotal_amount',i.subtotal_amount::DOUBLE PRECISION,'tax_amount',i.tax_amount::DOUBLE PRECISION,'total_amount',i.total_amount::DOUBLE PRECISION,'total',i.total_amount::DOUBLE PRECISION,'paid',COALESCE(pay.paid,0)::DOUBLE PRECISION,'balance',(i.total_amount-COALESCE(pay.paid,0))::DOUBLE PRECISION,'status',i.status,'has_print_document',d.invoice_id IS NOT NULL,'plant_name',p.name) FROM plant_invoices i JOIN rmc_plants p ON p.id=i.plant_id LEFT JOIN invoice_documents d ON d.invoice_id=i.id LEFT JOIN orders o ON o.id=i.order_id LEFT JOIN users u ON u.id=i.customer_id LEFT JOIN LATERAL(SELECT SUM(amount) paid FROM plant_payments WHERE invoice_id=i.id) pay ON TRUE WHERE (p.owner_id=$1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff s WHERE s.plant_id=p.id AND s.user_id=$1 AND s.is_active=TRUE))) AND ($3::uuid IS NULL OR i.plant_id=$3) ORDER BY i.created_at DESC")
- .bind(auth_user.user_id).bind(&auth_user.role).bind(plant_id).fetch_all(&state.db).await?;
+    let plants = admin_permitted_plants(&state, &auth_user, "billing_ledger").await?;
+    let invoices:Vec<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',i.id,'invoice_number',i.invoice_number,'invoice_date',i.invoice_date,'order_number',o.order_number,'customer_name',u.full_name,'grade',o.concrete_grade,'quantity',o.total_quantity_m3::DOUBLE PRECISION,'subtotal_amount',i.subtotal_amount::DOUBLE PRECISION,'tax_amount',i.tax_amount::DOUBLE PRECISION,'total_amount',i.total_amount::DOUBLE PRECISION,'total',i.total_amount::DOUBLE PRECISION,'paid',COALESCE(pay.paid,0)::DOUBLE PRECISION,'balance',(i.total_amount-COALESCE(pay.paid,0))::DOUBLE PRECISION,'status',i.status,'has_print_document',d.invoice_id IS NOT NULL,'plant_name',p.name) FROM plant_invoices i JOIN rmc_plants p ON p.id=i.plant_id LEFT JOIN invoice_documents d ON d.invoice_id=i.id LEFT JOIN orders o ON o.id=i.order_id LEFT JOIN users u ON u.id=i.customer_id LEFT JOIN LATERAL(SELECT SUM(amount) paid FROM plant_payments WHERE invoice_id=i.id) pay ON TRUE WHERE p.id=ANY($1) AND ($2::uuid IS NULL OR i.plant_id=$2) ORDER BY i.created_at DESC")
+ .bind(&plants).bind(plant_id).fetch_all(&state.db).await?;
     let billed: f64 = invoices
         .iter()
         .map(|v| v["total"].as_f64().unwrap_or(0.0))
@@ -777,6 +814,7 @@ pub async fn get_owner_ledger(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&auth_user, &["owner", "plant_owner", "admin"])?;
 
+    let plants = admin_permitted_plants(&state, &auth_user, "billing_ledger").await?;
     let payments = sqlx::query(
         r#"
         SELECT p.id, p.amount, p.payment_method, p.transaction_ref, p.payment_date,
@@ -784,13 +822,12 @@ pub async fn get_owner_ledger(
         FROM plant_payments p
         INNER JOIN rmc_plants pl ON pl.id = p.plant_id
         LEFT JOIN plant_invoices i ON i.id = p.invoice_id
-        WHERE pl.owner_id = $1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff scope WHERE scope.plant_id=pl.id AND scope.user_id=$1 AND scope.is_active=TRUE))
+        WHERE pl.id = ANY($1)
         ORDER BY p.payment_date DESC, p.created_at DESC
         LIMIT 50
         "#,
     )
-    .bind(auth_user.user_id)
-    .bind(&auth_user.role)
+    .bind(&plants)
     .fetch_all(&state.db)
     .await?;
 
@@ -800,13 +837,12 @@ pub async fn get_owner_ledger(
                pl.name as plant_name
         FROM plant_expenses e
         INNER JOIN rmc_plants pl ON pl.id = e.plant_id
-        WHERE pl.owner_id = $1 OR ($2='admin' AND EXISTS(SELECT 1 FROM plant_staff scope WHERE scope.plant_id=pl.id AND scope.user_id=$1 AND scope.is_active=TRUE))
+        WHERE pl.id = ANY($1)
         ORDER BY e.expense_date DESC, e.created_at DESC
         LIMIT 50
         "#,
     )
-    .bind(auth_user.user_id)
-    .bind(&auth_user.role)
+    .bind(&plants)
     .fetch_all(&state.db)
     .await?;
 

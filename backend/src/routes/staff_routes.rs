@@ -759,11 +759,387 @@ pub async fn start_production(
     )
     .await?;
     let mut tx = state.db.begin().await?;
-    crate::services::customer_order::require_order_kyc(&mut tx, order_id).await?;
-    let current: String = sqlx::query_scalar("SELECT status FROM orders WHERE id=$1 FOR UPDATE")
-        .bind(order_id)
+    start_production_in_tx(&mut tx, order_id, None).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({ "success": true, "message": "Production started" }),
+    ))
+}
+
+pub async fn start_adaptive_production(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<impl IntoResponse, AppError> {
+    adaptive_production_transition(
+        &state,
+        &auth,
+        order_id,
+        &headers,
+        ProductionTransition::Start,
+    )
+    .await
+}
+
+pub async fn complete_adaptive_production(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<impl IntoResponse, AppError> {
+    adaptive_production_transition(
+        &state,
+        &auth,
+        order_id,
+        &headers,
+        ProductionTransition::Complete,
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum ProductionTransition {
+    Start,
+    Complete,
+}
+
+async fn adaptive_production_transition(
+    state: &AppState,
+    auth: &AuthUser,
+    order_id: Uuid,
+    headers: &axum::http::HeaderMap,
+    transition: ProductionTransition,
+) -> Result<Json<serde_json::Value>, AppError> {
+    use super::staff_adaptive_workspace::AdaptiveAction;
+
+    let action = match transition {
+        ProductionTransition::Start => AdaptiveAction::StartProduction,
+        ProductionTransition::Complete => AdaptiveAction::CompleteProduction,
+    };
+    let mut tx = state.db.begin().await?;
+    let (plant, version, role) =
+        authorize_production_action(&mut tx, state, auth, order_id, headers, action).await?;
+    let (changed, repeat_field) = match transition {
+        ProductionTransition::Start => (
+            start_production_in_tx(&mut tx, order_id, Some(plant)).await?,
+            "already_started",
+        ),
+        ProductionTransition::Complete => (
+            complete_production_in_tx(&mut tx, order_id, Some(plant)).await?,
+            "already_completed",
+        ),
+    };
+    if changed {
+        sqlx::query(
+            "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+             VALUES($1,$2,'order',$3,$4)",
+        )
+        .bind(auth.user_id)
+        .bind(format!("adaptive.{}", action.id()))
+        .bind(order_id.to_string())
+        .bind(
+            json!({"plant_id":plant,"workspace_version":version,"canonical_role":auth.role,
+            "operational_role":role,"result":"success"}),
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"success":true,(repeat_field):!changed})))
+}
+
+async fn authorize_production_action(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    state: &AppState,
+    auth: &AuthUser,
+    order_id: Uuid,
+    headers: &axum::http::HeaderMap,
+    action: super::staff_adaptive_workspace::AdaptiveAction,
+) -> Result<(Uuid, i64, Option<String>), AppError> {
+    let session = crate::auth::account_sessions::header_session_jti(
+        headers,
+        &state.config.jwt_secret,
+        auth.user_id,
+    )?;
+    let plant: Uuid =
+        sqlx::query_scalar("SELECT plant_id FROM orders WHERE id=$1 AND plant_id IS NOT NULL")
+            .bind(order_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or_else(|| AppError::Forbidden("Approved production action required".into()))?;
+    let (version, role) =
+        super::staff_adaptive_workspace::require_edit_action(tx, auth, plant, session, action)
+            .await?;
+    Ok((plant, version, role))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdaptiveInventoryAdjustPayload {
+    pub delta: Option<f64>,
+    pub quantity_change: Option<f64>,
+    pub amount: Option<f64>,
+    pub note: Option<String>,
+    pub reason: Option<String>,
+}
+
+pub async fn adjust_adaptive_inventory(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(material_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(payload): Json<AdaptiveInventoryAdjustPayload>,
+) -> Result<impl IntoResponse, AppError> {
+    let delta = payload
+        .quantity_change
+        .or(payload.delta)
+        .or(payload.amount)
+        .unwrap_or(0.0);
+    let reason = payload
+        .reason
+        .or(payload.note)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if !delta.is_finite()
+        || delta <= 0.0
+        || delta > 1_000_000.0
+        || !(10..=255).contains(&reason.chars().count())
+    {
+        return Err(AppError::BadRequest(
+            "Provide a positive restock quantity and an audit reason of 10 to 255 characters"
+                .into(),
+        ));
+    }
+    let session = crate::auth::account_sessions::header_session_jti(
+        &headers,
+        &state.config.jwt_secret,
+        auth.user_id,
+    )?;
+    let mut tx = state.db.begin().await?;
+    let plant: Uuid =
+        sqlx::query_scalar("SELECT plant_id FROM plant_materials WHERE id=$1 FOR UPDATE")
+            .bind(material_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::Forbidden("Approved inventory action required".into()))?;
+    let (version, operational_role) = super::staff_adaptive_workspace::require_edit_action(
+        &mut tx,
+        &auth,
+        plant,
+        session,
+        super::staff_adaptive_workspace::AdaptiveAction::InventoryAdjust,
+    )
+    .await?;
+    let updated = sqlx::query(
+        "UPDATE plant_materials SET current_stock = current_stock + $1::numeric, updated_at = NOW() WHERE id = $2 AND plant_id = $3",
+    )
+    .bind(delta)
+    .bind(material_id)
+    .bind(plant)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        return Err(AppError::NotFound("Material not found".into()));
+    }
+    sqlx::query(
+        "INSERT INTO plant_material_adjustments (material_id, adjusted_by, quantity_change, reason) VALUES ($1, $2, $3::numeric, $4)",
+    )
+    .bind(material_id)
+    .bind(auth.user_id)
+    .bind(delta)
+    .bind(&reason)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,'adaptive.inventory.adjust','plant_material',$2,$3)",
+    )
+    .bind(auth.user_id)
+    .bind(material_id.to_string())
+    .bind(json!({"plant_id": plant, "workspace_version": version, "operational_role": operational_role, "delta": delta, "reason": reason}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({ "success": true, "message": "Stock replenished successfully" }),
+    ))
+}
+
+pub async fn update_adaptive_fleet_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(vehicle_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(payload): Json<super::business_routes::UpdateVehicleStatusPayload>,
+) -> Result<impl IntoResponse, AppError> {
+    if !["idle", "available", "maintenance", "inactive"].contains(&payload.status.as_str()) {
+        return Err(AppError::BadRequest(
+            "Unsupported mixer availability status".into(),
+        ));
+    }
+    let session = crate::auth::account_sessions::header_session_jti(
+        &headers,
+        &state.config.jwt_secret,
+        auth.user_id,
+    )?;
+    let mut tx = state.db.begin().await?;
+    let plant: Uuid =
+        sqlx::query_scalar("SELECT plant_id FROM transit_mixers WHERE id=$1 FOR UPDATE")
+            .bind(vehicle_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::Forbidden("Approved fleet action required".into()))?;
+    let (version, operational_role) = super::staff_adaptive_workspace::require_edit_action(
+        &mut tx,
+        &auth,
+        plant,
+        session,
+        super::staff_adaptive_workspace::AdaptiveAction::FleetStatus,
+    )
+    .await?;
+    if matches!(payload.status.as_str(), "maintenance" | "inactive") {
+        let active_load: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM order_loads WHERE mixer_id=$1 AND status IN ('loading','ready_to_dispatch','dispatched','en_route','arrived','pouring'))",
+        )
+        .bind(vehicle_id)
         .fetch_one(&mut *tx)
         .await?;
+        if active_load {
+            return Err(AppError::Conflict(
+                "Cannot mark a vehicle unavailable while assigned to an active load".into(),
+            ));
+        }
+    }
+    sqlx::query("UPDATE transit_mixers SET status=$1 WHERE id=$2 AND plant_id=$3")
+        .bind(&payload.status)
+        .bind(vehicle_id)
+        .bind(plant)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,'adaptive.fleet.status','transit_mixer',$2,$3)",
+    )
+    .bind(auth.user_id)
+    .bind(vehicle_id.to_string())
+    .bind(json!({"plant_id": plant, "workspace_version": version, "operational_role": operational_role, "status": payload.status}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({ "success": true, "status": payload.status, "message": "Vehicle status updated" }),
+    ))
+}
+
+pub async fn dispatch_adaptive_order(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<impl IntoResponse, AppError> {
+    let session = crate::auth::account_sessions::header_session_jti(
+        &headers,
+        &state.config.jwt_secret,
+        auth.user_id,
+    )?;
+    let mut tx = state.db.begin().await?;
+    let plant: Uuid = sqlx::query_scalar(
+        "SELECT plant_id FROM orders WHERE id=$1 AND plant_id IS NOT NULL FOR UPDATE",
+    )
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::Forbidden("Approved dispatch action required".into()))?;
+    let (version, operational_role) = super::staff_adaptive_workspace::require_edit_action(
+        &mut tx,
+        &auth,
+        plant,
+        session,
+        super::staff_adaptive_workspace::AdaptiveAction::DispatchAdvance,
+    )
+    .await?;
+    let loads: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM order_loads WHERE order_id=$1 AND status NOT IN ('cancelled','completed','delivered') ORDER BY load_number FOR UPDATE",
+    )
+    .bind(order_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if loads.len() != 1 {
+        return Err(AppError::Conflict(
+            "Dispatch each delivery load through its individual dispatch action".into(),
+        ));
+    }
+    let target =
+        crate::services::load_lifecycle::advance_in_tx(&mut tx, loads[0], auth.user_id, "dispatch")
+            .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,'adaptive.dispatch.advance','order_load',$2,$3)",
+    )
+    .bind(auth.user_id)
+    .bind(loads[0].to_string())
+    .bind(json!({"plant_id": plant, "order_id": order_id, "workspace_version": version, "operational_role": operational_role, "status": target}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({ "success": true, "status": target, "message": "Load dispatched" }),
+    ))
+}
+
+pub async fn record_adaptive_batch(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(batch): Json<crate::services::production_service::QuantityBatch>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    use crate::services::production_service::{record_in_tx, BatchInput};
+
+    if batch
+        .request_id
+        .as_deref()
+        .is_none_or(|id| id.trim().len() < 8)
+    {
+        return Err(AppError::BadRequest(
+            "A batch request ID is required".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    let (plant, version, _) = authorize_production_action(
+        &mut tx,
+        &state,
+        &auth,
+        order_id,
+        &headers,
+        super::staff_adaptive_workspace::AdaptiveAction::RecordProductionBatch,
+    )
+    .await?;
+    Ok(Json(
+        record_in_tx(
+            tx,
+            order_id,
+            auth.user_id,
+            BatchInput::Quantity(batch),
+            Some((plant, version)),
+        )
+        .await?,
+    ))
+}
+
+async fn start_production_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    order_id: Uuid,
+    expected_plant: Option<Uuid>,
+) -> Result<bool, AppError> {
+    crate::services::customer_order::require_order_kyc(&mut *tx, order_id).await?;
+    let current: String = sqlx::query_scalar(
+        "SELECT status FROM orders WHERE id=$1 AND ($2::uuid IS NULL OR plant_id=$2) FOR UPDATE",
+    )
+    .bind(order_id)
+    .bind(expected_plant)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Order not found in this plant".into()))?;
     if !matches!(
         current.as_str(),
         "confirmed" | "scheduled" | "in_production"
@@ -772,17 +1148,16 @@ pub async fn start_production(
             "Order must be approved before production".into(),
         ));
     }
+    if expected_plant.is_some() && current == "in_production" {
+        return Ok(false);
+    }
     sqlx::query("UPDATE orders SET status='in_production',updated_at=NOW() WHERE id=$1")
         .bind(order_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query("UPDATE order_loads SET status='batching',batch_started_at=COALESCE(batch_started_at,NOW()) WHERE order_id=$1 AND status IN ('planned','assigned')")
-        .bind(order_id).execute(&mut *tx).await?;
-    tx.commit().await?;
-
-    Ok(Json(
-        json!({ "success": true, "message": "Production started" }),
-    ))
+        .bind(order_id).execute(&mut **tx).await?;
+    Ok(current != "in_production")
 }
 
 pub use crate::services::production_service::LoadBatch as RecordBatchPayload;
@@ -844,22 +1219,41 @@ pub async fn complete_production(
     )
     .await?;
     let mut tx = state.db.begin().await?;
-    crate::services::customer_order::require_order_kyc(&mut tx, order_id).await?;
-    let current: String = sqlx::query_scalar("SELECT status FROM orders WHERE id=$1 FOR UPDATE")
-        .bind(order_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    complete_production_in_tx(&mut tx, order_id, None).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({ "success": true, "message": "Production completed" }),
+    ))
+}
+
+async fn complete_production_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    order_id: Uuid,
+    expected_plant: Option<Uuid>,
+) -> Result<bool, AppError> {
+    crate::services::customer_order::require_order_kyc(tx, order_id).await?;
+    let current: String = sqlx::query_scalar(
+        "SELECT status FROM orders WHERE id=$1 AND ($2::uuid IS NULL OR plant_id=$2) FOR UPDATE",
+    )
+    .bind(order_id)
+    .bind(expected_plant)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Order not found in this plant".into()))?;
+    if current == "produced" && expected_plant.is_some() {
+        return Ok(false);
+    }
     if !matches!(current.as_str(), "in_production" | "produced") {
         return Err(AppError::Conflict("Order is not in production".into()));
     }
     let produced: f64 = sqlx::query_scalar(crate::services::production_service::PRODUCED_SQL)
         .bind(order_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
     let required: f64 =
         sqlx::query_scalar("SELECT total_quantity_m3::DOUBLE PRECISION FROM orders WHERE id=$1")
             .bind(order_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
     if required <= 0.0 || produced + 0.001 < required * 0.98 {
         return Err(AppError::Conflict(
@@ -868,13 +1262,9 @@ pub async fn complete_production(
     }
     sqlx::query("UPDATE orders SET status='produced',updated_at=NOW() WHERE id=$1")
         .bind(order_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    tx.commit().await?;
-
-    Ok(Json(
-        json!({ "success": true, "message": "Production completed" }),
-    ))
+    Ok(current != "produced")
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1199,7 +1589,7 @@ async fn ensure_authority_review_session(
 ) -> Result<(), AppError> {
     check_role(user, &["authority"])?;
     let hash = crate::auth::control_center::token_hash(headers)?;
-    let approved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM control_center_sessions s JOIN control_center_access a ON a.user_id=s.user_id WHERE s.token_hash=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW() AND a.approved=TRUE AND 'kyc.review'=ANY(a.permissions))").bind(hash).bind(user.user_id).fetch_one(&state.db).await?;
+    let approved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM control_center_sessions s JOIN control_center_access a ON a.user_id=s.user_id JOIN control_center_step_ups step ON step.user_id=s.user_id AND step.token_hash=s.token_hash AND step.expires_at>NOW() WHERE s.token_hash=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW() AND a.approved=TRUE AND 'kyc.review'=ANY(a.permissions))").bind(hash).bind(user.user_id).fetch_one(&state.db).await?;
     if !approved {
         return Err(AppError::Forbidden(
             "Approved Authority review session is required".into(),

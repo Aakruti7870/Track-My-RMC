@@ -161,21 +161,30 @@ export default function WorkforceReportsScreen() {
 
   const saveDraft = async () => {
     if (!token || !editing || editing.plant.month !== month) return;
-    const values = [basic, allowances, overtime, deductions, paidDays].map(Number);
-    if (!basic.trim() || values.some((value) => !Number.isFinite(value) || value < 0)) {
+    const isExactDecimal = (raw: string) => /^\d+(?:\.\d{1,2})?$/.test(raw);
+    const basicRaw = basic.trim();
+    const allowanceRaw = allowances.trim() || "0";
+    const overtimeRaw = overtime.trim() || "0";
+    const deductionRaw = deductions.trim() || "0";
+    const paidDayCount = Number(paidDays);
+    if (
+      !basicRaw
+      || [basicRaw, allowanceRaw, overtimeRaw, deductionRaw].some((value) => !isExactDecimal(value))
+      || !Number.isFinite(paidDayCount)
+      || paidDayCount < 0
+    ) {
       toast("Enter valid non-negative payroll amounts and paid days", "error");
       return;
     }
-    const [basicAmount, allowanceAmount, overtimeAmount, deductionAmount, paidDayCount] = values;
     const saved = await run(
       () => apiPut(
         `/workforce-reports/plants/${editing.plant.plant_id}/payroll/${editing.plant.month}/${editing.employee.user_id}/draft`,
         token,
         {
-          basic_amount: basicAmount,
-          allowances: allowanceAmount,
-          overtime_amount: overtimeAmount,
-          deductions: deductionAmount,
+          basic_amount: basicRaw,
+          allowances: allowanceRaw,
+          overtime_amount: overtimeRaw,
+          deductions: deductionRaw,
           paid_days: paidDays.trim() ? paidDayCount : undefined,
           notes: payrollNotes || undefined,
         },

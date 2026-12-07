@@ -69,6 +69,7 @@ export default function PlantOnboarding() {
   const [ownerName, setOwnerName] = useState("");
   const [email, setEmail] = useState(() => consumePendingOnboardingEmail());
   const [mobile, setMobile] = useState("");
+  const [welcomeWhatsApp, setWelcomeWhatsApp] = useState(false);
   const [plantName, setPlantName] = useState("");
   const [address, setAddress] = useState("");
   const [lat, setLat] = useState<number | null>(null);
@@ -216,6 +217,7 @@ export default function PlantOnboarding() {
         owner_name: ownerName.trim(),
         email: email.trim().toLowerCase(),
         mobile: `+91${mobile}`,
+        welcome_whatsapp: welcomeWhatsApp,
         plant_name: plantName.trim(),
         address: address.trim(),
         lat,
@@ -496,6 +498,11 @@ export default function PlantOnboarding() {
           </View>
         ) : null}
 
+        <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: welcomeWhatsApp, disabled: submitting }}
+          onPress={() => setWelcomeWhatsApp(value => !value)} disabled={submitting} style={styles.infoBanner}>
+          <Ionicons name={welcomeWhatsApp ? "checkbox-outline" : "square-outline"} size={22} color={colors.brand} />
+          <AppText style={{ flex: 1 }}>Send my onboarding confirmation on WhatsApp. Reply STOP to opt out.</AppText>
+        </Pressable>
         <Button
           testID="onboarding-submit"
           label="TMRMC ONBOARD"

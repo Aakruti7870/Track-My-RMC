@@ -15,10 +15,12 @@ pub mod order_service;
 pub mod otp_delivery;
 pub mod payroll_service;
 pub mod plant_owner_alert;
+pub mod plant_owner_welcome;
 pub mod play_review;
 pub mod push_delivery;
 pub mod tracking_service;
 pub mod trip_lifecycle;
+pub mod welcome_email_receipts;
 pub mod whatsapp_service;
 
 pub mod load_lifecycle;

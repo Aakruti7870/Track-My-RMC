@@ -1495,10 +1495,10 @@ async fn ordinary_admin_cannot_read_foreign_hr_master_or_payroll_records(pool: P
 
 fn payroll_draft() -> trackmyrmc_backend::routes::workforce_reports::PayrollDraftPayload {
     trackmyrmc_backend::routes::workforce_reports::PayrollDraftPayload {
-        basic_amount: 1000.0,
-        allowances: Some(100.0),
-        overtime_amount: Some(50.0),
-        deductions: Some(25.0),
+        basic_amount: serde_json::from_str("1000.0").unwrap(),
+        allowances: Some(serde_json::from_str("100.0").unwrap()),
+        overtime_amount: Some(serde_json::from_str("50.0").unwrap()),
+        deductions: Some(serde_json::from_str("25.0").unwrap()),
         paid_days: Some(20.0),
         notes: Some("Verified attendance".into()),
     }
@@ -1551,9 +1551,22 @@ async fn payroll_requires_separate_roles_and_posts_expense_once_before_immutable
     ));
     assert!(payroll::close(&app, &owner, period(), None).await.is_err());
     for target in [accountant, employee] {
-        payroll::draft(&app, &accountant_user, period(), target, payroll_draft())
+        let mut fractional = payroll_draft();
+        fractional.basic_amount = serde_json::from_str("0.1").unwrap();
+        fractional.allowances = Some(serde_json::from_str("0.2").unwrap());
+        fractional.overtime_amount = None;
+        fractional.deductions = None;
+        let draft = payroll::draft(&app, &accountant_user, period(), target, fractional)
             .await
             .unwrap();
+        assert_eq!(draft["payroll"]["net_amount"], serde_json::json!(0.3));
+        let stored: bigdecimal::BigDecimal =
+            sqlx::query_scalar("SELECT net_pay FROM payroll_records WHERE user_id=$1")
+                .bind(target)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, "0.30".parse::<bigdecimal::BigDecimal>().unwrap());
         // Repeated drafts update a single record under the period lock.
         payroll::draft(&app, &accountant_user, period(), target, payroll_draft())
             .await

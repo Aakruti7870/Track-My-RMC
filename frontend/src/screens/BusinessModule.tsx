@@ -513,8 +513,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
           lines: [{ material_id: payload.material_id, quantity, rate, unit }],
           gst_amount: gst,
           freight_amount: freight,
-          // PostgreSQL applies the receipt column's two-decimal rounding.
-          total_amount: total,
+          total_amount: Math.round(total * 100) / 100,
           notes: payload.notes || null,
         });
       } else if (kind === "fleet") {

@@ -28,7 +28,7 @@ try {
     let plantFails=true,delayPlants=false,releasePlants,currentEmail='',rememberedEmail='';
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage'];
     const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
-    let registeredManual=false;const addedStaff=[];
+    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;
     const consentByPhone=new Map();
     const campaigns=[{id:'synthetic-campaign',name:'Test Release Campaign',segment:'Regional Builders',
       template:'synthetic_approved_template',status:'DRAFT'}];
@@ -57,6 +57,7 @@ try {
       if(path==='/api/notifications/read-all')return reply({success:true,updated:1});
       if(path==='/api/control-center/plant-onboarding/resolve-map')return reply({query:'Synthetic Concrete'});
       if(path==='/api/control-center/plant-onboarding'){
+        if(!stepUpVerified)return route.fulfill({status:403,json:{message:'Recent authenticator verification is required for this action'}});
         const body=route.request().postDataJSON();
         assert.equal(body.plant_name,'Manual CI Plant');assert.equal(body.address,'Synthetic batching plant address');
         assert.equal(body.lat,19.02);assert.equal(body.lng,73.12);assert.equal(body.confirm_location,true);
@@ -85,7 +86,7 @@ try {
         plant_id:'synthetic-plant',plant_name:'Synthetic Plant A',active:true,intake_mode:'RFQ_ONLY',
         trust_status:'REVOKED',trust_until:null,trust_current:false
       });
-      if(path==='/api/control-center/step-up')return reply({success:true,verified:true,step_up_fresh:true});
+      if(path==='/api/control-center/step-up'){assert.equal(route.request().postDataJSON().code,'123456');stepUpVerified=true;return reply({success:true,verified:true,step_up_fresh:true});}
       if(path==='/api/control-center/whatsapp/templates')return reply({
         templates:[{name:'synthetic_approved_template',language:'en_US',category:'MARKETING'}]
       });
@@ -153,7 +154,10 @@ try {
         id:'synthetic-plant',name:'Synthetic Plant A',code:'PLANT-TEST',city:'Panvel',state:'Maharashtra',
         address:'Example test address',owner_name:'Fixture Owner',owner_email:'fixture-owner@example.invalid',
         owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:1
-      },staff:[{user_id:'staff-fixture',name:'Test Supervisor',email:'supervisor@example.invalid',role:'supervisor',active:true,employment_status:'ACTIVE'}]});
+      },staff:[{user_id:'staff-fixture',name:'Test Supervisor',email:'supervisor@example.invalid',role:'supervisor',active:true,employment_status:'ACTIVE'}],welcome_deliveries:[
+        {channel:'email',status:'FAILED',attempts:1,failure:'provider_reported_bounce'},
+        {channel:'whatsapp',status:'ACCEPTED',attempts:2,failure:null},
+      ]});
       if(path==='/health')return reply({status:'ok',database:'connected',environment:'test'});
       if(path.endsWith('/collections/users'))return reply({items:[{id:'synthetic-user',full_name:'Previous workspace record'}]});
       if(path.endsWith('/collections/orders')){
@@ -313,7 +317,10 @@ try {
     await page.getByLabel('Owner authorization and onboarding reason').fill('Synthetic confirmed owner authorization');
     page.once('dialog',dialog=>dialog.accept());
     await button('Register Plant & Owner').click();
+    await page.getByLabel('Step-up authenticator code',{exact:true}).fill('123456');
+    await button('Verify and continue').click();
     await page.getByRole('heading',{name:'Manual CI Plant · Plant record'}).waitFor();
+    assert.equal(stepUpVerified,true,'Step-up MFA dialog must verify authenticator and retry action');
     await page.getByLabel('Staff role',{exact:true}).selectOption('dispatcher');
     await page.getByLabel('Staff full name').fill('Manual CI Dispatcher');
     await page.getByLabel('Staff work email').fill('manual-dispatch@example.invalid');
@@ -330,6 +337,9 @@ try {
     await page.getByText('Fixture Owner').first().waitFor();
     await button('Open plant record').click();
     await page.getByText('Test Supervisor').waitFor();
+    const welcomeDelivery=page.getByRole('region',{name:'Owner welcome delivery'});
+    await welcomeDelivery.getByText(/Recipient mail server bounced the message/).waitFor();
+    await welcomeDelivery.getByText(/Accepted by provider/).waitFor();
     await button('Review plant governance').click();
     await page.getByText('Not verified or expired').waitFor();
     await goAdmin('Marketing CRM');

@@ -39,14 +39,26 @@ pub async fn record(
     actor: Uuid,
     input: BatchInput,
 ) -> Result<Value, AppError> {
+    record_in_tx(pool.begin().await?, order, actor, input, None).await
+}
+
+pub(crate) async fn record_in_tx(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    order: Uuid,
+    actor: Uuid,
+    input: BatchInput,
+    workspace: Option<(Uuid, i64)>,
+) -> Result<Value, AppError> {
     let payload =
         serde_json::to_value(&input).map_err(|_| AppError::BadRequest("Invalid batch".into()))?;
-    let mut tx = pool.begin().await?;
     crate::services::customer_order::require_order_kyc(&mut tx, order).await?;
     // The parent serializes batch totals, idempotency and dispatch allocation for this order.
     let row=sqlx::query("SELECT plant_id,concrete_grade,status,total_quantity_m3::DOUBLE PRECISION required FROM orders WHERE id=$1 FOR UPDATE")
  .bind(order).fetch_optional(&mut *tx).await?.ok_or_else(||AppError::NotFound("Order not found".into()))?;
     let plant: Uuid = row.get("plant_id");
+    if workspace.is_some_and(|(expected, _)| expected != plant) {
+        return Err(AppError::Forbidden("Approved order plant required".into()));
+    }
     let grade: String = row.get("concrete_grade");
     let status: String = row.get("status");
     let required: f64 = row.get("required");
@@ -227,8 +239,14 @@ pub async fn record(
             .execute(&mut *tx)
             .await?;
     }
+    let mut metadata = json!({"batch_id":batch,"quantity":quantity,"mix_design_id":design_id});
+    if let Some((plant, version)) = workspace {
+        metadata["plant_id"] = json!(plant);
+        metadata["workspace_version"] = json!(version);
+        metadata["action_grant"] = json!("production.batch");
+    }
     sqlx::query("INSERT INTO audit_logs (user_id,action,resource_type,resource_id,metadata) VALUES ($1,'production_batch','order',$2,$3)")
-  .bind(actor).bind(order.to_string()).bind(json!({"batch_id":batch,"quantity":quantity,"mix_design_id":design_id})).execute(&mut *tx).await?;
+  .bind(actor).bind(order.to_string()).bind(metadata).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(
         json!({"success":true,"batch_id":batch,"produced":produced+quantity,"required":required,"mix_design_version":version,"material_consumption":consumed}),

@@ -380,10 +380,11 @@ async function assertFits(locator, viewportWidth) {
       await go('/owner/more?directory=1');
       assert.equal(await page.getByTestId('role-module-directory').locator('[data-testid^="role-module-"]').count(), 4);
       await go('/owner/operations');
+      await page.getByRole('button', { name: 'WhatsApp Dispatch settings', exact: true }).waitFor();
       await page.evaluate(() => { for (const el of document.querySelectorAll('*')) if (el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY)) el.scrollTop = el.scrollHeight; });
       const row = await page.getByRole('button', { name: 'WhatsApp Dispatch settings', exact: true }).boundingBox();
       const bar = await page.getByTestId('tab-home').boundingBox();
-      assert(row && bar && row.y + row.height <= bar.y + 2, 'Last operation hidden by tab bar');
+      assert(row && bar && row.y + row.height <= bar.y + 2, `Last operation hidden by tab bar (${scheme} ${width}x${height}): row=${JSON.stringify(row)} bar=${JSON.stringify(bar)}`);
       await page.screenshot({ path: `${out}/${scheme}-${width}-operations-bottom.png` });
       await go('/owner');
       await page.getByTestId('operational-theme').click();

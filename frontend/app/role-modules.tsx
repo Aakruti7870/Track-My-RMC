@@ -4,6 +4,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { ROLE_ROUTES } from "@/src/auth/roleRoutes";
 import { useAuth } from "@/src/auth/AuthContext";
 import { ThemedScreen } from "@/src/components/ThemedScreen";
 import { AppText } from "@/src/components/ui/AppText";
@@ -29,7 +30,7 @@ export default function RoleModules() {
   const group = STAFF_MODULE_GROUPS.find(value => value === category);
   if ((!isOwner && !isDriver && !isStaff) || !group) return <Redirect href="/role-home" />;
 
-  const home = isOwner ? "/owner" : isDriver ? "/driver" : ("/" + role) as `/${typeof STAFF_ROLES[number]}`;
+  const home = ROLE_ROUTES[role as keyof typeof ROLE_ROUTES] ?? "/role-home";
   const entries = isOwner
     ? group === "Workforce" ? [...ownerModules(OWNER_DIRECTORY_KEYS.Workforce), DRIVER_MODULE]
       : ownerModules(group === "Commercial" ? OWNER_DIRECTORY_KEYS.Commercial : [])

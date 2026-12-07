@@ -31,6 +31,8 @@ pub struct PlantOnboardingBody {
     pub city: Option<String>,
     pub state: Option<String>,
     pub google_place_id: Option<String>,
+    #[serde(default)]
+    pub welcome_whatsapp: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,7 +88,7 @@ struct ApprovalSource {
     status: String,
 }
 
-fn normalized_email(raw: &str) -> Result<String, AppError> {
+pub(crate) fn normalized_email(raw: &str) -> Result<String, AppError> {
     let email = raw.trim().to_ascii_lowercase();
     let Some((local, domain)) = email.split_once('@') else {
         return Err(AppError::BadRequest(
@@ -97,8 +99,19 @@ fn normalized_email(raw: &str) -> Result<String, AppError> {
         || local.is_empty()
         || domain.is_empty()
         || !domain.contains('.')
+        || domain.split('.').any(|label| {
+            label.is_empty()
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
         || email.matches('@').count() != 1
-        || email.chars().any(char::is_whitespace)
+        || !email.is_ascii()
+        || email
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
     {
         return Err(AppError::BadRequest(
             "Enter a valid email address".to_string(),
@@ -130,55 +143,6 @@ fn bounded_text(value: &str, min: usize, max: usize, label: &str) -> Result<Stri
         )));
     }
     Ok(value.to_string())
-}
-
-fn spawn_owner_approval_email(
-    state: &AppState,
-    owner_email: String,
-    owner_name: String,
-    plant_name: String,
-    request_number: String,
-) {
-    let Some(api_key) = state
-        .config
-        .email_api_key
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .map(str::to_string)
-    else {
-        return;
-    };
-    let from = state.config.email_from_address.clone();
-    tokio::spawn(async move {
-        let Ok(client) = reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-        else {
-            return;
-        };
-        let text = format!(
-            "Hello {owner_name},\n\n\
-             Your plant \"{plant_name}\" (Request {request_number}) has been approved on TrackMyRMC.\n\n\
-             Open the TrackMyRMC app or https://trackmyrmc.com and sign in using Email OTP with {owner_email} to complete your plant profile and review the order access available to your plant.\n\n\
-             — TrackMyRMC Onboarding Team"
-        );
-        let result = client
-            .post("https://api.resend.com/emails")
-            .bearer_auth(api_key)
-            .json(&json!({
-                "from": from,
-                "to": [owner_email],
-                "subject": format!("TrackMyRMC Plant Approved: {plant_name}"),
-                "text": text,
-            }))
-            .send()
-            .await;
-        if let Err(err) = result {
-            tracing::warn!(error = ?err, "plant owner approval email failed");
-        }
-    });
 }
 
 pub async fn search_places(
@@ -359,9 +323,9 @@ pub async fn submit_onboarding(
         "INSERT INTO plant_listing_requests
             (source, google_place_id, name, address, city, state, lat, lng,
              contact_phone, requested_role, claim_requested, applicant_owner_name,
-             applicant_email, applicant_mobile)
+             applicant_email, applicant_mobile, welcome_whatsapp_opt_in_at)
          VALUES ('self_onboarding', $1, $2, $3, $4, $5, $6, $7, $8,
-                 'owner', TRUE, $9, $10, $11)
+                 'owner', TRUE, $9, $10, $11, CASE WHEN $12 THEN NOW() END)
          RETURNING id, request_number",
     )
     .bind(&google_place_id)
@@ -375,6 +339,7 @@ pub async fn submit_onboarding(
     .bind(&owner_name)
     .bind(&email)
     .bind(&mobile)
+    .bind(payload.welcome_whatsapp)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -383,7 +348,7 @@ pub async fn submit_onboarding(
          VALUES (NULL, 'plant_onboarding.submit', 'plant_listing_request', $1, $2)",
     )
     .bind(row.0.to_string())
-    .bind(json!({"request_number": row.1, "source": "self_onboarding"}))
+    .bind(json!({"request_number": row.1, "source": "self_onboarding", "welcome_whatsapp":payload.welcome_whatsapp}))
     .execute(&mut *tx)
     .await?;
 
@@ -494,16 +459,17 @@ pub async fn approve_listing(
 ) -> Result<impl IntoResponse, AppError> {
     auth_user.require("plant_owners.manage")?;
     super::control_center_routes::require_recent_step_up(&state, &auth_user, &headers).await?;
-    let tx = state.db.begin().await?;
-    approve_in_tx(&state, &auth_user, request_id, payload, tx, None).await
+    let mut tx = state.db.begin().await?;
+    let result = approve_in_tx(&auth_user, request_id, payload, &mut tx, None).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 async fn approve_in_tx(
-    state: &AppState,
     auth_user: &WebAdmin,
     request_id: Uuid,
     payload: ApproveListingBody,
-    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     admin_reason: Option<&str>,
 ) -> Result<Json<Value>, AppError> {
     let city = bounded_text(&payload.city, 2, 100, "City")?;
@@ -521,7 +487,7 @@ async fn approve_in_tx(
          FROM plant_listing_requests WHERE id = $1 FOR UPDATE",
     )
     .bind(request_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let req =
         req.ok_or_else(|| AppError::NotFound("Plant listing request not found".to_string()))?;
@@ -550,7 +516,7 @@ async fn approve_in_tx(
         let exists: Option<(Uuid,)> =
             sqlx::query_as("SELECT id FROM rmc_plants WHERE google_place_id = $1 LIMIT 1")
                 .bind(place_id)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await?;
         if exists.is_some() {
             return Err(AppError::Conflict(
@@ -562,7 +528,7 @@ async fn approve_in_tx(
     // Serialize registration with the existing staff email registration path.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(owner_email)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     type OwnerIdentity = (Uuid, String, Option<String>, Option<String>, bool);
     let matches: Vec<OwnerIdentity> = sqlx::query_as(
@@ -573,7 +539,7 @@ async fn approve_in_tx(
     )
     .bind(owner_email)
     .bind(owner_phone)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     if matches.len() > 1 {
         return Err(AppError::Conflict(
@@ -604,7 +570,7 @@ async fn approve_in_tx(
         .bind(owner_email)
         .bind(&hashed)
         .bind(owner_name)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         sqlx::query(
             "INSERT INTO user_profiles (user_id, business_name, kyc_status)
@@ -612,7 +578,7 @@ async fn approve_in_tx(
         )
         .bind(owner_id)
         .bind(&req.name)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         owner_id
     };
@@ -648,7 +614,7 @@ async fn approve_in_tx(
     .bind(owner_phone)
     .bind(owner_email)
     .bind(&req.google_place_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
 
     sqlx::query(
@@ -660,7 +626,7 @@ async fn approve_in_tx(
     .bind(plant_id)
     .bind(auth_user.user_id)
     .bind(request_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
     // Admin-assisted onboarding never silently enables direct orders or awards
@@ -673,7 +639,7 @@ async fn approve_in_tx(
         .bind(plant_id)
         .bind(auth_user.user_id)
         .bind(why)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
 
@@ -687,7 +653,7 @@ async fn approve_in_tx(
         )
         .bind(plant_id)
         .bind(place_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         // Match rich customer-submitted leads, but require customer reconfirmation
         // before any personal details are disclosed to the newly onboarded supplier.
@@ -702,7 +668,7 @@ async fn approve_in_tx(
                     'Your selected supplier is now registered. Confirm your quotation request to share your details.',
                     'rmc_rfq_match',id::text FROM matched"
         )
-        .bind(plant_id).bind(place_id).execute(&mut *tx).await?;
+        .bind(plant_id).bind(place_id).execute(&mut **tx).await?;
     }
 
     sqlx::query(
@@ -714,7 +680,7 @@ async fn approve_in_tx(
     .bind(json!({"request_number": req.request_number, "plant_id": plant_id, "owner_id": owner_id,
         "admin_assisted": admin_reason.is_some(), "reason": admin_reason,
         "location_source": if req.google_place_id.is_some() { "google_place" } else { "manual_address" }}))
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
     sqlx::query(
@@ -727,18 +693,21 @@ async fn approve_in_tx(
         req.name
     ))
     .bind(plant_id.to_string())
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
-    tx.commit().await?;
-
-    spawn_owner_approval_email(
-        state,
-        owner_email.to_string(),
-        owner_name.to_string(),
-        req.name.clone(),
-        req.request_number.clone(),
-    );
+    sqlx::query(
+        "INSERT INTO plant_owner_welcome_deliveries(request_id,owner_id,channel)
+         SELECT id,$2,'email' FROM plant_listing_requests WHERE id=$1
+         UNION ALL
+         SELECT id,$2,'whatsapp' FROM plant_listing_requests
+         WHERE id=$1 AND welcome_whatsapp_opt_in_at IS NOT NULL
+         ON CONFLICT(request_id,channel) DO NOTHING",
+    )
+    .bind(request_id)
+    .bind(owner_id)
+    .execute(&mut **tx)
+    .await?;
 
     Ok(Json(json!({
         "success": true,
@@ -984,6 +953,8 @@ pub struct AdminOnboarding {
     pub state: String,
     pub pincode: String,
     pub reason: String,
+    #[serde(default)]
+    pub welcome_whatsapp: bool,
 }
 
 pub async fn admin_onboard(
@@ -996,6 +967,19 @@ pub async fn admin_onboard(
     admin.require("user.view")?;
     admin.require("plant_owners.manage")?;
     super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    let mut tx = state.db.begin().await?;
+    let result = admin_onboard_in_tx(&state, &admin, &headers, body, &mut tx).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub(crate) async fn admin_onboard_in_tx(
+    state: &AppState,
+    admin: &WebAdmin,
+    headers: &HeaderMap,
+    body: AdminOnboarding,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<Json<Value>, AppError> {
     let why = bounded_text(&body.reason, 10, 500, "Audit reason")?;
     let name = bounded_text(&body.owner_name, 2, 120, "Owner name")?;
     let email = normalized_email(&body.email)?;
@@ -1012,7 +996,7 @@ pub async fn admin_onboard(
             ));
         }
         // Refetch authoritative location at commit time; never trust client coordinates for a Google listing.
-        let place = google_place_details(&state, id).await?;
+        let place = google_place_details(state, id).await?;
         if place["businessStatus"].as_str() == Some("CLOSED_PERMANENTLY") {
             return Err(AppError::Conflict(
                 "Google lists this business as permanently closed".into(),
@@ -1082,13 +1066,12 @@ pub async fn admin_onboard(
     };
     let city = bounded_text(&body.city, 2, 100, "City")?;
     let region = bounded_text(&body.state, 2, 100, "State")?;
-    let mut tx = state.db.begin().await?;
-    super::control_center_routes::require_recent_step_up_using(&mut *tx, &admin, &headers).await?;
+    super::control_center_routes::require_recent_step_up_using(&mut **tx, admin, headers).await?;
     // Serialize admin-created records with the same normalized plant name.
     // A nearby same-name or exact same-address record needs manual review rather than a duplicate.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 741))")
         .bind(&plant_name)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     let existing: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM rmc_plants
@@ -1105,7 +1088,7 @@ pub async fn admin_onboard(
     .bind(&address)
     .bind(lat)
     .bind(lng)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if existing {
         return Err(AppError::Conflict("Plant already registered or awaiting approval; open the existing record or approval queue".into()));
@@ -1113,8 +1096,10 @@ pub async fn admin_onboard(
     let request_id: Uuid = sqlx::query_scalar(
         "INSERT INTO plant_listing_requests
         (source,google_place_id,name,address,city,state,lat,lng,contact_phone,requested_role,
-        claim_requested,applicant_owner_name,applicant_email,applicant_mobile,requested_by)
-        VALUES('self_onboarding',$1,$2,$3,$4,$5,$6,$7,$8,'owner',TRUE,$9,$10,$8,$11) RETURNING id",
+        claim_requested,applicant_owner_name,applicant_email,applicant_mobile,requested_by,
+        welcome_whatsapp_opt_in_at)
+        VALUES('self_onboarding',$1,$2,$3,$4,$5,$6,$7,$8,'owner',TRUE,$9,$10,$8,$11,
+        CASE WHEN $12 THEN NOW() END) RETURNING id",
     )
     .bind(id)
     .bind(&plant_name)
@@ -1127,7 +1112,8 @@ pub async fn admin_onboard(
     .bind(&name)
     .bind(&email)
     .bind(admin.user_id)
-    .fetch_one(&mut *tx)
+    .bind(body.welcome_whatsapp)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|e| {
         if e.as_database_error()
@@ -1142,8 +1128,7 @@ pub async fn admin_onboard(
         }
     })?;
     approve_in_tx(
-        &state,
-        &admin,
+        admin,
         request_id,
         ApproveListingBody {
             city,

@@ -209,6 +209,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("Plant Owner utility alert worker enabled");
     }
 
+    let welcome_email = std::env::var("PLANT_OWNER_WELCOME_EMAIL_ENABLED")
+        .ok()
+        .as_deref()
+        == Some("true");
+    let welcome_whatsapp = std::env::var("PLANT_OWNER_WELCOME_WHATSAPP_ENABLED")
+        .ok()
+        .as_deref()
+        == Some("true");
+    if welcome_email || welcome_whatsapp {
+        let welcome_state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+            loop {
+                interval.tick().await;
+                use trackmyrmc_backend::services::plant_owner_welcome;
+                if welcome_email
+                    && plant_owner_welcome::tick_email(&welcome_state)
+                        .await
+                        .is_err()
+                {
+                    tracing::error!("Plant owner welcome email queue failed");
+                }
+                if welcome_whatsapp
+                    && plant_owner_welcome::tick_whatsapp(&welcome_state)
+                        .await
+                        .is_err()
+                {
+                    tracing::error!("Plant owner welcome WhatsApp queue failed");
+                }
+            }
+        });
+    }
+
     // Disabled until real-device and Firebase provider acceptance.
     if std::env::var("PUSH_NOTIFICATIONS_ENABLED").ok().as_deref() == Some("true") {
         let mut worker =

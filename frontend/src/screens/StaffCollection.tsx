@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import { Modal, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { VectorSymbol, type VectorSymbolName } from "@/src/components/VectorSymbol";
@@ -37,7 +37,7 @@ export type StaffAction = {
   method?: string;
   path?: string;
   body?: Record<string, unknown>;
-  input?: "amount" | "reason" | "quality";
+  input?: "amount" | "reason" | "quality" | "batch";
   sign?: number;
 };
 
@@ -110,16 +110,17 @@ function ItemRow({ item, onAction, onPress, symbol, orderStatus }: { orderStatus
   );
 }
 
-export function StaffCollection({ kind, embedded = false, limit, onItemPress }: { kind: string; embedded?: boolean; limit?: number; onItemPress?: (item: StaffItem) => void }) {
+export function StaffCollection({ kind, embedded = false, limit, onItemPress, adaptive = false }: { kind: string; embedded?: boolean; limit?: number; onItemPress?: (item: StaffItem) => void; adaptive?: boolean }) {
   const { colors } = useTheme();
   const { token } = useAuth();
   const router = useRouter();
   const toast = useToast();
   const insets = useSafeAreaInsets();
-  const { data, loading, error, refetch, reload } = useGet<CollectionData>(`/staff/collection/${kind}`);
+  const { data, loading, error, refetch, reload } = useGet<CollectionData>(adaptive ? `/staff/adaptive-workspace/collection/${kind}` : `/staff/collection/${kind}`);
   useFocusEffect(useCallback(() => { void refetch(); }, [refetch]));
 
   const [modal, setModal] = useState<{ item?: StaffItem; action?: StaffAction; create?: CreateDef } | null>(null);
+  const batchRequest = useRef<string | null>(null);
   const [num, setNum] = useState("");
   const [text, setText] = useState("");
   const [f1, setF1] = useState("");
@@ -129,7 +130,59 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress }: 
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
 
-  const allItems = data?.items ?? EMPTY_ITEMS;
+  const allItems = useMemo(() => {
+    if (!adaptive) return data?.items ?? EMPTY_ITEMS;
+    if (error || loading) return EMPTY_ITEMS;
+    return (data?.items ?? EMPTY_ITEMS).map(item => {
+      const actions: StaffAction[] = [];
+      // Construct only routes defined by the client contract.
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id)) {
+        if (kind === "incidents") {
+          const path = "/staff/adaptive-workspace/incidents/" + item.id + "/acknowledge";
+          if (item.actions?.some(action => action.key === "acknowledge-incident" && action.path === path)) {
+            actions.push({key:"acknowledge-incident", label:"Acknowledge / Respond", style:"outline", input:"reason", path});
+          }
+        }
+        if (kind === "production") {
+          const base = "/staff/adaptive-workspace/production/" + item.id + "/";
+          for (const [key, suffix, label] of [
+            ["start-production", "start", "Start Production"],
+            ["record-batch", "batch", "Record batch"],
+            ["complete-production", "complete", "Complete Production"],
+          ] as const) {
+            const path = base + suffix;
+            if (item.actions?.some(action => action.key === key && action.path === path)) {
+              actions.push({key, label, style:"outline", path, input:suffix==="batch"?"batch":undefined});
+            }
+          }
+        }
+        if (kind === "inventory") {
+          const path = "/staff/adaptive-workspace/inventory/" + item.id + "/adjust";
+          if (item.actions?.some(action => action.key === "restock-material" && action.path === path)) {
+            actions.push({key:"restock-material", label:"Restock Material", style:"outline", input:"amount", sign:1, path});
+          }
+        }
+        if (kind === "fleet") {
+          const path = "/staff/adaptive-workspace/fleet/" + item.id + "/status";
+          for (const [key, label, status] of [
+            ["mark-maintenance", "Set Maintenance", "maintenance"],
+            ["mark-available", "Set Available", "idle"],
+          ] as const) {
+            if (item.actions?.some(action => action.key === key && action.path === path)) {
+              actions.push({key, label, style:"outline", path, body:{status}});
+            }
+          }
+        }
+        if (kind === "dispatch") {
+          const path = "/staff/adaptive-workspace/dispatch/" + item.id + "/dispatch";
+          if (item.actions?.some(action => action.key === "dispatch-load" && action.path === path)) {
+            actions.push({key:"dispatch-load", label:"Dispatch Load", style:"outline", path});
+          }
+        }
+      }
+      return { ...item, nav: null, actions };
+    });
+  }, [adaptive, error, loading, data, kind]);
   const badges = useMemo(() => {
     const seen = new Set<string>();
     allItems.forEach((i) => i.badge && seen.add(i.badge));
@@ -178,7 +231,8 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress }: 
       router.push({ pathname: "/quality-test/[id]", params: { id: item.id } });
       return;
     }
-    if (action.input === "amount" || action.input === "reason") {
+    if (action.input === "amount" || action.input === "reason" || action.input === "batch") {
+      batchRequest.current = null;
       setNum(""); setText("");
       setModal({ item, action });
       return;
@@ -191,7 +245,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress }: 
   };
 
   const openCreate = () => {
-    if (!data?.create) return;
+    if (adaptive || !data?.create) return;
     setF1(""); setF2(""); setF3("");
     setNum(""); setText("");
     setModal({ create: data.create });
@@ -212,9 +266,18 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress }: 
     if (action.key === "acknowledge-incident" && text.trim().length < 10) {
       return toast("Explain the response in at least 10 characters", "error");
     }
+    if (action.input === "batch") {
+      const quantity = Number(num);
+      if (!Number.isFinite(quantity) || quantity <= 0) return toast("Enter a positive batch quantity", "error");
+      batchRequest.current ??= `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      return runPost(action.path, {quantity, request_id:batchRequest.current, consume_materials:true});
+    }
     if (action.input === "amount") {
       const amt = Number(num);
       if (!amt || amt <= 0) return toast("Enter a valid amount", "error");
+      if (action.key === "restock-material" && Array.from(text.trim()).length < 10) {
+        return toast("Explain the restock reason in at least 10 characters", "error");
+      }
       return runPost(action.path, { delta: amt * (action.sign || 1), amount: amt, note: text.trim() || null });
     }
     return runPost(action.path, { reason: text.trim() || null });
@@ -222,7 +285,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress }: 
 
   const body = (
     <>
-      {embedded && error && !data ? <ErrorView message={error} onRetry={reload} /> : loading && !data ? (
+      {embedded && error && (!data || adaptive) ? <ErrorView message={error} onRetry={reload} /> : loading && !data ? (
         <View style={{ gap: spacing.md }}>
           <Skeleton height={70} style={{ borderRadius: radius.lg }} />
           <Skeleton height={70} style={{ borderRadius: radius.lg }} />
@@ -280,10 +343,19 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress }: 
               <Input label="TM number" value={f1} onChangeText={setF1} placeholder="e.g. TS09UB4321" autoCapitalize="characters" />
               <Input label="Capacity (m³)" value={num} onChangeText={(t) => setNum(t.replace(/[^0-9.]/g, ""))} keyboardType="numeric" />
             </>
+          ) : modal?.action?.input === "batch" ? (
+            <Input label="Batch quantity (m³)" value={num} keyboardType="numeric" editable={!busy}
+              onChangeText={value=>{ setNum(value.replace(/[^0-9.]/g,"")); }}/>
           ) : modal?.action?.input === "amount" ? (
             <>
               <Input label="Quantity" value={num} onChangeText={(t) => setNum(t.replace(/[^0-9.]/g, ""))} keyboardType="numeric" placeholder="0" />
-              <Input label="Note (optional)" value={text} onChangeText={setText} placeholder="e.g. supplier delivery" />
+              <Input
+                label={modal?.action?.key === "restock-material" ? "Reason (10–255 characters)" : "Note (optional)"}
+                value={text}
+                maxLength={modal?.action?.key === "restock-material" ? 255 : 500}
+                onChangeText={setText}
+                placeholder={modal?.action?.key === "restock-material" ? "Describe supplier receipt or restock" : "e.g. supplier delivery"}
+              />
             </>
           ) : (
             <Input label={modal?.action?.key === "acknowledge-incident" ? "Response note (10–500 characters)" : "Reason (optional)"}
@@ -315,7 +387,7 @@ export function StaffCollection({ kind, embedded = false, limit, onItemPress }: 
           <View style={styles.head}>
             {collectionSymbol ? <VectorSymbol name={collectionSymbol} size={36} /> : null}
             <AppText variant="title" style={styles.title}>{data?.title || "List"}</AppText>
-            {data?.create ? (
+            {!adaptive && data?.create ? (
               <Pressable testID="staff-create" onPress={openCreate} style={[styles.addBtn, { backgroundColor: colors.brand }]}>
                 <VectorSymbol name="add" size={18} color={colors.onBrand} />
                 <AppText style={{ fontFamily: fonts.semibold, fontSize: 13, color: colors.onBrand }}>{data.create.label}</AppText>

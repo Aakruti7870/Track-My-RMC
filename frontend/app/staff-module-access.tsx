@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Pressable, Switch, View } from "react-native";
+import { Pressable, Switch, TextInput, View } from "react-native";
 import { Redirect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { VectorSymbol } from "@/src/components/VectorSymbol";
 import type { VectorSymbolName } from "@/src/components/VectorSymbol";
-import { apiGet, apiPut } from "@/src/api/client";
+import { apiGet, apiPost, apiPut } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { AppText } from "@/src/components/ui/AppText";
 import { Button } from "@/src/components/ui/Button";
@@ -17,6 +17,7 @@ type Flags = { view: boolean; create:boolean; edit: boolean; approve: boolean; e
 type Grant = Flags & { key: string; label: string; ceiling: Flags; overridden: boolean };
 type GrantsResponse = { permissions: Grant[] };
 type GrantEdit = Flags & { key: string };
+type AdaptiveReview = {version:number;requested_mode:string;active_workspaces:number;approved_workspaces:number;assignments:{staff_user_id:string|null;label:string;planned_email:string;modules:string[];actions?:string[];operational_roles?:string[];default_operational_role?:string|null}[];employees:{id:string;name:string;role:string}[]};
 const MODULE_SYMBOLS: Record<string, VectorSymbolName> = {
   dispatch_queue: "dispatch-queue",
   fleet_availability: "fleet-availability",
@@ -66,6 +67,31 @@ export default function StaffModuleAccess() {
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
+  const [adaptive,setAdaptive] = useState<AdaptiveReview|null>(null);
+  const [adaptiveReason,setAdaptiveReason] = useState("");
+  const [adaptiveBusy,setAdaptiveBusy] = useState(false);
+  const [adaptiveError,setAdaptiveError] = useState("");
+  const [adaptivePlant,setAdaptivePlant] = useState("");
+  const reviewAdaptive = async () => {
+    if (!token || !plant || !isOwner) return;
+    const requestedPlant=plant;
+    setAdaptiveBusy(true);setAdaptiveError("");setAdaptive(null);setAdaptiveReason("");
+    try {
+      const review=await apiGet<AdaptiveReview>("/owner/plants/"+requestedPlant+"/adaptive-workspace",token);
+      setAdaptive(review);setAdaptivePlant(requestedPlant);
+    } catch(e:any) {setAdaptiveError(e.detail||"Unable to load adaptive allocation");}
+    finally {setAdaptiveBusy(false);}
+  };
+  const decideAdaptive = async (approve:boolean) => {
+    if(!token||!adaptive||adaptivePlant!==plant||adaptiveReason.trim().length<10||adaptiveBusy)return;
+    setAdaptiveBusy(true);setAdaptiveError("");
+    try {
+      await apiPost("/owner/plants/"+plant+"/adaptive-workspace",token,{version:adaptive.version,approve,reason:adaptiveReason.trim()});
+      toast(approve?"Allocation approved; Central Admin may activate":"Adaptive approvals and access revoked","success");
+      await reviewAdaptive();
+    } catch(e:any) {setAdaptiveError(e.detail||"Unable to update adaptive approval");}
+    finally {setAdaptiveBusy(false);}
+  };
 
   useEffect(() => {
     if (!token || (!isOwner && !managerAllowed)) return;
@@ -169,6 +195,24 @@ export default function StaffModuleAccess() {
           </View>
           {!staff.length && !loading ? <AppText style={{ color: p.muted }}>No active staff with an eligible plant role is linked to this plant.</AppText> : null}
         </OwnerGlass>
+        {isOwner && plant ? <OwnerGlass style={{padding:14,gap:10}}>
+          <AppText style={{color:p.text,fontWeight:"700"}}>Adaptive staff workspace approval</AppText>
+          <AppText style={{color:p.muted}}>Review the exact saved allocation, including any requested actions. Approval permits only the listed collections and explicit actions after Central Admin activation. Existing module denials take precedence. Revocation removes adaptive access.</AppText>
+          <Button label="Review saved allocation" loading={adaptiveBusy} onPress={()=>void reviewAdaptive()}/>
+          {adaptiveError ? <AppText style={{color:"#CF342A"}}>{adaptiveError}</AppText>:null}
+          {adaptive && adaptivePlant===plant ? <>
+            <AppText style={{color:p.text}}>Draft version {adaptive.version} · {adaptive.requested_mode} · {adaptive.active_workspaces} active · {adaptive.approved_workspaces} approved</AppText>
+            {adaptive.assignments.map((a,i)=><View key={i} style={{gap:4}}>
+              <AppText style={{color:p.text,fontWeight:"700"}}>{a.label} · {adaptive.employees.find(e=>e.id===a.staff_user_id)?.name||a.planned_email||"Unlinked employee"}</AppText>
+              <AppText style={{color:p.muted}}>{a.modules.map(m=>m.replace(/_/g," ")).join(" · ")}</AppText>
+              {!!a.operational_roles?.length && <AppText style={{color:p.text}}>Operational roles: {a.operational_roles.map(role=>role.replaceAll("_"," ")).join(" · ")}. Default: {a.default_operational_role?.replaceAll("_"," ")}.</AppText>}
+              <AppText style={{color:p.text}}>Requested actions: {a.actions?.length ? a.actions.map(action=>action==="incidents.acknowledge"?"Acknowledge incident (not resolve)":action==="production.start"?"Start production":action==="production.batch"?"Record batch and consume materials":action==="production.complete"?"Complete production":action==="inventory.adjust"?"Adjust inventory stock":action==="fleet.status"?"Update vehicle availability":action==="dispatch.advance"?"Dispatch order load":action).join(" · ") : "None (read-only)"}</AppText>
+            </View>)}
+            <TextInput value={adaptiveReason} onChangeText={setAdaptiveReason} maxLength={500} placeholder="Audit reason (10–500 characters)" placeholderTextColor={p.muted} style={{color:p.text,borderWidth:1,borderColor:p.border,padding:10,borderRadius:8}}/>
+            <Button label="Approve exact saved allocation" disabled={adaptiveBusy||adaptiveReason.trim().length<10||adaptive.requested_mode!=="MULTI_ROLE"||!adaptive.assignments.length||adaptive.assignments.some(a=>!a.staff_user_id||!a.modules.length)} onPress={()=>void decideAdaptive(true)}/>
+            <Button label="Revoke all adaptive access" variant="outline" disabled={adaptiveBusy||adaptiveReason.trim().length<10} onPress={()=>void decideAdaptive(false)}/>
+          </>:null}
+        </OwnerGlass>:null}
         {error ? <OwnerGlass style={{ padding: 14, gap: 8 }}><AppText style={{ color: "#CF342A" }}>{error}</AppText><Button label="Retry" onPress={() => void refresh()} /></OwnerGlass> : null}
         {loading ? <AppText style={{ color: p.muted }}>Loading staff permissions…</AppText> : null}
         {!loading && grants.length > 0 ? (

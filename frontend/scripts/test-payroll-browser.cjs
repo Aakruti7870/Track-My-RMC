@@ -69,7 +69,7 @@ async function run() {
     assert.equal(await amount.inputValue(), "1050");
     await save.click();
     await amount.waitFor({ state: "hidden" });
-    const expected = { url: `/api/workforce-reports/plants/${plant}/payroll/2028-02/${employee}/draft`, amount: 1050 };
+    const expected = { url: `/api/workforce-reports/plants/${plant}/payroll/2028-02/${employee}/draft`, amount: "1050" };
     assert.deepEqual(drafts, [expected, expected]);
 
     await month.fill("2028-03");

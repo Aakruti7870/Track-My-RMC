@@ -7,6 +7,7 @@ pub mod assistant_routes;
 pub mod auth_routes;
 pub mod authority_governance;
 pub mod automation_routes;
+mod bulk_onboarding;
 pub mod business_routes;
 pub mod cashfree_rmc_prepaid;
 pub mod cashfree_sandbox;
@@ -49,10 +50,12 @@ pub mod plant_staff_manager;
 pub mod play_review;
 pub mod provisional_requests;
 pub mod rmc_rfq_leads;
+pub mod staff_adaptive_workspace;
 pub mod staff_collections;
 pub mod staff_lifecycle;
 pub mod staff_module_permissions;
 pub mod staff_routes;
+pub mod staff_workspace_drafts;
 pub mod storage_routes;
 pub mod supervisor_incidents;
 pub mod well_known;
@@ -132,6 +135,20 @@ pub fn build_app_router(state: AppState) -> Router {
             "/api/owner/plants/:plant_id/transit-risk",
             get(concrete_transit_ai::plant_transit_risk),
         )
+        .route(
+            "/api/control-center/plants/onboarding-imports",
+            post(bulk_onboarding::preview).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/control-center/plants/onboarding-imports/:id",
+            get(bulk_onboarding::status)
+                .post(bulk_onboarding::commit)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/control-center/plants/onboarding-imports/:id/cancel",
+            post(bulk_onboarding::cancel),
+        )
         // Central Admin Plant Master is a distinct, permission-gated read model.
         .route(
             "/api/control-center/plants/master",
@@ -140,6 +157,63 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/control-center/plants/:plant_id/master",
             get(control_center_routes::get_plant_master),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/welcome/:request_id/:channel/retry",
+            post(control_center_routes::retry_owner_welcome),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/staff-workspace-draft",
+            get(staff_workspace_drafts::get_draft).put(staff_workspace_drafts::save_draft),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/staff-workspace-draft/register",
+            post(staff_workspace_drafts::register_planned),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/staff-workspace-draft/activation",
+            post(staff_adaptive_workspace::set_activation),
+        )
+        .route(
+            "/api/owner/plants/:plant_id/adaptive-workspace",
+            get(staff_adaptive_workspace::owner_review)
+                .post(staff_adaptive_workspace::owner_decision),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/collection/:kind",
+            get(staff_collections::get_adaptive_collection),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/operational-role",
+            post(staff_adaptive_workspace::switch_operational_role),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/incidents/:incident_id/acknowledge",
+            post(supervisor_incidents::acknowledge_adaptive),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/production/:order_id/start",
+            post(staff_routes::start_adaptive_production),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/production/:order_id/complete",
+            post(staff_routes::complete_adaptive_production),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/production/:order_id/batch",
+            post(staff_routes::record_adaptive_batch),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/inventory/:material_id/adjust",
+            post(staff_routes::adjust_adaptive_inventory),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/fleet/:vehicle_id/status",
+            post(staff_routes::update_adaptive_fleet_status),
+        )
+        .route(
+            "/api/staff/adaptive-workspace/dispatch/:order_id/dispatch",
+            post(staff_routes::dispatch_adaptive_order),
         )
         // Exact Google Place ID hold for linked and unregistered map listings.
         .route(
@@ -199,6 +273,10 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/control-center/marketing/campaigns/:id/cancel",
             post(admin_campaign::cancel),
+        )
+        .route(
+            "/api/control-center/marketing/campaigns/:id/:operation",
+            post(admin_campaign::sending_state),
         )
         .route(
             "/api/admin/auth/method",
@@ -375,7 +453,8 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/master/plants/:plant_id/profile",
             get(master_data_routes::get_plant_profile)
-                .post(master_data_routes::update_plant_profile),
+                .post(master_data_routes::update_plant_profile)
+                .put(master_data_routes::update_plant_profile),
         )
         .route(
             "/api/master/plants/:plant_id/rate-cards",
@@ -1667,6 +1746,11 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/automation/provider-callback",
             post(automation_routes::provider_callback),
+        )
+        .route(
+            "/api/resend/plant-owner-welcome/webhook",
+            post(crate::services::welcome_email_receipts::receive)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
         )
         // --- Transactional WhatsApp: never reuse OTP / marketing templates ---
         .route(

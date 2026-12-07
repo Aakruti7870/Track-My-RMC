@@ -10,7 +10,9 @@ import { PlantVisibility } from './PlantVisibility';
 import { WhatsAppChats } from './WhatsAppChats';
 import { MarketingVcfChannel } from './MarketingVcfChannel';
 import { AdminSecurity } from './AdminSecurity';
-import apiClient, { markCentralSignedOut, rememberCentralSession, restoreCentralSession, setAccessToken } from './api';
+import { BulkOnboarding } from './BulkOnboarding';
+import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
+import apiClient, { markCentralSignedOut, registerStepUpHandler, rememberCentralSession, restoreCentralSession, setAccessToken, type StepUpKind } from './api';
 
 function GooglePlantName({ requestId }: { requestId: string }) {
   const [name, setName] = useState<string>();
@@ -72,7 +74,7 @@ type MarketingStats = {
 };
 type PlantMasterItem = {
   id: string; name: string; code: string; city: string; state: string;
-  address: string; owner_name: string; owner_email: string | null;
+  address: string; owner_name: string | null; owner_email: string | null;
   owner_active: boolean; active: boolean; google_place_id: string | null;
   onboarding_approved: boolean; staff_count: number;
 };
@@ -83,11 +85,31 @@ type PlantMasterStaff = {
 type PlantMasterDetail = { plant: PlantMasterItem & {
   pincode?: string; contact_phone?: string; contact_email?: string;
   capacity_m3_per_hr?: number; owner_verified?: boolean;
-}; staff: PlantMasterStaff[] };
+}; staff: PlantMasterStaff[]; welcome_deliveries?: Array<{
+  channel: 'email' | 'whatsapp'; status: string; attempts: number; failure: string | null; retry_request_id?: string;
+}> };
+const WELCOME_DELIVERY_STATUS: Record<string, string> = {
+  PENDING: 'Queued', SENDING: 'Sending', ACCEPTED: 'Accepted by provider',
+  SENT: 'Sent by provider', DELIVERED: 'Delivered', READ: 'Read',
+  FAILED: 'Failed', CANCELLED: 'Cancelled', UNCERTAIN: 'Provider outcome unknown',
+};
+const WELCOME_DELIVERY_FAILURE: Record<string, string> = {
+  provider_reported_bounce: 'Recipient mail server bounced the message',
+  provider_reported_failure: 'Provider reported delivery failure',
+  provider_outcome_unknown: 'Provider outcome could not be confirmed',
+  recipient_ineligible: 'Recipient is no longer eligible',
+  idempotency_window_expired: 'Safe retry window expired',
+  provider_rate_limited: 'Provider rate limited the request',
+  provider_retryable: 'Provider returned a temporary error',
+  provider_rejected: 'Provider rejected the request',
+  provider_unreachable: 'Provider connection failed',
+  invalid_receipt: 'Provider response could not be verified',
+  delivery_error: 'Delivery error',
+};
 type AdminNotice = { id: string; event: string; title: string; body: string; read: boolean; created_at: string };
 type GooglePlace = { place_id: string; name: string; address: string; business_status?: string; city?: string|null; state?: string|null; pincode?: string|null };
 const STAFF_INVITE_ROLES = [['dispatcher','Dispatcher'],['supervisor','Supervisor'],['operator','Plant Operator'],['quality_engineer','Quality Engineer'],['accountant','Accountant'],['store_manager','Store Manager'],['fleet_manager','Fleet Manager']] as const;
-const emptyOnboard = {owner_name:'',email:'',mobile:'',city:'',state:'',pincode:'',reason:''};
+const emptyOnboard = {owner_name:'',email:'',mobile:'',city:'',state:'',pincode:'',reason:'',welcome_whatsapp:false};
 type AuthorityAccount = {
   id: string; email: string; full_name: string; enabled: boolean;
   mfa_enrolled: boolean; permissions: string[];
@@ -243,7 +265,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     setModuleQuery('');
     setShowAdminNotices(false);
     if (currentScreen() === page) { setAdminScreen(page); return; }
-    window.location.hash='#/admin/'+page;
+    // This click already resets the workspace controls. A second hashchange
+    // reset can discard search input entered immediately after navigation.
+    window.history.pushState(null,'','#/admin/'+page);
     setAdminScreen(page);
   }
   useEffect(()=>{
@@ -280,6 +304,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [masterCity,setMasterCity]=useState('');
   const [masterState,setMasterState]=useState('');
   const [masterStatus,setMasterStatus]=useState('all');
+  const [masterOwner,setMasterOwner]=useState<'all'|'assigned'|'unassigned'>('all');
   const [masterItems,setMasterItems]=useState<PlantMasterItem[]>([]);
   const [masterTotal,setMasterTotal]=useState(0);
   const [masterOffset,setMasterOffset]=useState(0);
@@ -380,6 +405,57 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [serviceAssignees,setServiceAssignees]=useState<{id:string;name:string}[]>([]);
   const [serviceAssignment,setServiceAssignment]=useState<Record<string,string>>({});
   const [serviceReason,setServiceReason]=useState('');
+  const [stepUpPrompt,setStepUpPrompt]=useState<{kind:StepUpKind}|null>(null);
+  const [stepUpCode,setStepUpCode]=useState('');
+  const [stepUpBusy,setStepUpBusy]=useState(false);
+  const [stepUpError,setStepUpError]=useState('');
+  const stepUpPromiseRef=useRef<{promise:Promise<boolean>;resolve:(ok:boolean)=>void}|null>(null);
+
+  useEffect(()=>{
+    registerStepUpHandler((kind)=>{
+      if(stepUpPromiseRef.current)return stepUpPromiseRef.current.promise;
+      let resolveFn:(ok:boolean)=>void = ()=>{};
+      const promise=new Promise<boolean>(resolve=>{resolveFn=resolve;});
+      stepUpPromiseRef.current={promise,resolve:resolveFn};
+      setStepUpCode('');
+      setStepUpError('');
+      setStepUpPrompt({kind});
+      return promise;
+    });
+    return ()=>{
+      registerStepUpHandler(null);
+      if(stepUpPromiseRef.current){
+        stepUpPromiseRef.current.resolve(false);
+        stepUpPromiseRef.current=null;
+      }
+    };
+  },[]);
+
+  function finishStepUp(verified:boolean){
+    const pending=stepUpPromiseRef.current;
+    stepUpPromiseRef.current=null;
+    setStepUpPrompt(null);
+    setStepUpCode('');
+    setStepUpError('');
+    pending?.resolve(verified);
+  }
+
+  async function submitStepUp(event:React.FormEvent){
+    event.preventDefault();
+    if(!stepUpPrompt)return;
+    const clean=stepUpCode.replace(/\D/g,'').slice(0,6);
+    if(clean.length!==6){setStepUpError('Enter your 6-digit authenticator code.');return;}
+    setStepUpBusy(true);setStepUpError('');
+    try{
+      const endpoint=stepUpPrompt.kind==='authority' ? '/api/authority/auth/step-up' : '/api/control-center/step-up';
+      await apiClient.post(endpoint,{code:clean});
+      finishStepUp(true);
+    }catch(failure){
+      setStepUpError(errorMessage(failure));
+    }finally{
+      setStepUpBusy(false);
+    }
+  }
 
 
   useEffect(() => {
@@ -501,13 +577,26 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     setMasterDetail(null);setMasterDetailError('');setMasterItems([]);
     try{
       const response=await apiClient.get('/api/control-center/plants/master',{params:{
-        q:masterSearch,city:masterCity,state:masterState,status:masterStatus,limit:20,offset
+        q:masterSearch,city:masterCity,state:masterState,status:masterStatus,owner:masterOwner,limit:20,offset
       }});
       setMasterItems(response.data?.items||[]);
       setMasterTotal(Number(response.data?.total||0));
       setMasterOffset(offset);
     }catch(e){setMasterError(errorMessage(e));}
     finally{setMasterLoading(false);}
+  }
+
+  async function retryOwnerWelcome(plant:string, delivery:NonNullable<PlantMasterDetail['welcome_deliveries']>[number]) {
+    if (plantRecordBusy || !delivery.retry_request_id) return;
+    setPlantRecordBusy(true);
+    setMasterDetailError('');
+    try {
+      await apiClient.post(`/api/control-center/plants/${plant}/welcome/${delivery.retry_request_id}/${delivery.channel}/retry`, {attempts:delivery.attempts});
+      const response = await apiClient.get<PlantMasterDetail>(`/api/control-center/plants/${plant}/master`);
+      setMasterDetail(current=>current?.plant.id===plant ? response.data : current);
+      setNotice('Owner welcome queued for another attempt.');
+    } catch(error) { setMasterDetailError(errorMessage(error)); }
+    finally { setPlantRecordBusy(false); }
   }
 
   async function openPlantMaster(id:string) {
@@ -540,7 +629,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   async function locateRegisteredPlace(placeId:string, candidate?:GooglePlace) {
     if(!/^[A-Za-z0-9_-]{3,100}$/.test(placeId)){setMapFeedback('Invalid Google Place ID.');return;}
     setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setOnboardError('');
-    setShowPlantMaster(true);setMasterSearch(placeId);setMasterCity('');setMasterState('');setMasterStatus('all');
+    setShowPlantMaster(true);setMasterSearch(placeId);setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');
     setMasterLoading(true);setMasterError('');setMapFeedback('');setMasterDetail(null);setMasterDetailError('');
     setMasterItems([]);setMasterTotal(0);setMasterOffset(0);
     try{
@@ -731,6 +820,19 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       await loadMarketing();
     }catch(e){setMarketingError(errorMessage(e));}
     finally{setMarketingBusy(false);}
+  }
+
+  async function changeCampaignSending(id:string, operation:'pause'|'resume') {
+    if (marketingBusy) return;
+    setMarketingBusy(true);setMarketingError('');setNotice('');
+    try {
+      await apiClient.post('/api/control-center/marketing/campaigns/' + encodeURIComponent(id) + '/' + operation, {
+        reason: 'Operator requested campaign ' + operation + ' from Marketing CRM',
+      });
+      setNotice(operation==='pause' ? 'Campaign paused. Messages already in flight may still arrive.' : 'Campaign sending resumed.');
+      await loadMarketing();
+    } catch(e) { setMarketingError(errorMessage(e)); }
+    finally { setMarketingBusy(false); }
   }
 
   async function cancelMarketingCampaign(id:string) {
@@ -1831,6 +1933,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
             )}
             {user.role === 'central_admin' && adminScreen==='plants' && permissions.includes('plant.view') && permissions.includes('user.view') && (
               <section id="plant-master" aria-label="Central Admin Plant Master" style={{marginTop:18,padding:14,border:'1px solid var(--tm-border)',borderRadius:12}}>
+                {user?.role==='central_admin' && permissions.includes('plant_owners.manage') &&
+                  permissions.includes('plant.view') && permissions.includes('user.view') && <BulkOnboarding />}
                 <div style={{display:'flex',alignItems:'center',gap:10}}>
                   <TrackIcon name="plants" size={24} />
                   <div>
@@ -1877,6 +1981,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     </div>
                     {!selectedGooglePlant.place_id&&<label style={{display:'flex',gap:8,alignItems:'start'}}><input type="checkbox" required checked={manualConfirmed} onChange={e=>setManualConfirmed(e.target.checked)} disabled={onboardBusy||geocodeBusy}/> I confirmed these coordinates belong to this plant.</label>}
                     <label>Owner authorization and onboarding reason<input required minLength={10} maxLength={500} value={onboardForm.reason} onChange={e=>setOnboardForm(old=>({...old,reason:e.target.value}))} style={inputStyle} disabled={onboardBusy} placeholder="Record confirmed owner consent and evidence"/></label>
+                    <label><input type="checkbox" checked={onboardForm.welcome_whatsapp} disabled={onboardBusy}
+                      onChange={event=>setOnboardForm(old=>({...old,welcome_whatsapp:event.target.checked}))} /> The owner agreed to receive the onboarding confirmation on WhatsApp.</label>
                     <button type="submit" disabled={onboardBusy||geocodeBusy} style={{...buttonStyle,marginTop:0}}>{onboardBusy?'Registering…':'Register Plant & Owner'}</button>
                     {onboardError&&<p role="alert">{onboardError}</p>}
                   </form>:<p>Plant onboarding permission required.</p>}
@@ -1887,7 +1993,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 </button>
                 {showPlantMaster && <>
                   <form onSubmit={event=>{event.preventDefault();void loadPlantMaster(0);}} style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,170px),1fr))',gap:9,marginTop:12}}>
-                    <label style={{fontSize:12}}>Name, code or Place ID
+                    <label style={{fontSize:12}}>Plant, address, owner email, phone or Place ID
                       <input aria-label="Plant Master search" maxLength={100} value={masterSearch} onChange={e=>setMasterSearch(e.target.value)} style={inputStyle} />
                     </label>
                     <label style={{fontSize:12}}>City
@@ -1902,6 +2008,11 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                         <option value="unverified">Awaiting onboarding approval</option><option value="inactive">Inactive</option>
                       </select>
                     </label>
+                    <label style={{fontSize:12}}>Owner assignment
+                      <select aria-label="Owner assignment filter" value={masterOwner} onChange={e=>setMasterOwner(e.target.value as typeof masterOwner)} style={inputStyle}>
+                        <option value="all">All owners</option><option value="assigned">Assigned owner</option><option value="unassigned">Unassigned owner</option>
+                      </select>
+                    </label>
                     <button type="submit" style={{...buttonStyle,alignSelf:'end',marginTop:0}} disabled={masterLoading||onboardBusy||staffInviteBusy||ownerAssignmentBusy||plantRecordBusy||geocodeBusy}>Search plants</button>
                   </form>
                   {masterLoading && <p role="status">Loading Plant Master…</p>}
@@ -1914,7 +2025,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                         <strong>{item.name}</strong>
                         <p style={{fontSize:12,color:'var(--tm-muted)',margin:'6px 0'}}>{item.code} · {item.city}, {item.state}</p>
                         <p style={{fontSize:12,margin:'6px 0'}}>{item.onboarding_approved?'Onboarding approved':item.active?'Approval not confirmed':'Inactive'} · {item.staff_count} active staff</p>
-                        <p style={{fontSize:12,color:'var(--tm-muted)',margin:'6px 0'}}>Owner: {item.owner_name} · {item.owner_email||'No email'}</p>
+                        <p style={{fontSize:12,color:'var(--tm-muted)',margin:'6px 0'}}>Owner: {item.owner_name ? <>{item.owner_name} · {item.owner_email||'No email'} · {item.owner_active?'Active':'Inactive'}</> : 'Unassigned Owner'}</p>
                         <button type="button" disabled={plantRecordBusy||onboardBusy||staffInviteBusy||ownerAssignmentBusy} onClick={()=>void openPlantMaster(item.id)} style={{...buttonStyle,marginTop:6}}>Open plant record</button>
                       </article>)}
                     </div>
@@ -1928,9 +2039,21 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   {masterDetail&&<section aria-label="Selected plant details" style={{border:'1px solid var(--tm-control-outline)',background:'var(--tm-raised)',borderRadius:10,padding:14,marginTop:14}}>
                     <h3 style={{margin:'0 0 6px',fontSize:17}}>{masterDetail.plant.name} · Plant record</h3>
                     <p style={{fontSize:12,color:'var(--tm-muted)'}}>{masterDetail.plant.address}, {masterDetail.plant.city}, {masterDetail.plant.state} {masterDetail.plant.pincode||''}</p>
-                    <p style={{fontSize:13}}><strong>Owner:</strong> {masterDetail.plant.owner_name} · {masterDetail.plant.owner_email||'No email'}</p>
+                    <p style={{fontSize:13}}><strong>Owner:</strong> {masterDetail.plant.owner_name ? <>{masterDetail.plant.owner_name} · {masterDetail.plant.owner_email||'No email'} · {masterDetail.plant.owner_active?'Active':'Inactive'}</> : 'Unassigned Owner'}</p>
                     <p style={{fontSize:12}}><strong>Status:</strong> {masterDetail.plant.onboarding_approved?'Onboarding approved':'Onboarding approval not confirmed'} · {masterDetail.plant.active?'Active':'Inactive'}</p>
 
+                    {masterDetail.welcome_deliveries && <section aria-label="Owner welcome delivery">
+                      <h4>Owner welcome delivery</h4>
+                      {masterDetail.welcome_deliveries.length > 0 ? <ul>
+                        {masterDetail.welcome_deliveries.map(delivery=><li key={delivery.channel}>
+                          <strong>{delivery.channel === 'email' ? 'Email' : 'WhatsApp'}</strong>{' '}
+                          {WELCOME_DELIVERY_STATUS[delivery.status] ?? 'Status unavailable'} · {delivery.attempts} {delivery.attempts === 1 ? 'attempt' : 'attempts'}
+                          {delivery.failure && <> · {WELCOME_DELIVERY_FAILURE[delivery.failure] ?? 'Delivery error'}</>}
+                          {delivery.retry_request_id && <button type="button" disabled={plantRecordBusy}
+                            onClick={()=>void retryOwnerWelcome(masterDetail.plant.id, delivery)}>Retry {delivery.channel} delivery</button>}
+                        </li>)}
+                      </ul> : <p>No welcome delivery recorded for the current owner.</p>}
+                    </section>}
                     <div style={{marginTop:14,padding:12,border:'1px solid var(--tm-border)',borderRadius:10,background:'var(--tm-canvas)'}}>
                       <h4 style={{margin:'0 0 5px'}}>Verification & order intake</h4>
                       <p style={{fontSize:12,color:'var(--tm-muted)',margin:'0 0 8px'}}>
@@ -1995,6 +2118,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       </form>:<p style={{fontSize:12,color:'var(--tm-muted)'}}>Owner assignment permission required.</p>}
                       {permissions.includes('plant_owners.manage')&&<button type="button" style={{...buttonStyle,marginTop:8}} onClick={()=>{navigateAdmin('approvals');void loadOwnerRequests();}}>Open owner onboarding requests</button>}
                     </div>
+                    {user?.role==='central_admin'&&permissions.includes('plant_owners.manage')&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<StaffWorkspaceConfiguration key={masterDetail.plant.id} plantId={masterDetail.plant.id} staff={masterDetail.staff} onStaffChanged={staff=>setMasterDetail(current=>current&&current.plant.id===masterDetail.plant.id?{...current,staff}:current)}/>}
                     <h4 style={{margin:'15px 0 6px'}}>Staff roles ({masterDetail.staff.length} assigned)</h4>
                     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:8}}>
                       {masterDetail.staff.map(staff=><div key={staff.user_id} style={{border:'1px solid var(--tm-border)',padding:9,borderRadius:8}}>
@@ -2148,7 +2272,11 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                             <strong>{draft.name}</strong> · {draft.segment}
                             <div style={{color:'var(--tm-muted)',fontSize:12}}>Template {draft.template} · {draft.status}</div>
                           </div>
-                          {['DRAFT','APPROVED','SENDING'].includes(draft.status)&&<button type="button" disabled={marketingBusy}
+                          {draft.status==='SENDING' && <button type="button" disabled={marketingBusy}
+                            onClick={()=>void changeCampaignSending(draft.id,'pause')}>Pause campaign</button>}
+                          {draft.status==='PAUSED' && <button type="button" disabled={marketingBusy}
+                            onClick={()=>void changeCampaignSending(draft.id,'resume')}>Resume campaign</button>}
+                          {['DRAFT','APPROVED','SENDING','PAUSED'].includes(draft.status)&&<button type="button" disabled={marketingBusy}
                             onClick={()=>void cancelMarketingCampaign(draft.id)}
                             style={{...buttonStyle,width:'auto',marginTop:0,padding:'7px 12px',background:'var(--tm-raised)',color:'var(--tm-text)',border:'1px solid var(--tm-border)'}}>
                             Cancel
@@ -2365,7 +2493,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 {workspaceFeedback}
                 <div style={{overflowX:'auto'}}><table style={{width:'100%',fontSize:13,borderCollapse:'collapse'}}>
                   <thead><tr>{Object.keys(records[0]||{}).map(key=><th key={key} style={{textAlign:'left',padding:8}}>{key.replace(/_/g,' ')}</th>)}</tr></thead>
-                  <tbody>{records.map((row,index)=><tr key={String(row.id||index)}>{Object.entries(row).map(([key,value])=><td key={key} style={{padding:8,borderTop:'1px solid var(--tm-border)'}}>
+                  <tbody>{records.map((row,index)=><tr key={String(row.source||workspace)+':'+String(row.id||index)}>{Object.entries(row).map(([key,value])=><td key={key} style={{padding:8,borderTop:'1px solid var(--tm-border)'}}>
                     {workspace==='plant_order_requests' && key==='google_place_id' && typeof value==='string'
                       ? <a style={{color:'var(--tm-selected-ink)'}} href={'https://www.google.com/maps/search/?api=1&query=RMC%20plant&query_place_id='+encodeURIComponent(value)} target="_blank" rel="noreferrer">View on Google Maps</a>
                       : workspace==='plant_order_requests' && key==='plant_name' && value===null && typeof row.google_place_id==='string'
@@ -2599,6 +2727,32 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
           </div>
         )}
 
+        {stepUpPrompt && (
+          <div role="dialog" aria-modal="true" aria-labelledby="step-up-dialog-title"
+            style={{position:'fixed',inset:0,background:'rgba(10,16,28,0.65)',display:'flex',alignItems:'center',justifyContent:'center',padding:16,zIndex:1000}}>
+            <form onSubmit={submitStepUp}
+              style={{width:'100%',maxWidth:400,background:'var(--tm-surface,#ffffff)',color:'var(--tm-ink,#111827)',border:'1px solid var(--tm-border,#d1d5db)',borderRadius:12,padding:20,boxShadow:'0 16px 40px rgba(0,0,0,0.28)'}}>
+              <h2 id="step-up-dialog-title" style={{margin:'0 0 8px',fontSize:18}}>
+                {stepUpPrompt.kind==='authority' ? 'Verify Authority authenticator' : 'Confirm administrator MFA'}
+              </h2>
+              <p style={{margin:'0 0 12px',fontSize:13,color:'var(--tm-muted)'}}>
+                Enter a fresh 6-digit authenticator code to continue this privileged action. Your session remains valid for 5 minutes after verification.
+              </p>
+              <label htmlFor="step-up-mfa-code" style={{display:'block',fontSize:13,fontWeight:600}}>Step-up authenticator code</label>
+              <input id="step-up-mfa-code" type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="off" autoFocus
+                value={stepUpCode} onChange={e=>setStepUpCode(e.target.value)} disabled={stepUpBusy}
+                style={{...inputStyle,marginBottom:10}} />
+              {stepUpError && <p role="alert" style={{margin:'0 0 10px',fontSize:13,color:'var(--tm-error-text,#b91c1c)'}}>{stepUpError}</p>}
+              <div style={{display:'flex',gap:10,justifyContent:'flex-end'}}>
+                <button type="button" disabled={stepUpBusy} onClick={()=>finishStepUp(false)}
+                  style={{...buttonStyle,width:'auto',background:'transparent',color:'var(--tm-ink,#111827)',border:'1px solid var(--tm-border,#d1d5db)'}}>Cancel</button>
+                <button type="submit" disabled={stepUpBusy} style={{...buttonStyle,width:'auto'}}>
+                  {stepUpBusy ? 'Verifying…' : 'Verify and continue'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
 
       </section>
     </main>

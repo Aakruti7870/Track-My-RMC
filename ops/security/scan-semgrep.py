@@ -121,6 +121,7 @@ def scan(config, root, files, output):
     args = ["semgrep", "scan", "--config", str(config), "--metrics=off",
             "--disable-version-check", "--strict", "--disable-nosem",
             "--no-git-ignore", "--no-rewrite-rule-ids", "--max-target-bytes", "0",
+            "--timeout", "60",
             "--json", "--output", str(raw), "--", *files]
     try:
         with log.open("w", encoding="utf-8") as stream:

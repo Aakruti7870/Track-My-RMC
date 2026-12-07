@@ -1,3 +1,4 @@
+import { parseCsvRows } from './csvRows';
 import React, { useRef, useState } from 'react';
 import apiClient from './api';
 
@@ -194,23 +195,7 @@ export function parseVcardFile(rawText: string): VcfParseSummary {
 
 // Supports quoted fields, escaped quotes, BOM and CRLF.
 export function parseContactCsv(raw: string): VcfParseSummary {
-  const rows: string[][] = [];
-  let row: string[] = [], field = '', quoted = false;
-  const input = raw.replace(/^\uFEFF/, '');
-  for (let i = 0; i < input.length; i++) {
-    const c = input[i];
-    if (c === '"') {
-      if (quoted && input[i + 1] === '"') { field += '"'; i++; }
-      else if (quoted || !field.trim()) quoted = !quoted;
-      else throw new Error('Malformed CSV quotes. Export the contacts again.');
-    } else if (!quoted && c === ',') { row.push(field.trim()); field = ''; }
-    else if (!quoted && (c === '\n' || c === '\r')) {
-      if (c === '\r' && input[i + 1] === '\n') i++;
-      row.push(field.trim()); if (row.some(Boolean)) rows.push(row); row = []; field = '';
-    } else field += c;
-  }
-  if (quoted) throw new Error('CSV contains an unclosed quoted field.');
-  row.push(field.trim()); if (row.some(Boolean)) rows.push(row);
+  const rows = parseCsvRows(raw);
   const headers = (rows[0] || []).map(s => s.toLowerCase().replace(/[^a-z0-9]/g, ''));
   const phoneHeader = headers.findIndex(h => ['phone','phonenumber','mobile','mobilenumber','whatsapp','whatsappnumber','phone1value','telephone','number'].includes(h));
   const nameHeader = headers.findIndex(h => ['name','fullname','contactname','displayname','firstname'].includes(h));

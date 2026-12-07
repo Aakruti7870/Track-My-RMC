@@ -3,7 +3,7 @@
   "main": "expo-router/entry",
   "version": "1.0.0",
   "scripts": {
-    "preinstall": "./scripts/cmd-guard.js --preinstall",
+    "preinstall": "node ./scripts/cmd-guard.js --preinstall",
     "postinstall": "node ./scripts/patch-metro-image-size.cjs && node ./scripts/patch-expo-tar.cjs",
     "start": "expo start",
     "reset-project": "node ./scripts/reset-project.js",
@@ -13,7 +13,7 @@
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
     "test:api-base": "node --test scripts/test-api-base.cjs",
-    "check:auth-routing": "node ./scripts/check-role-routing.mjs",
+    "check:auth-routing": "node --experimental-strip-types ./scripts/check-role-routing.mjs",
     "check:modules": "node ./scripts/check-module-discovery.mjs",
     "check:play-policy": "node ./scripts/check-play-policy-readiness.mjs",
     "check:android-permissions": "node ./scripts/check-android-permissions.mjs",

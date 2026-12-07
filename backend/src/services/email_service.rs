@@ -3,6 +3,7 @@ use reqwest::Client;
 use serde_json::json;
 use tracing::{error, info};
 
+pub(super) const OWNER_WELCOME_SUBJECT: &str = "Your TrackMyRMC plant was approved";
 const RESEND_EMAIL_URL: &str = "https://api.resend.com/emails";
 
 pub struct EmailService {
@@ -36,6 +37,50 @@ impl EmailService {
             api_key,
             from_address,
         }
+    }
+
+    pub(crate) async fn send_owner_welcome(
+        &self,
+        recipient: &str,
+        request_id: uuid::Uuid,
+    ) -> Result<String, &'static str> {
+        self.send_owner_welcome_to(RESEND_EMAIL_URL, recipient, request_id)
+            .await
+    }
+
+    async fn send_owner_welcome_to(
+        &self,
+        endpoint: &str,
+        recipient: &str,
+        request_id: uuid::Uuid,
+    ) -> Result<String, &'static str> {
+        let api_key = self.api_key.as_deref().ok_or("provider_not_configured")?;
+        let response = self.client.post(endpoint)
+            .bearer_auth(api_key)
+            .header("Idempotency-Key", format!("plant-owner-welcome/{request_id}"))
+            .json(&json!({
+                "from": self.from_address,
+                "to": [recipient],
+                "subject": OWNER_WELCOME_SUBJECT,
+                "text": "Your plant was approved. Open the TrackMyRMC app or https://trackmyrmc.com and use Plant Owner email sign-in to finish setup."
+            }))
+            .send().await.map_err(|_| "provider_unreachable")?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(
+                if status.is_server_error() || matches!(status.as_u16(), 409 | 429) {
+                    "provider_retryable"
+                } else {
+                    "provider_rejected"
+                },
+            );
+        }
+        let receipt: serde_json::Value = response.json().await.map_err(|_| "invalid_receipt")?;
+        receipt["id"]
+            .as_str()
+            .and_then(|id| id.parse::<uuid::Uuid>().ok())
+            .map(|id| id.to_string())
+            .ok_or("invalid_receipt")
     }
 
     /// Send staff/owner/Central Admin OTP without changing challenge, expiry,
@@ -125,6 +170,36 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     type Captured = Arc<Mutex<Vec<(HeaderMap, serde_json::Value)>>>;
+
+    #[tokio::test]
+    async fn owner_welcome_retries_use_the_same_provider_idempotency_key() {
+        let (endpoint, requests, server) = stub_resend(
+            StatusCode::OK,
+            r#"{"id":"00000000-0000-4000-8000-000000000001"}"#,
+        )
+        .await;
+        let email = EmailService::new(
+            Some("re_test_fixture".into()),
+            "test@example.invalid".into(),
+        );
+        let request = uuid::Uuid::new_v4();
+        for _ in 0..2 {
+            let receipt = email
+                .send_owner_welcome_to(&endpoint, "owner@example.invalid", request)
+                .await
+                .unwrap();
+            assert_eq!(receipt, "00000000-0000-4000-8000-000000000001");
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], requests[1]);
+        assert_eq!(
+            requests[0].0["Idempotency-Key"],
+            format!("plant-owner-welcome/{request}")
+        );
+        assert_eq!(requests[0].1["to"], json!(["owner@example.invalid"]));
+        server.abort();
+    }
 
     async fn stub_resend(
         status: StatusCode,

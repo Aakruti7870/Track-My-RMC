@@ -1,8 +1,74 @@
 use crate::error::AppError;
 use reqwest::Client;
-use serde_json::json;
+use serde_json::{json, Value};
 use tracing::{error, info};
 
+pub(crate) async fn require_approved_template(
+    state: &crate::state::AppState,
+    name: &str,
+    language: &str,
+    category: &str,
+) -> Result<(), AppError> {
+    let token = state
+        .config
+        .meta_whatsapp_token
+        .as_deref()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| AppError::Forbidden("Meta token unavailable".into()))?;
+    let waba = state
+        .config
+        .meta_whatsapp_waba_id
+        .as_deref()
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| {
+            AppError::Forbidden("Meta WhatsApp Business Account not configured".into())
+        })?;
+    let url = crate::routes::admin_whatsapp::meta_graph_endpoint(
+        &state.config.meta_graph_api_version,
+        waba,
+        "message_templates",
+    )?;
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|_| AppError::InternalError("HTTP client unavailable".into()))?;
+    let response = client
+        .get(url)
+        .bearer_auth(token)
+        .query(&[
+            ("name", name),
+            ("fields", "name,status,category,language"),
+            ("limit", "30"),
+        ])
+        .send()
+        .await
+        .map_err(|_| AppError::Forbidden("Meta template approval could not be verified".into()))?;
+    if !response.status().is_success() {
+        return Err(AppError::Forbidden(
+            "Cannot verify Meta template approval".into(),
+        ));
+    }
+    let data: Value = response
+        .json()
+        .await
+        .map_err(|_| AppError::Forbidden("Invalid Meta template approval response".into()))?;
+    let approved = data["data"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["name"].as_str() == Some(name)
+                && item["status"] == "APPROVED"
+                && item["category"] == category
+                && item["language"].as_str() == Some(language)
+        })
+    });
+    if !approved {
+        return Err(AppError::Forbidden(
+            "Meta template must be approved for the requested category and locale".into(),
+        ));
+    }
+    Ok(())
+}
 pub struct WhatsAppService {
     client: Client,
     token: Option<String>,
@@ -298,6 +364,57 @@ impl WhatsAppService {
     /// Approved internal utility template for new plant owner leads.
     /// Body parameters: request number, applicant name, registered business name.
     /// No applicant phone/email/address is sent to the operator's WhatsApp.
+    pub(crate) async fn send_owner_welcome_template(
+        &self,
+        recipient: &str,
+        name: &str,
+        language: &str,
+        request_id: uuid::Uuid,
+    ) -> Result<String, &'static str> {
+        let token = self.token.as_deref().ok_or("provider_not_configured")?;
+        let sender_id = self
+            .phone_number_id
+            .as_deref()
+            .ok_or("provider_not_configured")?;
+        let url = crate::routes::admin_whatsapp::meta_graph_endpoint(
+            &self.api_version,
+            sender_id,
+            "messages",
+        )
+        .map_err(|_| "provider_not_configured")?;
+        let response = self
+            .client
+            .post(url)
+            .bearer_auth(token)
+            .json(&json!({
+                "messaging_product":"whatsapp",
+                "recipient_type":"individual",
+                "to":recipient,
+                "type":"template",
+                "biz_opaque_callback_data":format!("plant-owner-welcome/{request_id}"),
+                "template":{"name":name,"language":{"code":language}}
+            }))
+            .send()
+            .await
+            .map_err(|_| "provider_outcome_unknown")?;
+        if !response.status().is_success() {
+            return Err(match response.status().as_u16() {
+                429 => "provider_rate_limited",
+                400..=499 => "provider_rejected",
+                _ => "provider_outcome_unknown",
+            });
+        }
+        let data: Value = response
+            .json()
+            .await
+            .map_err(|_| "provider_outcome_unknown")?;
+        data["messages"][0]["id"]
+            .as_str()
+            .filter(|id| valid_message_id(id))
+            .map(str::to_string)
+            .ok_or("provider_outcome_unknown")
+    }
+
     pub async fn send_owner_registration_template(
         &self,
         recipient: &str,
@@ -372,4 +489,8 @@ impl WhatsAppService {
             .ok_or_else(|| "provider_message_id_missing".to_string())?;
         Ok(provider_id.to_string())
     }
+}
+
+pub(crate) fn valid_message_id(id: &str) -> bool {
+    id.starts_with("wamid.") && id.len() < 200 && !id.chars().any(char::is_control)
 }
