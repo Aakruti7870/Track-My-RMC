@@ -703,9 +703,9 @@ pub async fn create_campaign_draft(
     let name = label(&body.name, 120)?;
     let template = label(&body.template, 120)?;
     let image_id = body.image_media_id.as_deref();
-    if image_id.is_some_and(|id| {
-        id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_digit())
-    }) {
+    if image_id
+        .is_some_and(|id| id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_digit()))
+    {
         return Err(AppError::BadRequest("Invalid Meta image media ID".into()));
     }
     if !template
