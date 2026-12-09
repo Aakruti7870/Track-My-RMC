@@ -78,6 +78,30 @@ async fn legacy_queue_is_paused_and_stop_invalidates_sender_consent(pool: PgPool
     .unwrap();
     assert_eq!(state, ("PAUSED".to_owned(), None, "uncertain".to_owned()));
 
+    // Existing image-less drafts remain valid after the additive migration.
+    let image: Option<String> = sqlx::query_scalar(
+        "SELECT image_media_id FROM admin_marketing_campaign_drafts WHERE id=$1",
+    )
+    .bind(campaign)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(image.is_none());
+    assert!(sqlx::query(
+        "UPDATE admin_marketing_campaign_drafts SET image_media_id='https://example.com/x' WHERE id=$1",
+    )
+    .bind(campaign)
+    .execute(&pool)
+    .await
+    .is_err());
+    sqlx::query(
+        "UPDATE admin_marketing_campaign_drafts SET image_media_id='123456' WHERE id=$1",
+    )
+    .bind(campaign)
+    .execute(&pool)
+    .await
+    .unwrap();
+
     sqlx::query("UPDATE admin_marketing_contacts SET consent_sender_phone_id='2002' WHERE id=$1")
         .bind(contact)
         .execute(&pool)
