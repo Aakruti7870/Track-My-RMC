@@ -53,6 +53,7 @@ pub async fn activate_on_dispatch_in_tx(
 }
 
 pub async fn tick(state: &AppState) -> Result<usize, AppError> {
+    let sender = state.config.crm_meta_phone_id().map_err(AppError::Forbidden)?;
     // Keep pending marketing visible when Meta approval/configuration is absent.
     if std::env::var("META_MARKETING_TEMPLATE_NAME")
         .ok()
@@ -64,14 +65,26 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
             .as_deref()
             .unwrap_or("")
             .is_empty()
-        || state
-            .config
-            .meta_whatsapp_phone_number_id
-            .as_deref()
-            .unwrap_or("")
-            .is_empty()
+        || sender.as_deref().unwrap_or("").is_empty()
     {
         return Ok(0);
+    }
+    if state
+        .config
+        .secondary_meta_sender()
+        .map_err(AppError::Forbidden)?
+        .is_some()
+    {
+        let name = std::env::var("META_MARKETING_TEMPLATE_NAME").unwrap_or_default();
+        let locale = std::env::var("META_MARKETING_TEMPLATE_LOCALE")
+            .unwrap_or_else(|_| "en_US".to_owned());
+        if name != "trackmyrmc_app_features"
+            || super::whatsapp_service::require_approved_template(state, &name, &locale, "MARKETING")
+                .await
+                .is_err()
+        {
+            return Ok(0);
+        }
     }
     // A later order cannot qualify for a second introductory promotion.
     // Explicitly settle its queue record instead of leaving it stuck as pending
@@ -146,7 +159,7 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
 
     let service = WhatsAppService::new(
         state.config.meta_whatsapp_token.clone(),
-        state.config.meta_whatsapp_phone_number_id.clone(),
+        sender,
         state.config.meta_graph_api_version.clone(),
     );
     for row in &rows {
