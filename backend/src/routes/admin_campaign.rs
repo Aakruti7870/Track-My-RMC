@@ -214,7 +214,10 @@ async fn approved_meta_template(state: &AppState, name: &str) -> Result<(), AppE
         .secondary_meta_sender()
         .map_err(AppError::Forbidden)?
         .is_some()
-        && !matches!(name, "trackmyrmc_app_features" | "trackmyrmc_business_intro")
+        && !matches!(
+            name,
+            "trackmyrmc_app_features" | "trackmyrmc_business_intro"
+        )
     {
         return Err(AppError::Forbidden(
             "Only verified static marketing templates are supported by the secondary sender".into(),
