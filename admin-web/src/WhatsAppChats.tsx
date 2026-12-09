@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import apiClient from './api';
 
+type SenderChoice = 'primary' | 'secondary';
+
+function senderSuffix(sender?: SenderChoice): string {
+  return sender ? '?sender=' + sender : '';
+}
+
 type Chat = {
   phone: string;
   latest_body: string;
@@ -148,11 +154,13 @@ function kindBadge(kind: string): string | null {
 /** Fetches WhatsApp media through apiClient (carrying the Admin Bearer token) and renders via Blob URL. */
 function AuthenticatedMedia({
   mediaId,
+  sender,
   kind,
   alt,
   filename,
 }: {
   mediaId: string;
+  sender?: SenderChoice;
   kind: string;
   alt: string;
   filename?: string | null;
@@ -164,8 +172,9 @@ function AuthenticatedMedia({
     let active = true;
     let createdUrl: string | null = null;
     setFailed(false);
+    setBlobUrl(null);
     void apiClient
-      .get('/api/control-center/whatsapp/media/' + encodeURIComponent(mediaId), {
+      .get('/api/control-center/whatsapp/media/' + encodeURIComponent(mediaId) + senderSuffix(sender), {
         responseType: 'blob',
       })
       .then((res) => {
@@ -181,7 +190,7 @@ function AuthenticatedMedia({
       active = false;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [mediaId]);
+  }, [mediaId, sender]);
 
   if (failed) {
     return (
@@ -249,7 +258,7 @@ function AuthenticatedMedia({
   );
 }
 
-function MessageContent({ msg }: { msg: ChatMessage }) {
+function MessageContent({ msg, sender }: { msg: ChatMessage; sender?: SenderChoice }) {
   const badge = kindBadge(msg.kind);
   const isMediaKind =
     msg.kind === 'image' ||
@@ -282,6 +291,7 @@ function MessageContent({ msg }: { msg: ChatMessage }) {
       {msg.media_id && isMediaKind && (
         <AuthenticatedMedia
           mediaId={msg.media_id}
+          sender={sender}
           kind={msg.kind}
           alt={msg.body || 'WhatsApp media'}
           filename={msg.media_filename}
@@ -307,6 +317,40 @@ function MessageContent({ msg }: { msg: ChatMessage }) {
 }
 
 export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: number) => void }) {
+  const [dual, setDual] = useState(false);
+  const [sender, setSender] = useState<SenderChoice>('primary');
+  useEffect(() => {
+    let active = true;
+    void apiClient.get('/api/control-center/whatsapp/stats')
+      .then((res) => {
+        if (active) setDual(res.data?.secondary_sender_enabled === true);
+      })
+      .catch(() => { /* The inbox shows its own authenticated API error. */ });
+    return () => { active = false; };
+  }, []);
+  return (
+    <>
+      {dual && (
+        <label style={{ display: 'block', marginTop: 16, fontSize: 13 }}>
+          WhatsApp sender
+          <select aria-label="WhatsApp sender" style={{ ...field, marginLeft: 8 }}
+            value={sender}
+            onChange={(e) => setSender(e.target.value === 'secondary' ? 'secondary' : 'primary')}>
+            <option value="primary">Primary — operations</option>
+            <option value="secondary">Secondary — CRM</option>
+          </select>
+        </label>
+      )}
+      <SenderInbox key={dual ? sender : 'default'} sender={dual ? sender : undefined}
+        onUnreadChange={onUnreadChange} />
+    </>
+  );
+}
+
+function SenderInbox({ onUnreadChange, sender }: {
+  onUnreadChange?: (value: number) => void;
+  sender?: SenderChoice;
+}) {
   const [threads, setThreads] = useState<Chat[]>([]);
   const [selected, setSelected] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -345,8 +389,8 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   const refresh = useCallback(async () => {
     try {
       const [list, stats] = await Promise.all([
-        apiClient.get('/api/control-center/whatsapp/chats'),
-        apiClient.get('/api/control-center/whatsapp/stats'),
+        apiClient.get('/api/control-center/whatsapp/chats' + senderSuffix(sender)),
+        apiClient.get('/api/control-center/whatsapp/stats' + senderSuffix(sender)),
       ]);
       setThreads(Array.isArray(list.data?.threads) ? list.data.threads : []);
       onUnreadChange?.(Number(stats.data?.counts?.unread || 0));
@@ -355,7 +399,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     } catch (e) {
       setError(err(e));
     }
-  }, [onUnreadChange]);
+  }, [onUnreadChange, sender]);
 
   const loadApprovedTemplates = useCallback(
     async (force = false) => {
@@ -389,7 +433,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       setShowConsentBox(false);
       try {
         const response = await apiClient.get(
-          '/api/control-center/whatsapp/chats/' + encodeURIComponent(phone),
+          '/api/control-center/whatsapp/chats/' + encodeURIComponent(phone) + senderSuffix(sender),
         );
         const loaded: ChatMessage[] = Array.isArray(response.data?.messages)
           ? response.data.messages
@@ -404,11 +448,11 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
         );
         const isOpen = response.data?.within_customer_service_window === true;
         setWindowOpen(isOpen);
-        if (!isOpen && response.data?.replies_enabled === true) {
+        if (!sender && !isOpen && response.data?.replies_enabled === true) {
           void loadApprovedTemplates();
         }
         await apiClient.post(
-          '/api/control-center/whatsapp/chats/' + encodeURIComponent(phone) + '/read',
+          '/api/control-center/whatsapp/chats/' + encodeURIComponent(phone) + '/read' + senderSuffix(sender),
         );
         await refresh();
       } catch (e) {
@@ -418,7 +462,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
         setBusy(false);
       }
     },
-    [refresh, loadApprovedTemplates],
+    [refresh, loadApprovedTemplates, sender],
   );
 
   useEffect(() => {
@@ -599,7 +643,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     }
     if (
       !window.confirm(
-        'Send this one-to-one support reply from the approved TrackMyRMC WhatsApp number?',
+        `Send this one-to-one support reply from the ${sender || 'configured'} TrackMyRMC WhatsApp number?`,
       )
     ) {
       return;
@@ -610,7 +654,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     const requestId = crypto.randomUUID();
     try {
       const result = await apiClient.post(
-        '/api/control-center/whatsapp/chats/' + encodeURIComponent(selected) + '/reply',
+        '/api/control-center/whatsapp/chats/' + encodeURIComponent(selected) + '/reply' + senderSuffix(sender),
         { message: draft.trim(), request_id: requestId },
       );
       if (result.data?.status === 'accepted') {
@@ -637,6 +681,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       !selected ||
       windowOpen ||
       !repliesEnabled ||
+      sender ||
       !reopenTemplateName.trim()
     ) {
       return;
@@ -1056,7 +1101,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                       overflowWrap: 'anywhere',
                     }}
                   >
-                    <MessageContent msg={m} />
+                    <MessageContent msg={m} sender={sender} />
                     <small style={{ fontSize: 10, color: 'var(--tm-muted)', display: 'block', marginTop: 4 }}>
                       {time(m.at)} · {m.direction === 'OUT' ? m.status : 'Received'}
                     </small>
@@ -1111,7 +1156,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                     Send WhatsApp reply
                   </button>
                 </form>
-              ) : repliesEnabled && !windowOpen ? (
+              ) : repliesEnabled && !windowOpen && !sender ? (
                 <form
                   onSubmit={(e) => void sendReopenTemplate(e)}
                   style={{
