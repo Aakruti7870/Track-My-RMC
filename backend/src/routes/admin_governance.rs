@@ -376,7 +376,7 @@ pub async fn marketing_overview(
     let campaigns: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',c.id,'name',c.name,'segment',s.name,
          'template',c.whatsapp_template,'status',c.status,'sender_phone_id',c.sender_phone_id,
-         'sender_waba_id',c.sender_waba_id,'sender_locale',c.sender_locale)
+         'sender_waba_id',c.sender_waba_id,'sender_locale',c.sender_locale,'has_image',c.image_media_id IS NOT NULL)
          FROM admin_marketing_campaign_drafts c JOIN admin_marketing_segments s ON s.id=c.segment_id
          ORDER BY c.created_at DESC LIMIT 40",
     )
@@ -690,6 +690,7 @@ pub struct CampaignDraft {
     name: String,
     template: String,
     reason: String,
+    image_media_id: Option<String>,
 }
 pub async fn create_campaign_draft(
     State(state): State<AppState>,
@@ -701,6 +702,12 @@ pub async fn create_campaign_draft(
     let why = reason(&body.reason)?;
     let name = label(&body.name, 120)?;
     let template = label(&body.template, 120)?;
+    let image_id = body.image_media_id.as_deref();
+    if image_id.is_some_and(|id| {
+        id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_digit())
+    }) {
+        return Err(AppError::BadRequest("Invalid Meta image media ID".into()));
+    }
     if !template
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
@@ -712,13 +719,14 @@ pub async fn create_campaign_draft(
     crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let mut tx = state.db.begin().await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO admin_marketing_campaign_drafts(segment_id,name,whatsapp_template,created_by)
-         VALUES($1,$2,$3,$4) RETURNING id",
+        "INSERT INTO admin_marketing_campaign_drafts(segment_id,name,whatsapp_template,created_by,image_media_id)
+         VALUES($1,$2,$3,$4,$5) RETURNING id",
     )
     .bind(body.segment_id)
     .bind(name)
     .bind(template)
     .bind(admin.user_id)
+    .bind(image_id)
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
@@ -728,7 +736,7 @@ pub async fn create_campaign_draft(
     .bind(admin.user_id)
     .bind(id.to_string())
     .bind(
-        json!({"segment_id":body.segment_id,"template":template,"reason":why,"send_enabled":false}),
+        json!({"segment_id":body.segment_id,"template":template,"reason":why,"send_enabled":false,"has_image":image_id.is_some()}),
     )
     .execute(&mut *tx)
     .await?;
