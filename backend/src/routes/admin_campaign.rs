@@ -44,7 +44,9 @@ fn marketing_sender(state: &AppState) -> Result<(String, String, String), AppErr
     let locale = std::env::var("META_ADMIN_MARKETING_LOCALE").unwrap_or_else(|_| "en_US".into());
     if locale.is_empty()
         || locale.len() > 16
-        || !locale.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'-')
+        || !locale
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'-')
     {
         return Err(AppError::Forbidden("Invalid marketing locale".into()));
     }
