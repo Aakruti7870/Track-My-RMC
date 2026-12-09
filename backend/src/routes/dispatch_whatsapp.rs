@@ -689,7 +689,9 @@ async fn fanout_provider_status(state: &AppState, sender_id: &str, id: &str, sta
     {
         tracing::warn!(error = ?err, "admin_whatsapp status update failed");
     }
-    if let Err(err) = crate::routes::admin_campaign::mark_provider_status(state, id, status).await {
+    if let Err(err) =
+        crate::routes::admin_campaign::mark_provider_status(state, id, status, sender_id).await
+    {
         tracing::warn!(error = ?err, "admin_campaign status update failed");
     }
 }
