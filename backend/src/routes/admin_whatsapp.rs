@@ -5,7 +5,7 @@
 use crate::{auth::control_center::WebAdmin, error::AppError, state::AppState};
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -84,6 +84,27 @@ fn configured_sender(state: &AppState) -> Result<String, AppError> {
         .map_err(AppError::Forbidden)?
         .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
         .ok_or_else(|| AppError::BadRequest("Meta sender is not configured".into()))
+}
+
+#[derive(Deserialize)]
+pub struct SenderQuery {
+    sender: Option<String>,
+}
+
+fn selected_sender(state: &AppState, query: &SenderQuery) -> Result<String, AppError> {
+    let sender = match query.sender.as_deref() {
+        None => return configured_sender(state),
+        Some("primary") => state.config.meta_whatsapp_phone_number_id.clone(),
+        Some("secondary") => state
+            .config
+            .secondary_meta_sender()
+            .map_err(AppError::Forbidden)?
+            .map(|sender| sender.phone_id),
+        _ => return Err(AppError::BadRequest("Invalid WhatsApp sender selection".into())),
+    };
+    sender
+        .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+        .ok_or_else(|| AppError::BadRequest("Selected WhatsApp sender is not configured".into()))
 }
 
 fn valid_phone(value: &str) -> bool {
@@ -448,9 +469,10 @@ pub async fn mark_verified_status(
 pub async fn stats(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
-    let sender = configured_sender(&state)?;
+    let sender = selected_sender(&state, &query)?;
     let counts: Value = sqlx::query_scalar(
         "SELECT jsonb_build_object(
           'conversations',COUNT(DISTINCT customer_phone),
@@ -467,15 +489,17 @@ pub async fn stats(
         == Some("true");
     Ok(Json(json!({
         "counts": counts,
-        "replies_enabled": replies_enabled
+        "replies_enabled": replies_enabled,
+        "secondary_sender_enabled": state.config.secondary_meta_sender().map_err(AppError::Forbidden)?.is_some()
     })))
 }
 pub async fn chats(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
-    let sender = configured_sender(&state)?;
+    let sender = selected_sender(&state, &query)?;
     let threads: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('phone',c.customer_phone,
            'latest_body',c.body,'latest_kind',c.kind,'latest_at',c.received_at,
@@ -499,13 +523,14 @@ pub async fn chats(
 pub async fn messages(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
     Path(phone): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
     if !valid_phone(&phone) {
         return Err(AppError::BadRequest("Invalid WhatsApp phone".into()));
     }
-    let sender = configured_sender(&state)?;
+    let sender = selected_sender(&state, &query)?;
     let items: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object(
            'id',m.id,'direction',m.direction,'kind',m.kind,'body',m.body,
@@ -546,13 +571,14 @@ pub async fn messages(
 pub async fn mark_read(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
     Path(phone): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
     if !valid_phone(&phone) {
         return Err(AppError::BadRequest("Invalid WhatsApp phone".into()));
     }
-    let sender = configured_sender(&state)?;
+    let sender = selected_sender(&state, &query)?;
     sqlx::query(
         "UPDATE admin_whatsapp_messages SET read_at=NOW()
         WHERE sender_phone_id=$1 AND customer_phone=$2 AND direction='IN' AND read_at IS NULL",
@@ -574,6 +600,7 @@ pub async fn reply(
     admin: WebAdmin,
     headers: HeaderMap,
     Path(phone): Path<String>,
+    Query(query): Query<SenderQuery>,
     Json(body): Json<Reply>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
@@ -595,7 +622,7 @@ pub async fn reply(
             "Reply must be 1–1000 characters".into(),
         ));
     }
-    let sender = configured_sender(&state)?;
+    let sender = selected_sender(&state, &query)?;
     let token = state
         .config
         .meta_whatsapp_token
@@ -645,7 +672,7 @@ pub async fn reply(
     }
     let url = meta_graph_endpoint(&state.config.meta_graph_api_version, &sender, "messages")?;
     // Reserve before I/O: unknown provider result must never be automatically sent again.
-    sqlx::query(
+    let reserved = sqlx::query(
         "INSERT INTO admin_whatsapp_messages
            (sender_phone_id,customer_phone,direction,kind,body,status,operator_id,request_id)
          VALUES($1,$2,'OUT','text',$3,'uncertain',$4,$5)
@@ -658,6 +685,9 @@ pub async fn reply(
     .bind(body.request_id)
     .execute(&state.db)
     .await?;
+    if reserved.rows_affected() != 1 {
+        return Err(AppError::Conflict("Reply request already reserved; refresh conversation".into()));
+    }
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -713,6 +743,7 @@ pub async fn reply(
 pub async fn media_proxy(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
     Path(media_id): Path<String>,
 ) -> Result<Response, AppError> {
     admin.require("support.manage")?;
@@ -722,7 +753,19 @@ pub async fn media_proxy(
         .as_deref()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Forbidden("Meta sender token unavailable".into()))?;
+    let sender = selected_sender(&state, &query)?;
     let info_url = meta_media_lookup_url(&state.config.meta_graph_api_version, &media_id)?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM admin_whatsapp_messages
+         WHERE media_id=$1 AND sender_phone_id=$2 AND direction='IN')",
+    )
+    .bind(&media_id)
+    .bind(&sender)
+    .fetch_one(&state.db)
+    .await?;
+    if !exists {
+        return Err(AppError::NotFound("Media not recorded for selected sender".into()));
+    }
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -731,6 +774,7 @@ pub async fn media_proxy(
         .map_err(|_| AppError::InternalError("HTTP client unavailable".into()))?;
     let info_resp = client
         .get(info_url)
+        .query(&[("phone_number_id", sender.as_str())])
         .bearer_auth(token)
         .send()
         .await
