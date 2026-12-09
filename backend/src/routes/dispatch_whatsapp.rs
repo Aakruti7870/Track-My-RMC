@@ -672,12 +672,12 @@ async fn fanout_provider_status(state: &AppState, sender_id: &str, id: &str, sta
     if state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender_id) {
         if let Err(err) = dispatch_whatsapp::mark_provider_status(state, id, status).await {
             tracing::warn!(error = ?err, "dispatch_whatsapp status update failed");
-    }
-    if let Err(err) =
-        crate::services::plant_owner_alert::mark_provider_status(state, id, status).await
-    {
-        tracing::warn!(error = ?err, "plant_owner_alert status update failed");
-    }
+        }
+        if let Err(err) =
+            crate::services::plant_owner_alert::mark_provider_status(state, id, status).await
+        {
+            tracing::warn!(error = ?err, "plant_owner_alert status update failed");
+        }
     }
     if let Err(err) =
         crate::services::dispatch_marketing::mark_provider_status(state, id, status).await
