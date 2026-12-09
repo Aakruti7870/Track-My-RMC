@@ -71,7 +71,7 @@ async fn legacy_queue_is_paused_and_stop_invalidates_sender_consent(pool: PgPool
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(state, ("PAUSED".into(), None, "uncertain".into()));
+    assert_eq!(state, ("PAUSED".to_owned(), None, "uncertain".to_owned()));
 
     sqlx::query(
         "UPDATE admin_marketing_contacts SET consent_sender_phone_id='2002' WHERE id=$1",
