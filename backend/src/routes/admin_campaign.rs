@@ -314,7 +314,8 @@ pub async fn launch(
         .is_some()
     {
         return Err(AppError::Forbidden(
-            "Secondary marketing launch requires sender-scoped consent and queue reconciliation".into(),
+            "Secondary marketing launch requires sender-scoped consent and queue reconciliation"
+                .into(),
         ));
     }
     let why = reason(&body.reason)?;
