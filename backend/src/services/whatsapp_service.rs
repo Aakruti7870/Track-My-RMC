@@ -3,7 +3,7 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use tracing::{error, info};
 
-// The secondary sender currently emits a parameterless template payload.
+// Marketing campaigns emit a parameterless template payload.
 // Reject templates requiring runtime parameters or media, even when approved.
 fn static_marketing_contract(item: &Value) -> bool {
     let Some(components) = item["components"].as_array() else {
@@ -41,12 +41,7 @@ pub(crate) async fn require_approved_template(
         .as_deref()
         .filter(|v| !v.is_empty())
         .ok_or_else(|| AppError::Forbidden("Meta token unavailable".into()))?;
-    let secondary_marketing = category == "MARKETING"
-        && state
-            .config
-            .secondary_meta_sender()
-            .map_err(AppError::Forbidden)?
-            .is_some();
+    let static_marketing = category == "MARKETING";
     let waba = if category == "MARKETING" {
         state
             .config
@@ -94,7 +89,7 @@ pub(crate) async fn require_approved_template(
                 && item["status"] == "APPROVED"
                 && item["category"] == category
                 && item["language"].as_str() == Some(language)
-                && (!secondary_marketing || static_marketing_contract(item))
+                && (!static_marketing || static_marketing_contract(item))
         })
     });
     if !approved {
