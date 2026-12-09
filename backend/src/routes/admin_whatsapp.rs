@@ -100,7 +100,11 @@ fn selected_sender(state: &AppState, query: &SenderQuery) -> Result<String, AppE
             .secondary_meta_sender()
             .map_err(AppError::Forbidden)?
             .map(|sender| sender.phone_id),
-        _ => return Err(AppError::BadRequest("Invalid WhatsApp sender selection".into())),
+        _ => {
+            return Err(AppError::BadRequest(
+                "Invalid WhatsApp sender selection".into(),
+            ))
+        }
     };
     sender
         .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
@@ -768,7 +772,9 @@ pub async fn media_proxy(
     .fetch_one(&state.db)
     .await?;
     if !exists {
-        return Err(AppError::NotFound("Media not recorded for selected sender".into()));
+        return Err(AppError::NotFound(
+            "Media not recorded for selected sender".into(),
+        ));
     }
     let client = reqwest::Client::builder()
         .https_only(true)
