@@ -2,6 +2,10 @@
 //! Inbound messages are stored only after the existing HMAC/WABA verification.
 //! Free-form replies are manual, 24-hour-window only, and never blindly retried;
 //! expired windows can be reopened via approved Meta Template Messages.
+use crate::services::whatsapp_service::{
+    require_template_contract, static_template_payload, supports_template_contract,
+    TemplateContract,
+};
 use crate::{auth::control_center::WebAdmin, error::AppError, state::AppState};
 use axum::{
     body::Body,
@@ -9,9 +13,6 @@ use axum::{
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
-};
-use crate::services::whatsapp_service::{
-    require_template_contract, static_template_payload, supports_template_contract, TemplateContract,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
