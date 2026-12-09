@@ -10,6 +10,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use crate::services::whatsapp_service::{
+    require_template_contract, static_template_payload, supports_template_contract, TemplateContract,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -83,7 +86,9 @@ pub(crate) async fn verify_invitation_image(
     media_id: &str,
 ) -> Result<(), AppError> {
     if media_id.is_empty() || media_id.len() > 32 || !media_id.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(AppError::BadRequest("Enter a Meta-uploaded image media ID".into()));
+        return Err(AppError::BadRequest(
+            "Enter a Meta-uploaded image media ID".into(),
+        ));
     }
     let url = meta_media_lookup_url(&state.config.meta_graph_api_version, media_id)?;
     let token = state
@@ -106,18 +111,24 @@ pub(crate) async fn verify_invitation_image(
         .await
         .map_err(|_| AppError::Forbidden("Meta image verification unavailable".into()))?;
     if !response.status().is_success() {
-        return Err(AppError::Forbidden("Image is unavailable for the selected sender".into()));
+        return Err(AppError::Forbidden(
+            "Image is unavailable for the selected sender".into(),
+        ));
     }
     let data: Value = response
         .json()
         .await
         .map_err(|_| AppError::Forbidden("Invalid Meta image metadata".into()))?;
-    let size = data["file_size"].as_u64().or_else(|| data["file_size"].as_str()?.parse().ok());
+    let size = data["file_size"]
+        .as_u64()
+        .or_else(|| data["file_size"].as_str()?.parse().ok());
     if data["id"].as_str() != Some(media_id)
         || !matches!(data["mime_type"].as_str(), Some("image/jpeg" | "image/png"))
-        || !size.is_some_and(|n| n > 0 && n <= 5 * 1024 * 1024)
+        || size.is_none_or(|n| n == 0 || n > 5 * 1024 * 1024)
     {
-        return Err(AppError::Forbidden("Expected a verified JPEG or PNG image up to 5 MB".into()));
+        return Err(AppError::Forbidden(
+            "Expected a verified JPEG or PNG image up to 5 MB".into(),
+        ));
     }
     Ok(())
 }
@@ -912,10 +923,13 @@ pub async fn list_approved_templates(
     let waba = if state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender.as_str()) {
         state.config.meta_whatsapp_waba_id.clone()
     } else {
-        state.config.crm_meta_waba_id().map_err(AppError::Forbidden)?
+        state
+            .config
+            .crm_meta_waba_id()
+            .map_err(AppError::Forbidden)?
     }
-        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-        .ok_or_else(|| AppError::Forbidden("Meta WABA ID not configured".into()))?;
+    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    .ok_or_else(|| AppError::Forbidden("Meta WABA ID not configured".into()))?;
     let url = meta_graph_endpoint(
         &state.config.meta_graph_api_version,
         &waba,
@@ -962,7 +976,6 @@ pub async fn list_approved_templates(
                 .iter()
                 .filter(|item| item["status"].as_str() == Some("APPROVED"))
                 .filter_map(|item| {
-                    use crate::services::whatsapp_service::{supports_template_contract, TemplateContract};
                     let category = item["category"].as_str()?;
                     if !matches!(category, "MARKETING" | "UTILITY") {
                         return None;
@@ -1071,19 +1084,30 @@ pub async fn reopen_template(
     let primary = state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender.as_str());
     let category = body.category.as_deref().unwrap_or("MARKETING");
     if !matches!(category, "MARKETING" | "UTILITY") || (!primary && category == "UTILITY") {
-        return Err(AppError::Forbidden("Utility templates must use the primary sender".into()));
+        return Err(AppError::Forbidden(
+            "Utility templates must use the primary sender".into(),
+        ));
+    }
+    if category == "MARKETING" && !crate::routes::admin_campaign::activation_enabled() {
+        return Err(AppError::Forbidden(
+            "Marketing sends are not activated for this release".into(),
+        ));
     }
     let waba = if primary {
         state.config.meta_whatsapp_waba_id.clone()
     } else {
-        state.config.crm_meta_waba_id().map_err(AppError::Forbidden)?
+        state
+            .config
+            .crm_meta_waba_id()
+            .map_err(AppError::Forbidden)?
     }
     .ok_or_else(|| AppError::Forbidden("Meta WABA ID not configured".into()))?;
     let image_id = body.image_media_id.as_deref();
     if image_id.is_some() && category != "MARKETING" {
-        return Err(AppError::BadRequest("Image invitations require a Marketing template".into()));
+        return Err(AppError::BadRequest(
+            "Image invitations require a Marketing template".into(),
+        ));
     }
-    use crate::services::whatsapp_service::{require_template_contract, static_template_payload, TemplateContract};
     let contract = if image_id.is_some() {
         TemplateContract::StaticImage
     } else {
@@ -1118,7 +1142,8 @@ pub async fn reopen_template(
     .await?;
     if !permitted {
         return Err(AppError::Forbidden(
-            "Reopen requires an expired inbound thread and current consent for this sender/category".into(),
+            "Reopen requires an expired inbound thread and current consent for this sender/category"
+                .into(),
         ));
     }
     let token = state
@@ -1168,7 +1193,9 @@ pub async fn reopen_template(
     .await?;
 
     if reserved.rows_affected() != 1 {
-        return Err(AppError::Conflict("Template request already reserved; refresh conversation".into()));
+        return Err(AppError::Conflict(
+            "Template request already reserved; refresh conversation".into(),
+        ));
     }
     let template_obj = static_template_payload(tpl_name, lang, image_id);
     let client = reqwest::Client::builder()
