@@ -43,17 +43,21 @@ fn static_template_contract(item: &Value, image: bool) -> bool {
                 let Some(buttons) = component["buttons"].as_array() else {
                     return false;
                 };
-                if buttons.is_empty() || !buttons.iter().all(|button| {
-                    button["type"] == "URL"
-                        && fixed_text(&button["text"])
-                        && fixed_text(&button["url"])
-                        && button["url"].as_str().is_some_and(|url| {
-                            reqwest::Url::parse(url).is_ok_and(|parsed| {
-                                parsed.scheme() == "https" && parsed.host_str().is_some()
-                                    && parsed.username().is_empty() && parsed.password().is_none()
+                if buttons.is_empty()
+                    || !buttons.iter().all(|button| {
+                        button["type"] == "URL"
+                            && fixed_text(&button["text"])
+                            && fixed_text(&button["url"])
+                            && button["url"].as_str().is_some_and(|url| {
+                                reqwest::Url::parse(url).is_ok_and(|parsed| {
+                                    parsed.scheme() == "https"
+                                        && parsed.host_str().is_some()
+                                        && parsed.username().is_empty()
+                                        && parsed.password().is_none()
+                                })
                             })
-                        })
-                }) {
+                    })
+                {
                     return false;
                 }
             }
@@ -74,7 +78,8 @@ pub(crate) fn supports_template_contract(item: &Value, contract: TemplateContrac
 pub(crate) fn static_template_payload(name: &str, language: &str, media_id: Option<&str>) -> Value {
     let mut template = json!({"name":name,"language":{"code":language}});
     if let Some(id) = media_id {
-        template["components"] = json!([{"type":"header","parameters":[{"type":"image","image":{"id":id}}]}]);
+        template["components"] =
+            json!([{"type":"header","parameters":[{"type":"image","image":{"id":id}}]}]);
     }
     template
 }
@@ -86,7 +91,10 @@ pub(crate) async fn require_approved_template(
     category: &str,
 ) -> Result<(), AppError> {
     let waba = if category == "MARKETING" {
-        state.config.crm_meta_waba_id().map_err(AppError::Forbidden)?
+        state
+            .config
+            .crm_meta_waba_id()
+            .map_err(AppError::Forbidden)?
     } else {
         state.config.meta_whatsapp_waba_id.clone()
     }
@@ -663,11 +671,14 @@ mod secondary_static_marketing_contract_tests {
 
     #[test]
     fn requires_static_text_and_rejects_unknown_or_parameterized_components() {
-        assert!(static_template_contract(&json!({"components":[
-            {"type":"HEADER","format":"TEXT","text":"TrackMyRMC"},
-            {"type":"BODY","text":"Discover TrackMyRMC."},
-            {"type":"FOOTER","text":"Reply STOP to opt out"}
-        ]}), false));
+        assert!(static_template_contract(
+            &json!({"components":[
+                {"type":"HEADER","format":"TEXT","text":"TrackMyRMC"},
+                {"type":"BODY","text":"Discover TrackMyRMC."},
+                {"type":"FOOTER","text":"Reply STOP to opt out"}
+            ]}),
+            false
+        ));
         for invalid in [
             json!({}),
             json!({"components":[]}),
@@ -689,9 +700,11 @@ mod secondary_static_marketing_contract_tests {
         assert!(static_template_contract(&image, true));
         assert!(!static_template_contract(&image, false));
         let payload = static_template_payload("invitation", "en_US", Some("123"));
-        assert_eq!(payload["components"][0]["parameters"][0]["image"]["id"], "123");
+        assert_eq!(
+            payload["components"][0]["parameters"][0]["image"]["id"],
+            "123"
+        );
         let dynamic = json!({"components":[{"type":"BODY","text":"Hello"},{"type":"BUTTONS","buttons":[{"type":"URL","text":"Click","url":"https://example.com/{{1}}"}]}]});
         assert!(!static_template_contract(&dynamic, false));
     }
-
 }
