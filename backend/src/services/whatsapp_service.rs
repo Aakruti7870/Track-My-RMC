@@ -618,7 +618,7 @@ mod secondary_static_marketing_contract_tests {
             json!({"components":[{"type":"BODY","text":"Hello {{1}}"}]}),
             json!({"components":[{"type":"HEADER","format":"IMAGE"},{"type":"BODY","text":"Hi"}]}),
             json!({"components":[{"type":"BODY","text":"Hi"},{"type":"BUTTONS","buttons":[]}]}),
-            json!({"components":[{"type":"BODY","text":" "}]})
+            json!({"components":[{"type":"BODY","text":" "}]}),
         ] {
             assert!(!static_marketing_contract(&invalid));
         }
