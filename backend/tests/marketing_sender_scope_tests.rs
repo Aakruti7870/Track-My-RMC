@@ -8,13 +8,18 @@ async fn legacy_queue_is_paused_and_stop_invalidates_sender_consent(pool: PgPool
     let all = sqlx::migrate!("./migrations");
     let version = 20261209090000_i64;
     let baseline = sqlx::migrate::Migrator {
-        migrations: Cow::Owned(all.iter().filter(|m| m.version < version).cloned().collect()),
+        migrations: Cow::Owned(
+            all.iter()
+                .filter(|m| m.version < version)
+                .cloned()
+                .collect(),
+        ),
         ..sqlx::migrate!("./migrations")
     };
     baseline.run(&pool).await.unwrap();
     let actor: Uuid = sqlx::query_scalar(
         "INSERT INTO users(phone,hashed_password,full_name,role)
-         VALUES('marketing-scope-fixture','unused','Fixture','customer') RETURNING id",
+         VALUES('mkt-scope-fixture','unused','Fixture','customer') RETURNING id",
     )
     .fetch_one(&pool)
     .await
@@ -73,13 +78,11 @@ async fn legacy_queue_is_paused_and_stop_invalidates_sender_consent(pool: PgPool
     .unwrap();
     assert_eq!(state, ("PAUSED".to_owned(), None, "uncertain".to_owned()));
 
-    sqlx::query(
-        "UPDATE admin_marketing_contacts SET consent_sender_phone_id='2002' WHERE id=$1",
-    )
-    .bind(contact)
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE admin_marketing_contacts SET consent_sender_phone_id='2002' WHERE id=$1")
+        .bind(contact)
+        .execute(&pool)
+        .await
+        .unwrap();
     let eligible: (bool, bool) = sqlx::query_as(
         "SELECT consent_sender_phone_id='1001',consent_sender_phone_id='2002'
          FROM admin_marketing_contacts WHERE id=$1",
