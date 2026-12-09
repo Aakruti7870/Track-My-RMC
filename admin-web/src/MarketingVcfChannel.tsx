@@ -269,7 +269,7 @@ export function MarketingVcfChannel({onChannelCreated}: {onChannelCreated?: (cha
     <form onSubmit={e=>void create(e)} style={{display:'grid',gap:12}}>
       <label>1. Channel Name<input required minLength={3} maxLength={100} value={channelName} onChange={e=>setChannelName(e.target.value)} style={field} placeholder="e.g. Panvel RMC owners" disabled={busy}/></label>
       <label>2. Import CSV / VCF<input ref={fileRef} aria-label="Channel contact file" type="file" accept=".csv,text/csv,.vcf,.vcard,text/vcard,text/x-vcard" style={field} onChange={e=>void pick(e.target.files?.[0]||null)} disabled={busy}/></label>
-      <p style={{fontSize:12,margin:0,color:'var(--tm-muted)'}}>CSV columns: phone, name. Up to 1,000 unique contacts. By creating a channel you confirm recipients have agreed to receive marketing; STOP opt-outs remain blocked.</p>
+      <p style={{fontSize:12,margin:0,color:'var(--tm-muted)'}}>CSV columns: phone, name. Up to 1,000 unique contacts. Import contacts you are authorized to manage. Importing does not grant marketing consent. Record explicit consent for the selected sender before sending; STOP opt-outs remain blocked.</p>
       {reading&&<p role="status">Reading contacts…</p>}
       {summary&&<p role="status" style={{margin:0,fontSize:13}}>{summary.contacts.length} valid · {summary.duplicatesSkipped} duplicates · {summary.invalidSkipped} invalid skipped</p>}
       {error&&<p role="alert" style={{margin:0,color:'var(--tm-error-text)'}}>{error}</p>}
