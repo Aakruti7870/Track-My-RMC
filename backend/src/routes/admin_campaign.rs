@@ -282,29 +282,23 @@ pub struct CampaignDecision {
     pub reason: String,
 }
 
-async fn approved_meta_template(state: &AppState, name: &str) -> Result<(), AppError> {
-    if state
-        .config
-        .secondary_meta_sender()
-        .map_err(AppError::Forbidden)?
-        .is_some()
-        && !matches!(
-            name,
-            "trackmyrmc_app_features" | "trackmyrmc_business_intro"
-        )
-    {
-        return Err(AppError::Forbidden(
-            "Only verified static marketing templates are supported by the secondary sender".into(),
-        ));
+async fn approved_meta_template(
+    state: &AppState,
+    name: &str,
+    image_id: Option<&str>,
+) -> Result<(), AppError> {
+    use crate::services::whatsapp_service::{require_template_contract, TemplateContract};
+    let (phone, waba, locale) = marketing_sender(state)?;
+    let contract = if image_id.is_some() {
+        TemplateContract::StaticImage
+    } else {
+        TemplateContract::StaticText
+    };
+    require_template_contract(state, &waba, name, &locale, "MARKETING", contract).await?;
+    if let Some(id) = image_id {
+        crate::routes::admin_whatsapp::verify_invitation_image(state, &phone, id).await?;
     }
-    let language = std::env::var("META_ADMIN_MARKETING_LOCALE").unwrap_or_else(|_| "en_US".into());
-    crate::services::whatsapp_service::require_approved_template(
-        state,
-        name,
-        &language,
-        "MARKETING",
-    )
-    .await
+    Ok(())
 }
 
 pub async fn approve(
@@ -317,16 +311,16 @@ pub async fn approve(
     admin.require("support.manage")?;
     let why = reason(&body.reason)?;
     let (phone, waba, locale) = marketing_sender(&state)?;
-    let template: Option<String> = sqlx::query_scalar(
-        "SELECT whatsapp_template FROM admin_marketing_campaign_drafts
+    let template: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT whatsapp_template,image_media_id FROM admin_marketing_campaign_drafts
         WHERE id=$1 AND status='DRAFT'",
     )
     .bind(id)
     .fetch_optional(&state.db)
     .await?;
-    let template =
+    let (template, image_id) =
         template.ok_or_else(|| AppError::Conflict("Campaign must be in DRAFT state".into()))?;
-    approved_meta_template(&state, &template).await?;
+    approved_meta_template(&state, &template, image_id.as_deref()).await?;
     crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let mut tx = state.db.begin().await?;
     let updated = sqlx::query(
@@ -352,7 +346,7 @@ pub async fn approve(
     )
     .bind(admin.user_id)
     .bind(id.to_string())
-    .bind(json!({"reason":why,"meta_marketing_template_approved":true,"sent":false,"sender_phone_id":phone,"sender_waba_id":waba,"locale":locale}))
+    .bind(json!({"reason":why,"meta_marketing_template_approved":true,"sent":false,"sender_phone_id":phone,"sender_waba_id":waba,"locale":locale,"has_image":image_id.is_some()}))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -375,8 +369,8 @@ pub async fn launch(
     }
     let (phone, waba, locale) = marketing_sender(&state)?;
     let why = reason(&body.reason)?;
-    let template: Option<String> = sqlx::query_scalar(
-        "SELECT whatsapp_template FROM admin_marketing_campaign_drafts
+    let template: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT whatsapp_template,image_media_id FROM admin_marketing_campaign_drafts
        WHERE id=$1 AND status='APPROVED'
        AND sender_phone_id=$2 AND sender_waba_id=$3 AND sender_locale=$4",
     )
@@ -386,10 +380,10 @@ pub async fn launch(
     .bind(&locale)
     .fetch_optional(&state.db)
     .await?;
-    let template = template.ok_or_else(|| {
+    let (template, image_id) = template.ok_or_else(|| {
         AppError::Conflict("Create and approve a campaign for the current sender and locale".into())
     })?;
-    approved_meta_template(&state, &template).await?;
+    approved_meta_template(&state, &template, image_id.as_deref()).await?;
     crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let mut tx = state.db.begin().await?;
     let updated = sqlx::query(
@@ -629,8 +623,8 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
     // remain uncertain indefinitely pending signed provider status.
     for _ in 0..3 {
         let mut tx = state.db.begin().await?;
-        let row: Option<(Uuid, Uuid, String, String)> = sqlx::query_as(
-            "SELECT d.id,d.campaign_id,c.phone_e164,k.whatsapp_template
+        let row: Option<(Uuid, Uuid, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT d.id,d.campaign_id,c.phone_e164,k.whatsapp_template,k.image_media_id
          FROM admin_marketing_deliveries d
          JOIN admin_marketing_contacts c ON c.id=d.contact_id
          JOIN admin_marketing_campaign_drafts k ON k.id=d.campaign_id
@@ -647,7 +641,7 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         .bind(&locale)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((id, campaign_id, phone, template)) = row else {
+        let Some((id, campaign_id, phone, template, image_id)) = row else {
             tx.commit().await?;
             break;
         };
@@ -661,7 +655,10 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         tx.commit().await?;
         // Recheck live approval and the exact payload contract before provider IO.
         // A missing/revoked template pauses this campaign without sending.
-        if approved_meta_template(state, &template).await.is_err() {
+        if approved_meta_template(state, &template, image_id.as_deref())
+            .await
+            .is_err()
+        {
             let mut tx = state.db.begin().await?;
             sqlx::query(
                 "UPDATE admin_marketing_campaign_drafts SET status='PAUSED' WHERE id=$1 AND status='SENDING'",
@@ -720,13 +717,18 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
             .await?;
             continue;
         }
+        let template_payload = crate::services::whatsapp_service::static_template_payload(
+            &template,
+            &locale,
+            image_id.as_deref(),
+        );
         let result = client
             .post(url.clone())
             .bearer_auth(token)
             .json(&json!({
                "messaging_product":"whatsapp","recipient_type":"individual",
                "to":phone.trim_start_matches('+'),"type":"template",
-               "template":{"name":template,"language":{"code":locale}}
+               "template":template_payload
             }))
             .send()
             .await;
