@@ -354,6 +354,7 @@ function SenderInbox({ onUnreadChange, sender }: {
   const [threads, setThreads] = useState<Chat[]>([]);
   const [selected, setSelected] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [senderPhoneId, setSenderPhoneId] = useState('');
   const [windowOpen, setWindowOpen] = useState(false);
   const [repliesEnabled, setRepliesEnabled] = useState(false);
   const [draft, setDraft] = useState('');
@@ -429,6 +430,7 @@ function SenderInbox({ onUnreadChange, sender }: {
       setError('');
       setSelected(phone);
       setDraft('');
+      setSenderPhoneId('');
       setExtractedOrder(null);
       setShowConsentBox(false);
       try {
@@ -439,6 +441,7 @@ function SenderInbox({ onUnreadChange, sender }: {
           ? response.data.messages
           : [];
         setMessages(loaded);
+        setSenderPhoneId(String(response.data?.sender_phone_id || ''));
         setConsentAction('OPTED_OUT');
         setConsentEvidence('');
         const isOpen = response.data?.within_customer_service_window === true;
@@ -597,7 +600,7 @@ function SenderInbox({ onUnreadChange, sender }: {
   async function submitInlineConsent(e: React.FormEvent) {
     e.preventDefault();
     if (!selected) return;
-    if (consentAction === 'OPTED_IN' && !hasInboundMessage) {
+    if (consentAction === 'OPTED_IN' && (!hasInboundMessage || !senderPhoneId)) {
       setError('Explicit WhatsApp opt-in requires at least one verified inbound customer message.');
       return;
     }
@@ -608,10 +611,11 @@ function SenderInbox({ onUnreadChange, sender }: {
     setError('');
     setNotice('');
     try {
-      await apiClient.post('/api/control-center/marketing/consent', {
+      await apiClient.post('/api/control-center/marketing/contacts/consent', {
         phone: '+' + selected.replace(/^\+/, ''),
         status: consentAction,
         sender: sender || 'primary',
+        expected_sender_phone_id: senderPhoneId || undefined,
         source: consentAction === 'OPTED_IN' ? 'whatsapp_explicit_opt_in' : 'customer_opt_out',
         evidence: consentEvidence.trim(),
         reason: consentReason.trim(),
@@ -1005,7 +1009,7 @@ function SenderInbox({ onUnreadChange, sender }: {
                   }}
                 >
                   <p style={{ margin: 0, fontSize: 12 }}>
-                    Record explicit permission for marketing from the {sender || 'primary'} WhatsApp sender.
+                    Record explicit permission for marketing from the {sender || 'primary'} WhatsApp sender (ID {senderPhoneId || 'unavailable'}).
                     An ordinary customer reply is not marketing consent. Opt-out applies to every sender.
                   </p>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
