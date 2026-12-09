@@ -34,7 +34,91 @@ pub struct AppConfig {
     pub google_places_api_key: Option<String>,
 }
 
+/// A secondary WABA is an opt-in sender for marketing and the CRM. Both
+/// WABAs must be granted to the same system-user token and Meta app.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SecondaryMetaSender {
+    pub waba_id: String,
+    pub phone_id: String,
+}
+
+fn valid_meta_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn parse_secondary_meta_sender(
+    enabled: Option<&str>,
+    primary_waba: Option<&str>,
+    primary_phone: Option<&str>,
+    secondary_waba: Option<&str>,
+    secondary_phone: Option<&str>,
+) -> Result<Option<SecondaryMetaSender>, String> {
+    match enabled {
+        None | Some("false") => return Ok(None),
+        Some("true") => {}
+        _ => return Err("Invalid META_SECONDARY_SENDER_ENABLED flag".into()),
+    }
+    let ids = [
+        primary_waba.unwrap_or_default(),
+        primary_phone.unwrap_or_default(),
+        secondary_waba.unwrap_or_default(),
+        secondary_phone.unwrap_or_default(),
+    ];
+    if !ids.iter().all(|id| valid_meta_id(id)) {
+        return Err("Both Meta sender pairs require valid numeric IDs".into());
+    }
+    for (index, id) in ids.iter().enumerate() {
+        if ids[..index].contains(id) {
+            return Err("Meta WABA and phone IDs must be distinct".into());
+        }
+    }
+    Ok(Some(SecondaryMetaSender {
+        waba_id: ids[2].to_owned(),
+        phone_id: ids[3].to_owned(),
+    }))
+}
+
 impl AppConfig {
+    pub(crate) fn secondary_meta_sender(&self) -> Result<Option<SecondaryMetaSender>, String> {
+        parse_secondary_meta_sender(
+            env::var("META_SECONDARY_SENDER_ENABLED").ok().as_deref(),
+            self.meta_whatsapp_waba_id.as_deref(),
+            self.meta_whatsapp_phone_number_id.as_deref(),
+            env::var("META_SECONDARY_WABA_ID").ok().as_deref(),
+            env::var("META_SECONDARY_PHONE_NUMBER_ID").ok().as_deref(),
+        )
+    }
+
+    pub(crate) fn crm_meta_phone_id(&self) -> Result<Option<String>, String> {
+        Ok(match self.secondary_meta_sender()? {
+            Some(sender) => Some(sender.phone_id),
+            None => self.meta_whatsapp_phone_number_id.clone(),
+        })
+    }
+
+    pub(crate) fn crm_meta_waba_id(&self) -> Result<Option<String>, String> {
+        Ok(match self.secondary_meta_sender()? {
+            Some(sender) => Some(sender.waba_id),
+            None => self.meta_whatsapp_waba_id.clone(),
+        })
+    }
+
+    pub(crate) fn matches_meta_sender(
+        &self,
+        waba_id: &str,
+        phone_id: &str,
+    ) -> Result<bool, String> {
+        let secondary = self.secondary_meta_sender()?;
+        Ok((valid_meta_id(waba_id)
+            && valid_meta_id(phone_id)
+            && self.meta_whatsapp_waba_id.as_deref() == Some(waba_id)
+            && self.meta_whatsapp_phone_number_id.as_deref() == Some(phone_id))
+            || secondary.is_some_and(|sender| {
+                sender.waba_id == waba_id && sender.phone_id == phone_id
+            }))
+    }
+
+
     pub fn from_env() -> Result<Self, String> {
         let database_url = env::var("DATABASE_URL")
             .map_err(|_| "DATABASE_URL environment variable is required".to_string())?;
@@ -112,6 +196,18 @@ impl AppConfig {
         let meta_whatsapp_token = env::var("META_WHATSAPP_TOKEN").ok();
         let meta_whatsapp_phone_number_id = env::var("META_PHONE_NUMBER_ID").ok();
         let meta_whatsapp_waba_id = env::var("META_WABA_ID").ok();
+        if parse_secondary_meta_sender(
+            env::var("META_SECONDARY_SENDER_ENABLED").ok().as_deref(),
+            meta_whatsapp_waba_id.as_deref(),
+            meta_whatsapp_phone_number_id.as_deref(),
+            env::var("META_SECONDARY_WABA_ID").ok().as_deref(),
+            env::var("META_SECONDARY_PHONE_NUMBER_ID").ok().as_deref(),
+        )?
+        .is_some()
+            && meta_whatsapp_token.as_deref().unwrap_or_default().trim().is_empty()
+        {
+            return Err("Secondary Meta sender requires the shared system-user token".into());
+        }
         let meta_graph_api_version =
             env::var("META_GRAPH_API_VERSION").unwrap_or_else(|_| "v26.0".to_string());
         let version = meta_graph_api_version.strip_prefix('v').unwrap_or("");
@@ -397,5 +493,42 @@ mod production_cors_tests {
         assert!(validate_production_cors("production", &[]).is_err());
         assert!(validate_production_cors("production", &["https://trackmyrmc.com".into()]).is_ok());
         assert!(validate_production_cors("test", &["http://127.0.0.1:4173".into()]).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod secondary_meta_sender_tests {
+    use super::parse_secondary_meta_sender;
+
+    #[test]
+    fn secondary_sender_requires_explicit_opt_in_and_distinct_complete_pairs() {
+        assert!(parse_secondary_meta_sender(None, None, None, None, None)
+            .unwrap()
+            .is_none());
+        assert!(parse_secondary_meta_sender(Some("false"), None, None, None, None)
+            .unwrap()
+            .is_none());
+        let sender = parse_secondary_meta_sender(
+            Some("true"),
+            Some("11"),
+            Some("22"),
+            Some("33"),
+            Some("44"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(sender.waba_id, "33");
+        assert_eq!(sender.phone_id, "44");
+        for (waba, phone) in [(Some("33"), None), (Some("22"), Some("44")), (Some("33"), Some("33")), (Some("33"), Some("abc"))] {
+            assert!(parse_secondary_meta_sender(
+                Some("true"),
+                Some("11"),
+                Some("22"),
+                waba,
+                phone,
+            )
+            .is_err());
+        }
+        assert!(parse_secondary_meta_sender(Some("yes"), None, None, None, None).is_err());
     }
 }
