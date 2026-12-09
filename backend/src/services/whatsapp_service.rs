@@ -3,6 +3,32 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use tracing::{error, info};
 
+// The secondary sender currently emits a parameterless template payload.
+// Reject templates requiring runtime parameters or media, even when approved.
+fn static_marketing_contract(item: &Value) -> bool {
+    let Some(components) = item["components"].as_array() else {
+        return false;
+    };
+    let mut body_seen = false;
+    for component in components {
+        match component["type"].as_str() {
+            Some("BODY") if !body_seen => {
+                body_seen = true;
+            }
+            Some("HEADER") if component["format"] == "TEXT" => {}
+            Some("FOOTER") => {}
+            _ => return false,
+        }
+        let Some(text) = component["text"].as_str() else {
+            return false;
+        };
+        if text.trim().is_empty() || text.contains('{') || text.contains('}') {
+            return false;
+        }
+    }
+    body_seen
+}
+
 pub(crate) async fn require_approved_template(
     state: &crate::state::AppState,
     name: &str,
@@ -15,6 +41,12 @@ pub(crate) async fn require_approved_template(
         .as_deref()
         .filter(|v| !v.is_empty())
         .ok_or_else(|| AppError::Forbidden("Meta token unavailable".into()))?;
+    let secondary_marketing = category == "MARKETING"
+        && state
+            .config
+            .secondary_meta_sender()
+            .map_err(AppError::Forbidden)?
+            .is_some();
     let waba = if category == "MARKETING" {
         state
             .config
@@ -41,7 +73,7 @@ pub(crate) async fn require_approved_template(
         .bearer_auth(token)
         .query(&[
             ("name", name),
-            ("fields", "name,status,category,language"),
+            ("fields", "name,status,category,language,components"),
             ("limit", "30"),
         ])
         .send()
@@ -62,11 +94,13 @@ pub(crate) async fn require_approved_template(
                 && item["status"] == "APPROVED"
                 && item["category"] == category
                 && item["language"].as_str() == Some(language)
+                && (!secondary_marketing || static_marketing_contract(item))
         })
     });
     if !approved {
         return Err(AppError::Forbidden(
-            "Meta template must be approved for the requested category and locale".into(),
+            "Meta template must be approved for the requested category, locale and payload contract"
+                .into(),
         ));
     }
     Ok(())
@@ -563,5 +597,30 @@ mod otp_template_cutover_tests {
             2
         );
         assert!(otp_template_payload("919876543210", "123456", Some("bad name")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod secondary_static_marketing_contract_tests {
+    use super::static_marketing_contract;
+    use serde_json::json;
+
+    #[test]
+    fn requires_static_text_and_rejects_unknown_or_parameterized_components() {
+        assert!(static_marketing_contract(&json!({"components":[
+            {"type":"HEADER","format":"TEXT","text":"TrackMyRMC"},
+            {"type":"BODY","text":"Discover TrackMyRMC."},
+            {"type":"FOOTER","text":"Reply STOP to opt out"}
+        ]})));
+        for invalid in [
+            json!({}),
+            json!({"components":[]}),
+            json!({"components":[{"type":"BODY","text":"Hello {{1}}"}]}),
+            json!({"components":[{"type":"HEADER","format":"IMAGE"},{"type":"BODY","text":"Hi"}]}),
+            json!({"components":[{"type":"BODY","text":"Hi"},{"type":"BUTTONS","buttons":[]}]}),
+            json!({"components":[{"type":"BODY","text":" "}]})
+        ] {
+            assert!(!static_marketing_contract(&invalid));
+        }
     }
 }
