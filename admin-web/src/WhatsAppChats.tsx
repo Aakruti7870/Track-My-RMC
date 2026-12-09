@@ -377,7 +377,7 @@ function SenderInbox({ onUnreadChange, sender }: {
 
   // Inline one-click consent recorder inside open conversation
   const [showConsentBox, setShowConsentBox] = useState(false);
-  const [consentAction, setConsentAction] = useState<'OPTED_IN' | 'OPTED_OUT'>('OPTED_IN');
+  const [consentAction, setConsentAction] = useState<'OPTED_IN' | 'OPTED_OUT'>('OPTED_OUT');
   const [consentEvidence, setConsentEvidence] = useState('');
   const [consentReason, setConsentReason] = useState('Verified from WhatsApp customer reply in Admin Inbox');
 
@@ -439,13 +439,8 @@ function SenderInbox({ onUnreadChange, sender }: {
           ? response.data.messages
           : [];
         setMessages(loaded);
-        const lastInboundMsg = [...loaded].reverse().find((m) => m.direction === 'IN');
-        setConsentAction(lastInboundMsg ? 'OPTED_IN' : 'OPTED_OUT');
-        setConsentEvidence(
-          lastInboundMsg
-            ? `WhatsApp reply at ${lastInboundMsg.at}: "${lastInboundMsg.body.slice(0, 120)}"`
-            : '',
-        );
+        setConsentAction('OPTED_OUT');
+        setConsentEvidence('');
         const isOpen = response.data?.within_customer_service_window === true;
         setWindowOpen(isOpen);
         if (!sender && !isOpen && response.data?.replies_enabled === true) {
@@ -606,6 +601,9 @@ function SenderInbox({ onUnreadChange, sender }: {
       setError('Explicit WhatsApp opt-in requires at least one verified inbound customer message.');
       return;
     }
+    if (consentAction === 'OPTED_IN' && !window.confirm(
+      'Confirm the recipient explicitly agreed to marketing from this exact sender. An ordinary reply is not consent.',
+    )) return;
     setBusy(true);
     setError('');
     setNotice('');
@@ -613,13 +611,14 @@ function SenderInbox({ onUnreadChange, sender }: {
       await apiClient.post('/api/control-center/marketing/consent', {
         phone: '+' + selected.replace(/^\+/, ''),
         status: consentAction,
+        sender: sender || 'primary',
         source: consentAction === 'OPTED_IN' ? 'whatsapp_explicit_opt_in' : 'customer_opt_out',
         evidence: consentEvidence.trim(),
         reason: consentReason.trim(),
       });
       setNotice(
         consentAction === 'OPTED_IN'
-          ? `Recorded verified OPTED_IN marketing consent for +${selected}.`
+          ? `Recorded marketing opt-in for +${selected} on the ${sender || 'primary'} sender.`
           : `Recorded OPTED_OUT for +${selected}; future marketing sends blocked.`,
       );
       setShowConsentBox(false);
@@ -938,7 +937,8 @@ function SenderInbox({ onUnreadChange, sender }: {
                     type="button"
                     style={chipButton}
                     onClick={() => {
-                      setConsentAction(hasInboundMessage ? 'OPTED_IN' : 'OPTED_OUT');
+                      setConsentAction('OPTED_OUT');
+                      setConsentEvidence('');
                       setShowConsentBox((v) => !v);
                     }}
                   >
@@ -1004,6 +1004,10 @@ function SenderInbox({ onUnreadChange, sender }: {
                     gap: 8,
                   }}
                 >
+                  <p style={{ margin: 0, fontSize: 12 }}>
+                    Record explicit permission for marketing from the {sender || 'primary'} WhatsApp sender.
+                    An ordinary customer reply is not marketing consent. Opt-out applies to every sender.
+                  </p>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button
                       type="button"
@@ -1019,7 +1023,7 @@ function SenderInbox({ onUnreadChange, sender }: {
                             : 'var(--tm-raised)',
                       }}
                     >
-                      OPTED_IN (Consent Verified)
+                      OPTED_IN (Explicit Sender Consent)
                     </button>
                     <button
                       type="button"
@@ -1036,7 +1040,7 @@ function SenderInbox({ onUnreadChange, sender }: {
                     </button>
                   </div>
                   <label style={{ fontSize: 11 }}>
-                    Consent / Opt-Out Evidence (min 12 chars)
+                    Consent / Opt-Out Evidence (min 12 chars; quote explicit permission for this sender)
                     <input
                       style={{ ...field, marginTop: 3, fontSize: 12 }}
                       value={consentEvidence}
