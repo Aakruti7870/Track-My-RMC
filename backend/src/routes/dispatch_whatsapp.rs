@@ -728,8 +728,7 @@ pub async fn receive_meta_webhook(
                 continue;
             }
             // Ignore status and inbound events for any unrelated sending number.
-            let Some(sender_id) = change["value"]["metadata"]["phone_number_id"].as_str()
-            else {
+            let Some(sender_id) = change["value"]["metadata"]["phone_number_id"].as_str() else {
                 continue;
             };
             if !state
