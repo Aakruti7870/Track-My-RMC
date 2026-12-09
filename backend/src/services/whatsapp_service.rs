@@ -16,14 +16,15 @@ pub(crate) async fn require_approved_template(
         .filter(|v| !v.is_empty())
         .ok_or_else(|| AppError::Forbidden("Meta token unavailable".into()))?;
     let waba = if category == "MARKETING" {
-        state.config.crm_meta_waba_id().map_err(AppError::Forbidden)?
+        state
+            .config
+            .crm_meta_waba_id()
+            .map_err(AppError::Forbidden)?
     } else {
         state.config.meta_whatsapp_waba_id.clone()
     }
-        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        .ok_or_else(|| {
-            AppError::Forbidden("Meta WhatsApp Business Account not configured".into())
-        })?;
+    .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+    .ok_or_else(|| AppError::Forbidden("Meta WhatsApp Business Account not configured".into()))?;
     let url = crate::routes::admin_whatsapp::meta_graph_endpoint(
         &state.config.meta_graph_api_version,
         &waba,
