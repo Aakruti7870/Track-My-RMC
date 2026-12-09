@@ -53,7 +53,10 @@ pub async fn activate_on_dispatch_in_tx(
 }
 
 pub async fn tick(state: &AppState) -> Result<usize, AppError> {
-    let sender = state.config.crm_meta_phone_id().map_err(AppError::Forbidden)?;
+    let sender = state
+        .config
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?;
     // Keep pending marketing visible when Meta approval/configuration is absent.
     if std::env::var("META_MARKETING_TEMPLATE_NAME")
         .ok()
@@ -76,12 +79,17 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         .is_some()
     {
         let name = std::env::var("META_MARKETING_TEMPLATE_NAME").unwrap_or_default();
-        let locale = std::env::var("META_MARKETING_TEMPLATE_LOCALE")
-            .unwrap_or_else(|_| "en_US".to_owned());
+        let locale =
+            std::env::var("META_MARKETING_TEMPLATE_LOCALE").unwrap_or_else(|_| "en_US".to_owned());
         if name != "trackmyrmc_app_features"
-            || super::whatsapp_service::require_approved_template(state, &name, &locale, "MARKETING")
-                .await
-                .is_err()
+            || super::whatsapp_service::require_approved_template(
+                state,
+                &name,
+                &locale,
+                "MARKETING",
+            )
+            .await
+            .is_err()
         {
             return Ok(0);
         }
