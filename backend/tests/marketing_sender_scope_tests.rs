@@ -94,13 +94,11 @@ async fn legacy_queue_is_paused_and_stop_invalidates_sender_consent(pool: PgPool
     .execute(&pool)
     .await
     .is_err());
-    sqlx::query(
-        "UPDATE admin_marketing_campaign_drafts SET image_media_id='123456' WHERE id=$1",
-    )
-    .bind(campaign)
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE admin_marketing_campaign_drafts SET image_media_id='123456' WHERE id=$1")
+        .bind(campaign)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     sqlx::query("UPDATE admin_marketing_contacts SET consent_sender_phone_id='2002' WHERE id=$1")
         .bind(contact)
