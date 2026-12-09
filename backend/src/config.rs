@@ -113,11 +113,9 @@ impl AppConfig {
             && valid_meta_id(phone_id)
             && self.meta_whatsapp_waba_id.as_deref() == Some(waba_id)
             && self.meta_whatsapp_phone_number_id.as_deref() == Some(phone_id))
-            || secondary.is_some_and(|sender| {
-                sender.waba_id == waba_id && sender.phone_id == phone_id
-            }))
+            || secondary
+                .is_some_and(|sender| sender.waba_id == waba_id && sender.phone_id == phone_id))
     }
-
 
     pub fn from_env() -> Result<Self, String> {
         let database_url = env::var("DATABASE_URL")
@@ -204,7 +202,11 @@ impl AppConfig {
             env::var("META_SECONDARY_PHONE_NUMBER_ID").ok().as_deref(),
         )?
         .is_some()
-            && meta_whatsapp_token.as_deref().unwrap_or_default().trim().is_empty()
+            && meta_whatsapp_token
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
         {
             return Err("Secondary Meta sender requires the shared system-user token".into());
         }
@@ -505,9 +507,11 @@ mod secondary_meta_sender_tests {
         assert!(parse_secondary_meta_sender(None, None, None, None, None)
             .unwrap()
             .is_none());
-        assert!(parse_secondary_meta_sender(Some("false"), None, None, None, None)
-            .unwrap()
-            .is_none());
+        assert!(
+            parse_secondary_meta_sender(Some("false"), None, None, None, None)
+                .unwrap()
+                .is_none()
+        );
         let sender = parse_secondary_meta_sender(
             Some("true"),
             Some("11"),
@@ -519,15 +523,16 @@ mod secondary_meta_sender_tests {
         .unwrap();
         assert_eq!(sender.waba_id, "33");
         assert_eq!(sender.phone_id, "44");
-        for (waba, phone) in [(Some("33"), None), (Some("22"), Some("44")), (Some("33"), Some("33")), (Some("33"), Some("abc"))] {
-            assert!(parse_secondary_meta_sender(
-                Some("true"),
-                Some("11"),
-                Some("22"),
-                waba,
-                phone,
-            )
-            .is_err());
+        for (waba, phone) in [
+            (Some("33"), None),
+            (Some("22"), Some("44")),
+            (Some("33"), Some("33")),
+            (Some("33"), Some("abc")),
+        ] {
+            assert!(
+                parse_secondary_meta_sender(Some("true"), Some("11"), Some("22"), waba, phone,)
+                    .is_err()
+            );
         }
         assert!(parse_secondary_meta_sender(Some("yes"), None, None, None, None).is_err());
     }
