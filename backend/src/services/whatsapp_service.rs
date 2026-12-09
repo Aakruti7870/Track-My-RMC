@@ -142,41 +142,6 @@ fn otp_template_payload(
     }))
 }
 
-#[cfg(test)]
-mod otp_template_cutover_tests {
-    use super::*;
-
-    #[test]
-    fn standard_authentication_reuses_code_in_body_and_copy_button() {
-        let payload = otp_template_payload("919876543210", "012345", Some("login_otp")).unwrap();
-        assert_eq!(payload["template"]["name"], "login_otp");
-        assert_eq!(payload["template"]["language"]["code"], "en_US");
-        assert_eq!(
-            payload["template"]["components"][0]["parameters"],
-            json!([{"type":"text","text":"012345"}])
-        );
-        assert_eq!(
-            payload["template"]["components"][1]["parameters"],
-            json!([{"type":"text","text":"012345"}])
-        );
-        assert_eq!(payload["template"]["components"][1]["sub_type"], "url");
-    }
-
-    #[test]
-    fn absent_setting_preserves_existing_payload_and_invalid_name_is_rejected() {
-        let payload = otp_template_payload("919876543210", "123456", None).unwrap();
-        assert_eq!(payload["template"]["name"], "trackmyrmc_login_otp");
-        assert_eq!(
-            payload["template"]["components"][0]["parameters"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-        assert!(otp_template_payload("919876543210", "123456", Some("bad name")).is_err());
-    }
-}
-
 pub struct WhatsAppService {
     client: Client,
     token: Option<String>,
@@ -562,4 +527,39 @@ impl WhatsAppService {
 
 pub(crate) fn valid_message_id(id: &str) -> bool {
     id.starts_with("wamid.") && id.len() < 200 && !id.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod otp_template_cutover_tests {
+    use super::*;
+
+    #[test]
+    fn standard_authentication_reuses_code_in_body_and_copy_button() {
+        let payload = otp_template_payload("919876543210", "012345", Some("login_otp")).unwrap();
+        assert_eq!(payload["template"]["name"], "login_otp");
+        assert_eq!(payload["template"]["language"]["code"], "en_US");
+        assert_eq!(
+            payload["template"]["components"][0]["parameters"],
+            json!([{"type":"text","text":"012345"}])
+        );
+        assert_eq!(
+            payload["template"]["components"][1]["parameters"],
+            json!([{"type":"text","text":"012345"}])
+        );
+        assert_eq!(payload["template"]["components"][1]["sub_type"], "url");
+    }
+
+    #[test]
+    fn absent_setting_preserves_existing_payload_and_invalid_name_is_rejected() {
+        let payload = otp_template_payload("919876543210", "123456", None).unwrap();
+        assert_eq!(payload["template"]["name"], "trackmyrmc_login_otp");
+        assert_eq!(
+            payload["template"]["components"][0]["parameters"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(otp_template_payload("919876543210", "123456", Some("bad name")).is_err());
+    }
 }
