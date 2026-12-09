@@ -8,7 +8,7 @@ import { AuthenticatorQr } from './AuthenticatorQr';
 import { TrackIcon } from './TrackIcon';
 import { PlantVisibility } from './PlantVisibility';
 import { WhatsAppChats } from './WhatsAppChats';
-import { MarketingVcfChannel } from './MarketingVcfChannel';
+import { MarketingVcfChannel, MarketingContactConsent } from './MarketingVcfChannel';
 import { AdminSecurity } from './AdminSecurity';
 import { BulkOnboarding } from './BulkOnboarding';
 import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
@@ -67,10 +67,13 @@ type PortalKpi = { label: string; value: string | number };
 type Governance = { plant_id:string;plant_name:string;active:boolean;
   intake_mode:string;trust_status:string;trust_until:string|null;trust_current:boolean };
 type MarketingStats = {
-  segments:Array<{id:string;name:string;members:number}>;
+  segments:Array<{id:string;name:string;members:number;ready?:number}>;
   contacts:{all:number;opted_in:number;opted_out:number;unverified:number};
-  campaigns:Array<{id:string;name:string;segment:string;template:string;status:string}>;
+  campaigns:Array<{id:string;name:string;segment:string;template:string;status:string;sender_phone_id?:string|null;sender_waba_id?:string|null;sender_locale?:string|null}>;
   send_enabled:boolean;
+  sender_phone_id?:string|null;
+  sender_role?:'primary'|'secondary';
+  sender_locale?:string;
 };
 type PlantMasterItem = {
   id: string; name: string; code: string; city: string; state: string;
@@ -340,7 +343,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [marketingError,setMarketingError]=useState('');
   const [marketingSegment,setMarketingSegment]=useState('');
   const [marketingTemplate,setMarketingTemplate]=useState('');
-  const [marketingTemplates,setMarketingTemplates]=useState<Array<{name:string;language?:string;category?:string}>>([]);
+  const [marketingImageId,setMarketingImageId]=useState('');
+  const [marketingTemplates,setMarketingTemplates]=useState<Array<{name:string;language?:string;category?:string;image_required?:boolean}>>([]);
   const [marketingBusy,setMarketingBusy]=useState(false);
   const [showMarketing,setShowMarketing]=useState(false);
   const [placesQuery,setPlacesQuery]=useState('');
@@ -771,9 +775,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       ]);
       const data = overviewRes.data as MarketingStats;
       setMarketing(data);
-      const tpls = Array.isArray(tplRes.data?.templates) ? tplRes.data.templates : [];
+      const tpls = Array.isArray(tplRes.data?.templates) ? tplRes.data.templates.filter((t:{category?:string;language?:string})=>t.category==='MARKETING'&&(!data.sender_locale||t.language===data.sender_locale)) : [];
       setMarketingTemplates(tpls);
-      if (!marketingTemplate && tpls.length > 0 && tpls[0]?.name) {
+      if (!tpls.some((t:{name:string})=>t.name===marketingTemplate) && tpls.length > 0 && tpls[0]?.name) {
         setMarketingTemplate(String(tpls[0].name));
       }
       setMarketingSegment(current => {
@@ -795,6 +799,15 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       setMarketingError('Select or enter an approved Meta WhatsApp template identifier.');
       return;
     }
+    if (marketing?.send_enabled && channel.ready === 0) {
+      setMarketingError('Record explicit consent for this sender before launching the campaign.');
+      return;
+    }
+    const selectedTemplate = marketingTemplates.find(t=>t.name===tpl);
+    if (!selectedTemplate || (selectedTemplate.image_required && !/^\d{1,32}$/.test(marketingImageId.trim()))) {
+      setMarketingError('Select a compatible template and provide its Meta-uploaded image ID when required.');
+      return;
+    }
     const title = `${channel.name} Broadcast`.slice(0, 100);
     const autoReason = `Start WhatsApp channel messaging for ${channel.name} using template ${tpl}`;
     setMarketingBusy(true);setMarketingError('');setNotice('');
@@ -803,6 +816,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
         segment_id: channel.id,
         name: title,
         template: tpl,
+        image_media_id: selectedTemplate.image_required ? marketingImageId.trim() : undefined,
         reason: autoReason,
       });
       const campaignId = String(created.data.id);
@@ -2235,22 +2249,27 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                               Broadcast: {activeChannel.name}
                             </h3>
                             <p style={{fontSize:12,color:'var(--tm-muted)',margin:'4px 0 0'}}>
-                              {activeChannel.members} contacts in this channel. STOP opt-outs are automatically excluded from sending.
+                              {activeChannel.members} contacts in this channel{activeChannel.ready!==undefined ? ' · '+activeChannel.ready+' consented for this sender' : ''}. STOP opt-outs are automatically excluded from sending.
                             </p>
                           </div>
+                          {marketing.sender_role && <MarketingContactConsent
+                            key={activeChannel.id+':'+(marketing.sender_phone_id||'')}
+                            segmentId={activeChannel.id} senderRole={marketing.sender_role}
+                            senderId={marketing.sender_phone_id||''} onSaved={()=>void loadMarketing()}/>}
                           {marketingTemplates.length>0 && (
                             <label style={{fontSize:12}}>Approved Meta WhatsApp template
                               <select aria-label="Select approved WhatsApp template" value={marketingTemplate}
-                                onChange={e=>setMarketingTemplate(e.target.value)} style={inputStyle} disabled={marketingBusy}>
+                                onChange={e=>{setMarketingTemplate(e.target.value);setMarketingImageId('');}} style={inputStyle} disabled={marketingBusy}>
                                 <option value="">Choose an approved template</option>
                                 {marketingTemplates.map(t=><option key={t.name} value={t.name}>
-                                  {t.name}{t.language ? ` (${t.language})` : ''}
+                                  {t.name}{t.language ? ` (${t.language})` : ''}{t.image_required ? ' · image' : ''}
                                 </option>)}
                               </select>
                             </label>
                           )}
+                          {marketingTemplates.find(t=>t.name===marketingTemplate)?.image_required && <label style={{fontSize:12}}>Meta-uploaded JPEG/PNG media ID (active sender)<input style={inputStyle} value={marketingImageId} inputMode="numeric" maxLength={32} onChange={e=>setMarketingImageId(e.target.value)} disabled={marketingBusy}/></label>}
                           {!marketingTemplates.length&&<p role="status" style={{fontSize:12,margin:0}}>No approved WhatsApp template available. Refresh marketing data after template approval.</p>}
-                          <button type="button" disabled={marketingBusy||!marketingTemplates.some(t=>t.name===marketingTemplate)||activeChannel.members===0}
+                          <button type="button" disabled={marketingBusy||!marketingTemplates.some(t=>t.name===marketingTemplate)||activeChannel.members===0||(marketing.send_enabled&&activeChannel.ready===0)||Boolean(marketingTemplates.find(t=>t.name===marketingTemplate)?.image_required&&!/^\d{1,32}$/.test(marketingImageId.trim()))}
                             onClick={()=>void startChannelMessaging()} style={{...buttonStyle,marginTop:2}}>
                             {marketingBusy ? 'Starting Messaging…' : 'Start Messaging'}
                           </button>
@@ -2270,11 +2289,11 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                           style={{borderTop:'1px solid var(--tm-border)',padding:'9px 0',fontSize:13,display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,flexWrap:'wrap'}}>
                           <div>
                             <strong>{draft.name}</strong> · {draft.segment}
-                            <div style={{color:'var(--tm-muted)',fontSize:12}}>Template {draft.template} · {draft.status}</div>
+                            <div style={{color:'var(--tm-muted)',fontSize:12}}>Template {draft.template} · {draft.status}{draft.sender_phone_id ? ' · sender '+draft.sender_phone_id : marketing.sender_role ? ' · unpinned legacy campaign' : ''}</div>
                           </div>
                           {draft.status==='SENDING' && <button type="button" disabled={marketingBusy}
                             onClick={()=>void changeCampaignSending(draft.id,'pause')}>Pause campaign</button>}
-                          {draft.status==='PAUSED' && <button type="button" disabled={marketingBusy}
+                          {draft.status==='PAUSED' && <button type="button" disabled={marketingBusy||Boolean(marketing.sender_role&&(!draft.sender_phone_id||draft.sender_phone_id!==marketing.sender_phone_id))}
                             onClick={()=>void changeCampaignSending(draft.id,'resume')}>Resume campaign</button>}
                           {['DRAFT','APPROVED','SENDING','PAUSED'].includes(draft.status)&&<button type="button" disabled={marketingBusy}
                             onClick={()=>void cancelMarketingCampaign(draft.id)}

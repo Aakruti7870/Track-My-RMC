@@ -3,11 +3,117 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use tracing::{error, info};
 
+#[derive(Clone, Copy)]
+pub(crate) enum TemplateContract {
+    ApprovedOnly,
+    StaticText,
+    StaticImage,
+}
+
+// Static payloads allow a fixed URL CTA, but never dynamic body/button
+// variables, authentication buttons, or an unprovided media header.
+fn static_template_contract(item: &Value, image: bool) -> bool {
+    let Some(components) = item["components"].as_array() else {
+        return false;
+    };
+    let mut body_seen = false;
+    let mut header_seen = false;
+    let mut image_seen = false;
+    let mut footer_seen = false;
+    let mut buttons_seen = false;
+    let fixed_text = |value: &Value| {
+        value.as_str().is_some_and(|text| {
+            !text.trim().is_empty() && !text.contains('{') && !text.contains('}')
+        })
+    };
+    for component in components {
+        match component["type"].as_str() {
+            Some("BODY") if !body_seen && fixed_text(&component["text"]) => body_seen = true,
+            Some("HEADER") if !header_seen => {
+                header_seen = true;
+                match component["format"].as_str() {
+                    Some("TEXT") if fixed_text(&component["text"]) => {}
+                    Some("IMAGE") if image => image_seen = true,
+                    _ => return false,
+                }
+            }
+            Some("FOOTER") if !footer_seen && fixed_text(&component["text"]) => footer_seen = true,
+            Some("BUTTONS") if !buttons_seen => {
+                buttons_seen = true;
+                let Some(buttons) = component["buttons"].as_array() else {
+                    return false;
+                };
+                if buttons.is_empty()
+                    || !buttons.iter().all(|button| {
+                        button["type"] == "URL"
+                            && fixed_text(&button["text"])
+                            && fixed_text(&button["url"])
+                            && button["url"].as_str().is_some_and(|url| {
+                                reqwest::Url::parse(url).is_ok_and(|parsed| {
+                                    parsed.scheme() == "https"
+                                        && parsed.host_str().is_some()
+                                        && parsed.username().is_empty()
+                                        && parsed.password().is_none()
+                                })
+                            })
+                    })
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    body_seen && image_seen == image
+}
+
+pub(crate) fn supports_template_contract(item: &Value, contract: TemplateContract) -> bool {
+    match contract {
+        TemplateContract::ApprovedOnly => true,
+        TemplateContract::StaticText => static_template_contract(item, false),
+        TemplateContract::StaticImage => static_template_contract(item, true),
+    }
+}
+
+pub(crate) fn static_template_payload(name: &str, language: &str, media_id: Option<&str>) -> Value {
+    let mut template = json!({"name":name,"language":{"code":language}});
+    if let Some(id) = media_id {
+        template["components"] =
+            json!([{"type":"header","parameters":[{"type":"image","image":{"id":id}}]}]);
+    }
+    template
+}
+
 pub(crate) async fn require_approved_template(
     state: &crate::state::AppState,
     name: &str,
     language: &str,
     category: &str,
+) -> Result<(), AppError> {
+    let waba = if category == "MARKETING" {
+        state
+            .config
+            .crm_meta_waba_id()
+            .map_err(AppError::Forbidden)?
+    } else {
+        state.config.meta_whatsapp_waba_id.clone()
+    }
+    .ok_or_else(|| AppError::Forbidden("Meta WhatsApp Business Account not configured".into()))?;
+    let contract = if category == "MARKETING" {
+        TemplateContract::StaticText
+    } else {
+        TemplateContract::ApprovedOnly
+    };
+    require_template_contract(state, &waba, name, language, category, contract).await
+}
+
+pub(crate) async fn require_template_contract(
+    state: &crate::state::AppState,
+    waba: &str,
+    name: &str,
+    language: &str,
+    category: &str,
+    contract: TemplateContract,
 ) -> Result<(), AppError> {
     let token = state
         .config
@@ -15,14 +121,6 @@ pub(crate) async fn require_approved_template(
         .as_deref()
         .filter(|v| !v.is_empty())
         .ok_or_else(|| AppError::Forbidden("Meta token unavailable".into()))?;
-    let waba = state
-        .config
-        .meta_whatsapp_waba_id
-        .as_deref()
-        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        .ok_or_else(|| {
-            AppError::Forbidden("Meta WhatsApp Business Account not configured".into())
-        })?;
     let url = crate::routes::admin_whatsapp::meta_graph_endpoint(
         &state.config.meta_graph_api_version,
         waba,
@@ -39,7 +137,7 @@ pub(crate) async fn require_approved_template(
         .bearer_auth(token)
         .query(&[
             ("name", name),
-            ("fields", "name,status,category,language"),
+            ("fields", "name,status,category,language,components"),
             ("limit", "30"),
         ])
         .send()
@@ -60,11 +158,13 @@ pub(crate) async fn require_approved_template(
                 && item["status"] == "APPROVED"
                 && item["category"] == category
                 && item["language"].as_str() == Some(language)
+                && supports_template_contract(item, contract)
         })
     });
     if !approved {
         return Err(AppError::Forbidden(
-            "Meta template must be approved for the requested category and locale".into(),
+            "Meta template must be approved for the requested category, locale and payload contract"
+                .into(),
         ));
     }
     Ok(())
@@ -561,5 +661,50 @@ mod otp_template_cutover_tests {
             2
         );
         assert!(otp_template_payload("919876543210", "123456", Some("bad name")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod secondary_static_marketing_contract_tests {
+    use super::{static_template_contract, static_template_payload};
+    use serde_json::json;
+
+    #[test]
+    fn requires_static_text_and_rejects_unknown_or_parameterized_components() {
+        assert!(static_template_contract(
+            &json!({"components":[
+                {"type":"HEADER","format":"TEXT","text":"TrackMyRMC"},
+                {"type":"BODY","text":"Discover TrackMyRMC."},
+                {"type":"FOOTER","text":"Reply STOP to opt out"}
+            ]}),
+            false
+        ));
+        for invalid in [
+            json!({}),
+            json!({"components":[]}),
+            json!({"components":[{"type":"BODY","text":"Hello {{1}}"}]}),
+            json!({"components":[{"type":"HEADER","format":"IMAGE"},{"type":"BODY","text":"Hi"}]}),
+            json!({"components":[{"type":"BODY","text":"Hi"},{"type":"BUTTONS","buttons":[]}]}),
+            json!({"components":[{"type":"BODY","text":" "}]}),
+        ] {
+            assert!(!static_template_contract(&invalid, false));
+        }
+    }
+    #[test]
+    fn fixed_cta_and_image_header_require_exact_payload() {
+        let image = json!({"components":[
+            {"type":"HEADER","format":"IMAGE"},
+            {"type":"BODY","text":"Discover TrackMyRMC"},
+            {"type":"BUTTONS","buttons":[{"type":"URL","text":"Download","url":"https://play.google.com/store/apps/details?id=com.trackmyrmc.concreteking"}]}
+        ]});
+        assert!(static_template_contract(&image, true));
+        assert!(!static_template_contract(&image, false));
+        let payload = static_template_payload("invitation", "en_US", Some("123"));
+        assert_eq!(
+            payload["components"][0]["parameters"][0]["image"]["id"],
+            "123"
+        );
+        let dynamic = json!({"components":[{"type":"BODY","text":"Hello"},{"type":"BUTTONS","buttons":[{"type":"URL","text":"Click","url":"https://example.com/{{1}}"}]}]});
+        assert!(!static_template_contract(&dynamic, false));
     }
 }

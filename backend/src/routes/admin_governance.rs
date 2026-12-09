@@ -336,23 +336,47 @@ pub async fn marketing_overview(
     admin: WebAdmin,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
-    let segments:Vec<Value>=sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',s.id,'name',s.name,'members',COUNT(m.contact_id))
+    let sender = state
+        .config
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?;
+    let sender_role = if state
+        .config
+        .secondary_meta_sender()
+        .map_err(AppError::Forbidden)?
+        .is_some()
+    {
+        "secondary"
+    } else {
+        "primary"
+    };
+    let segments: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',s.id,'name',s.name,'members',COUNT(m.contact_id),
+          'ready',COUNT(m.contact_id) FILTER (WHERE c.consent_status='OPTED_IN'
+             AND c.consent_sender_phone_id=$1
+             AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o WHERE o.phone_e164=c.phone_e164)))
          FROM admin_marketing_segments s LEFT JOIN admin_marketing_memberships m ON s.id=m.segment_id
-         GROUP BY s.id ORDER BY s.name LIMIT 100"
-    ).fetch_all(&state.db).await?;
+         LEFT JOIN admin_marketing_contacts c ON c.id=m.contact_id
+         GROUP BY s.id ORDER BY s.name LIMIT 100",
+    )
+    .bind(&sender)
+    .fetch_all(&state.db)
+    .await?;
     let totals: Value = sqlx::query_scalar(
         "SELECT jsonb_build_object('all',COUNT(*),
-          'opted_in',COUNT(*) FILTER (WHERE consent_status='OPTED_IN'),
-          'unverified',COUNT(*) FILTER (WHERE consent_status='UNVERIFIED'),
+          'opted_in',COUNT(*) FILTER (WHERE consent_status='OPTED_IN' AND consent_sender_phone_id=$1),
+          'unverified',COUNT(*) FILTER (WHERE consent_status='UNVERIFIED' OR
+            (consent_status='OPTED_IN' AND (consent_sender_phone_id IS NULL OR consent_sender_phone_id IS DISTINCT FROM $1))),
           'opted_out',COUNT(*) FILTER (WHERE consent_status='OPTED_OUT'))
           FROM admin_marketing_contacts",
     )
+    .bind(&sender)
     .fetch_one(&state.db)
     .await?;
     let campaigns: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',c.id,'name',c.name,'segment',s.name,
-         'template',c.whatsapp_template,'status',c.status)
+         'template',c.whatsapp_template,'status',c.status,'sender_phone_id',c.sender_phone_id,
+         'sender_waba_id',c.sender_waba_id,'sender_locale',c.sender_locale,'has_image',c.image_media_id IS NOT NULL)
          FROM admin_marketing_campaign_drafts c JOIN admin_marketing_segments s ON s.id=c.segment_id
          ORDER BY c.created_at DESC LIMIT 40",
     )
@@ -360,7 +384,7 @@ pub async fn marketing_overview(
     .await?;
     Ok(Json(
         json!({"segments":segments,"contacts":totals,"campaigns":campaigns,
-        "send_enabled":crate::routes::admin_campaign::activation_enabled(),"contact_import_requires_independent_opt_in":false}),
+        "send_enabled":crate::routes::admin_campaign::activation_enabled(),"contact_import_requires_independent_opt_in":true,"sender_phone_id":sender,"sender_role":sender_role,"sender_locale":std::env::var("META_ADMIN_MARKETING_LOCALE").unwrap_or_else(|_| "en_US".into())}),
     ))
 }
 
@@ -462,7 +486,20 @@ pub async fn import_contacts(
     let clean = clean_contacts(&body.contacts)?;
     crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let tx = state.db.begin().await?;
-    import_contacts_in_tx(&admin, body.segment_id, &clean, why, tx, false).await
+    let sender = state
+        .config
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?;
+    import_contacts_in_tx(
+        &admin,
+        body.segment_id,
+        &clean,
+        why,
+        tx,
+        false,
+        sender.as_deref(),
+    )
+    .await
 }
 
 fn clean_contacts(contacts: &[ImportedContact]) -> Result<Vec<(String, String)>, AppError> {
@@ -492,6 +529,7 @@ async fn import_contacts_in_tx(
     why: &str,
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     attested: bool,
+    sender: Option<&str>,
 ) -> Result<Json<Value>, AppError> {
     // Serialize concurrent imports into the same user-created channel, so
     // two simultaneous files cannot jointly bypass the 1000-unique-member cap.
@@ -531,48 +569,26 @@ async fn import_contacts_in_tx(
         ));
     }
     for (phone, name) in clean {
-        // Imported contacts are immediately messageable (OPTED_IN) unless they
-        // have previously opted out (e.g. replied STOP). Never reverse an opt-out.
+        // Import is not sender-specific opt-in. Preserve an existing explicit
+        // grant, but never create one or revive a suppressed recipient.
         let opted_out: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs WHERE phone_e164=$1)",
         )
         .bind(phone)
         .fetch_one(&mut *tx)
         .await?;
-        let initial_status = if opted_out { "OPTED_OUT" } else { "OPTED_IN" };
+        let initial_status = if opted_out { "OPTED_OUT" } else { "UNVERIFIED" };
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO admin_marketing_contacts(
-                phone_e164,display_name,consent_status,source_label,consent_evidence,consent_recorded_at,last_changed_by
-             )
-             VALUES(
-                $1,$2,$4,
-                CASE WHEN $4='OPTED_IN' THEN 'vcf_import' ELSE 'customer_opt_out' END,
-                CASE WHEN $4='OPTED_IN' THEN $5 ELSE 'Previously opted out via STOP' END,
-                CASE WHEN $4='OPTED_IN' THEN NOW() ELSE NULL END,
-                $3
-             )
+                phone_e164,display_name,consent_status,source_label,last_changed_by
+             ) VALUES($1,$2,$4,'vcf_import',$3)
              ON CONFLICT(phone_e164) DO UPDATE SET
                display_name=CASE WHEN EXCLUDED.display_name='' THEN admin_marketing_contacts.display_name
                  ELSE EXCLUDED.display_name END,
-               consent_status=CASE
-                 WHEN admin_marketing_contacts.consent_status='OPTED_OUT' OR EXCLUDED.consent_status='OPTED_OUT' THEN 'OPTED_OUT'
-                 ELSE 'OPTED_IN'
-               END,
-               source_label=CASE
-                 WHEN admin_marketing_contacts.consent_status='OPTED_OUT' OR EXCLUDED.consent_status='OPTED_OUT' THEN admin_marketing_contacts.source_label
-                 WHEN admin_marketing_contacts.consent_status='OPTED_IN' THEN admin_marketing_contacts.source_label
-                 ELSE 'vcf_import'
-               END,
-               consent_evidence=CASE
-                 WHEN admin_marketing_contacts.consent_status='OPTED_OUT' OR EXCLUDED.consent_status='OPTED_OUT' THEN admin_marketing_contacts.consent_evidence
-                 WHEN admin_marketing_contacts.consent_status='OPTED_IN' AND admin_marketing_contacts.consent_evidence IS NOT NULL THEN admin_marketing_contacts.consent_evidence
-                 ELSE $5
-               END,
-               consent_recorded_at=CASE
-                 WHEN admin_marketing_contacts.consent_status='OPTED_OUT' OR EXCLUDED.consent_status='OPTED_OUT' THEN NULL
-                 ELSE COALESCE(admin_marketing_contacts.consent_recorded_at, NOW())
-               END,
-               last_changed_by=$3,
+               consent_status=CASE WHEN EXCLUDED.consent_status='OPTED_OUT' THEN 'OPTED_OUT'
+                 ELSE admin_marketing_contacts.consent_status END,
+               consent_recorded_at=CASE WHEN EXCLUDED.consent_status='OPTED_OUT' THEN NULL
+                 ELSE admin_marketing_contacts.consent_recorded_at END,
                updated_at=NOW()
              RETURNING id",
         )
@@ -580,7 +596,6 @@ async fn import_contacts_in_tx(
         .bind(name)
         .bind(admin.user_id)
         .bind(initial_status)
-        .bind(if attested { "Admin attested recipient permission in broadcast creation submission" } else { "Imported via Admin vCard (.vcf) channel upload" })
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query(
@@ -598,19 +613,20 @@ async fn import_contacts_in_tx(
     )
     .bind(admin.user_id)
     .bind(segment_id.to_string())
-    .bind(json!({"count":clean.len(),"added_unique":new_members,"channel_total":current_members+new_members,"reason":why,"operator_attested":attested,"opt_in_granted":true}))
+    .bind(json!({"count":clean.len(),"added_unique":new_members,"channel_total":current_members+new_members,"reason":why,"operator_attested":attested,"opt_in_granted":false}))
     .execute(&mut *tx)
     .await?;
     let ready: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admin_marketing_memberships m
         JOIN admin_marketing_contacts c ON c.id=m.contact_id WHERE m.segment_id=$1 AND c.consent_status='OPTED_IN'
+        AND c.consent_sender_phone_id=$2
         AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o WHERE o.phone_e164=c.phone_e164)")
-        .bind(segment_id).fetch_one(&mut *tx).await?;
+        .bind(segment_id).bind(sender).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"success":true,"id":segment_id,"processed":clean.len(),"added_unique":new_members,
       "channel_members":current_members+new_members,"channel_limit":1000,"ready":ready,
-      "consent_status":"OPTED_IN",
-      "message":"Contacts imported. STOP opt-outs remain blocked."}),
+      "consent_status":"UNVERIFIED",
+      "message":"Contacts imported. Existing sender-specific consent is preserved; new contacts require opt-in."}),
     ))
 }
 
@@ -660,7 +676,11 @@ pub async fn create_broadcast(
     .bind(json!({"name":name,"reason":why,"atomic_import":true}))
     .execute(&mut *tx)
     .await?;
-    import_contacts_in_tx(&admin, id, &clean, why, tx, true).await
+    let sender = state
+        .config
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?;
+    import_contacts_in_tx(&admin, id, &clean, why, tx, true, sender.as_deref()).await
 }
 
 #[derive(Deserialize)]
@@ -670,6 +690,7 @@ pub struct CampaignDraft {
     name: String,
     template: String,
     reason: String,
+    image_media_id: Option<String>,
 }
 pub async fn create_campaign_draft(
     State(state): State<AppState>,
@@ -681,6 +702,12 @@ pub async fn create_campaign_draft(
     let why = reason(&body.reason)?;
     let name = label(&body.name, 120)?;
     let template = label(&body.template, 120)?;
+    let image_id = body.image_media_id.as_deref();
+    if image_id
+        .is_some_and(|id| id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(AppError::BadRequest("Invalid Meta image media ID".into()));
+    }
     if !template
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
@@ -692,13 +719,14 @@ pub async fn create_campaign_draft(
     crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let mut tx = state.db.begin().await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO admin_marketing_campaign_drafts(segment_id,name,whatsapp_template,created_by)
-         VALUES($1,$2,$3,$4) RETURNING id",
+        "INSERT INTO admin_marketing_campaign_drafts(segment_id,name,whatsapp_template,created_by,image_media_id)
+         VALUES($1,$2,$3,$4,$5) RETURNING id",
     )
     .bind(body.segment_id)
     .bind(name)
     .bind(template)
     .bind(admin.user_id)
+    .bind(image_id)
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
@@ -708,7 +736,7 @@ pub async fn create_campaign_draft(
     .bind(admin.user_id)
     .bind(id.to_string())
     .bind(
-        json!({"segment_id":body.segment_id,"template":template,"reason":why,"send_enabled":false}),
+        json!({"segment_id":body.segment_id,"template":template,"reason":why,"send_enabled":false,"has_image":image_id.is_some()}),
     )
     .execute(&mut *tx)
     .await?;

@@ -53,6 +53,10 @@ pub async fn activate_on_dispatch_in_tx(
 }
 
 pub async fn tick(state: &AppState) -> Result<usize, AppError> {
+    let sender = state
+        .config
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?;
     // Keep pending marketing visible when Meta approval/configuration is absent.
     if std::env::var("META_MARKETING_TEMPLATE_NAME")
         .ok()
@@ -64,12 +68,25 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
             .as_deref()
             .unwrap_or("")
             .is_empty()
-        || state
-            .config
-            .meta_whatsapp_phone_number_id
-            .as_deref()
-            .unwrap_or("")
-            .is_empty()
+        || sender.as_deref().unwrap_or("").is_empty()
+    {
+        return Ok(0);
+    }
+    let secondary = state
+        .config
+        .secondary_meta_sender()
+        .map_err(AppError::Forbidden)?
+        .is_some();
+    let Some(sender_id) = sender.as_deref() else {
+        return Ok(0);
+    };
+    let template = std::env::var("META_MARKETING_TEMPLATE_NAME").unwrap_or_default();
+    let locale = std::env::var("META_MARKETING_TEMPLATE_LOCALE").unwrap_or_else(|_| "en_US".into());
+    // No dispatch marketing is reserved until the actual WABA and static
+    // payload contract are verified. A failed lookup is not a send attempt.
+    if super::whatsapp_service::require_approved_template(state, &template, &locale, "MARKETING")
+        .await
+        .is_err()
     {
         return Ok(0);
     }
@@ -116,14 +133,20 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
     // record whenever Utility or marketing approval has not yet succeeded.
     let rows = sqlx::query(
         "UPDATE dispatch_whatsapp_marketing_events m
-         SET status='sending',attempts=attempts+1,attempted_at=NOW(),updated_at=NOW()
+         SET status='sending',sender_phone_id=$1,attempts=attempts+1,attempted_at=NOW(),updated_at=NOW()
          WHERE m.order_id IN (
              SELECT q.order_id FROM dispatch_whatsapp_marketing_events q
              JOIN dispatch_whatsapp_plant_settings prefs ON prefs.plant_id=q.plant_id
              JOIN dispatch_whatsapp_contacts c ON c.order_id=q.order_id
              JOIN order_loads l ON l.order_id=q.order_id
              JOIN dispatch_whatsapp_events utility ON utility.load_id=l.id
-             WHERE q.status='pending'
+             WHERE q.status='pending' AND q.attempts=0
+               AND (q.sender_phone_id IS NULL OR q.sender_phone_id=$1)
+               AND (NOT $2 OR EXISTS(
+                    SELECT 1 FROM admin_marketing_contacts crm
+                    WHERE crm.phone_e164=c.phone_e164 AND crm.consent_status='OPTED_IN'
+                      AND crm.consent_sender_phone_id=$1 AND crm.consent_recorded_at IS NOT NULL
+               ))
                AND prefs.enabled AND prefs.marketing_enabled
                AND c.opted_in AND c.marketing_opted_in
                AND c.marketing_consent_recorded_at IS NOT NULL
@@ -140,13 +163,15 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
          )
          RETURNING m.order_id,m.plant_id",
     )
+    .bind(sender_id)
+    .bind(secondary)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
 
     let service = WhatsAppService::new(
         state.config.meta_whatsapp_token.clone(),
-        state.config.meta_whatsapp_phone_number_id.clone(),
+        sender.clone(),
         state.config.meta_graph_api_version.clone(),
     );
     for row in &rows {
@@ -159,6 +184,11 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
                ON p.plant_id=$2
              WHERE c.order_id=$1 AND c.opted_in AND c.marketing_opted_in
                AND c.marketing_consent_recorded_at IS NOT NULL
+               AND (NOT $4 OR EXISTS(
+                    SELECT 1 FROM admin_marketing_contacts crm
+                    WHERE crm.phone_e164=c.phone_e164 AND crm.consent_status='OPTED_IN'
+                      AND crm.consent_sender_phone_id=$3 AND crm.consent_recorded_at IS NOT NULL
+               ))
                AND p.enabled AND p.marketing_enabled
                AND NOT EXISTS (SELECT 1 FROM whatsapp_marketing_opt_outs o
                                WHERE o.phone_e164=c.phone_e164)
@@ -172,6 +202,8 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         )
         .bind(order_id)
         .bind(plant_id)
+        .bind(sender_id)
+        .bind(secondary)
         .fetch_optional(&state.db)
         .await?;
 
@@ -249,6 +281,11 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
                  WHERE c.order_id=$1 AND c.phone_e164=$3
                    AND c.opted_in AND c.marketing_opted_in
                    AND c.marketing_consent_recorded_at IS NOT NULL
+                   AND (NOT $5 OR EXISTS(
+                        SELECT 1 FROM admin_marketing_contacts crm
+                        WHERE crm.phone_e164=c.phone_e164 AND crm.consent_status='OPTED_IN'
+                          AND crm.consent_sender_phone_id=$4 AND crm.consent_recorded_at IS NOT NULL
+                   ))
                    AND p.enabled AND p.marketing_enabled
                    AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o
                                   WHERE o.phone_e164=c.phone_e164))",
@@ -256,6 +293,8 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         .bind(order_id)
         .bind(plant_id)
         .bind(&phone)
+        .bind(sender_id)
+        .bind(secondary)
         .fetch_one(&state.db)
         .await?;
         if !permitted {
@@ -306,6 +345,7 @@ pub async fn mark_provider_status(
     state: &AppState,
     provider_id: &str,
     status: &str,
+    sender_id: &str,
 ) -> Result<(), AppError> {
     if !matches!(status, "sent" | "delivered" | "read" | "failed") || provider_id.len() > 200 {
         return Ok(());
@@ -317,6 +357,7 @@ pub async fn mark_provider_status(
              delivered_at=CASE WHEN $2 IN ('delivered','read')
                 THEN COALESCE(delivered_at,NOW()) ELSE delivered_at END
          WHERE provider_message_id=$1
+           AND (sender_phone_id=$3 OR (sender_phone_id IS NULL AND $4))
            AND status IN ('accepted','sent','delivered','read','failed')
            AND (
                ($2='sent' AND status='accepted')
@@ -328,6 +369,8 @@ pub async fn mark_provider_status(
     )
     .bind(provider_id)
     .bind(status)
+    .bind(sender_id)
+    .bind(state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender_id))
     .fetch_optional(&state.db)
     .await?;
     if let Some((plant_id, order_id)) = changed {

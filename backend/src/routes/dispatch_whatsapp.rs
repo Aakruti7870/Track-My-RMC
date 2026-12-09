@@ -667,24 +667,32 @@ async fn process_verified_inbound(
     Ok(())
 }
 
-async fn fanout_provider_status(state: &AppState, id: &str, status: &str) {
-    if let Err(err) = dispatch_whatsapp::mark_provider_status(state, id, status).await {
-        tracing::warn!(error = ?err, "dispatch_whatsapp status update failed");
+async fn fanout_provider_status(state: &AppState, sender_id: &str, id: &str, status: &str) {
+    // Only the primary sender can produce operational Utility/owner events.
+    if state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender_id) {
+        if let Err(err) = dispatch_whatsapp::mark_provider_status(state, id, status).await {
+            tracing::warn!(error = ?err, "dispatch_whatsapp status update failed");
+        }
+        if let Err(err) =
+            crate::services::plant_owner_alert::mark_provider_status(state, id, status).await
+        {
+            tracing::warn!(error = ?err, "plant_owner_alert status update failed");
+        }
     }
     if let Err(err) =
-        crate::services::dispatch_marketing::mark_provider_status(state, id, status).await
+        crate::services::dispatch_marketing::mark_provider_status(state, id, status, sender_id)
+            .await
     {
         tracing::warn!(error = ?err, "dispatch_marketing status update failed");
     }
     if let Err(err) =
-        crate::services::plant_owner_alert::mark_provider_status(state, id, status).await
+        crate::routes::admin_whatsapp::mark_verified_status(state, id, status, sender_id).await
     {
-        tracing::warn!(error = ?err, "plant_owner_alert status update failed");
-    }
-    if let Err(err) = crate::routes::admin_whatsapp::mark_verified_status(state, id, status).await {
         tracing::warn!(error = ?err, "admin_whatsapp status update failed");
     }
-    if let Err(err) = crate::routes::admin_campaign::mark_provider_status(state, id, status).await {
+    if let Err(err) =
+        crate::routes::admin_campaign::mark_provider_status(state, id, status, sender_id).await
+    {
         tracing::warn!(error = ?err, "admin_campaign status update failed");
     }
 }
@@ -720,42 +728,41 @@ pub async fn receive_meta_webhook(
         return Ok(StatusCode::OK);
     }
     for entry in data["entry"].as_array().into_iter().flatten() {
-        if state
-            .config
-            .meta_whatsapp_waba_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            != entry["id"].as_str()
-            || entry["id"].as_str().is_none()
-        {
+        let Some(waba_id) = entry["id"].as_str() else {
             continue;
-        }
+        };
         for change in entry["changes"].as_array().into_iter().flatten() {
             if change["field"] != "messages" {
                 continue;
             }
             // Ignore status and inbound events for any unrelated sending number.
-            let sender_id = change["value"]["metadata"]["phone_number_id"].as_str();
-            if sender_id.is_none()
-                || sender_id != state.config.meta_whatsapp_phone_number_id.as_deref()
+            let Some(sender_id) = change["value"]["metadata"]["phone_number_id"].as_str() else {
+                continue;
+            };
+            if !state
+                .config
+                .matches_meta_sender(waba_id, sender_id)
+                .map_err(AppError::Forbidden)?
             {
                 continue;
             }
             for inbound in change["value"]["messages"].as_array().into_iter().flatten() {
-                process_verified_inbound(&state, sender_id.unwrap_or_default(), inbound).await?;
+                process_verified_inbound(&state, sender_id, inbound).await?;
             }
             for notification in change["value"]["statuses"].as_array().into_iter().flatten() {
                 if let (Some(id), Some(status)) =
                     (notification["id"].as_str(), notification["status"].as_str())
                 {
-                    fanout_provider_status(&state, id, status).await;
-                    crate::services::plant_owner_welcome::mark_whatsapp_status(
-                        &state,
-                        id,
-                        status,
-                        notification["biz_opaque_callback_data"].as_str(),
-                    )
-                    .await?;
+                    fanout_provider_status(&state, sender_id, id, status).await;
+                    if state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender_id) {
+                        crate::services::plant_owner_welcome::mark_whatsapp_status(
+                            &state,
+                            id,
+                            status,
+                            notification["biz_opaque_callback_data"].as_str(),
+                        )
+                        .await?;
+                    }
                 }
             }
         }

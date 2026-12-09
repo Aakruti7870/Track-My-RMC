@@ -553,6 +553,22 @@ DISPATCH_WHATSAPP_ENABLED="$(read_provider_flag DISPATCH_WHATSAPP_ENABLED)"
 DISPATCH_WHATSAPP_MARKETING_ENABLED="$(read_provider_flag DISPATCH_WHATSAPP_MARKETING_ENABLED)"
 ADMIN_MARKETING_SEND_ENABLED="$(read_provider_flag ADMIN_MARKETING_SEND_ENABLED)"
 ADMIN_WHATSAPP_REPLIES_ENABLED="$(read_provider_flag ADMIN_WHATSAPP_REPLIES_ENABLED)"
+META_SECONDARY_SENDER_ENABLED="$(read_provider_flag META_SECONDARY_SENDER_ENABLED)"
+META_SECONDARY_WABA_ID="$(printf '%s' "$APP_JSON" | jq -er '(.META_SECONDARY_WABA_ID // "") | if type == "string" then . else error("Invalid secondary WABA ID") end')"
+META_SECONDARY_PHONE_NUMBER_ID="$(printf '%s' "$APP_JSON" | jq -er '(.META_SECONDARY_PHONE_NUMBER_ID // "") | if type == "string" then . else error("Invalid secondary phone ID") end')"
+for id in "$META_SECONDARY_WABA_ID" "$META_SECONDARY_PHONE_NUMBER_ID"; do
+  [[ -z "$id" || "$id" =~ ^[0-9]{1,32}$ ]] || {
+    echo "Invalid secondary Meta sender ID" >&2; exit 1;
+  }
+done
+if [[ "$META_SECONDARY_SENDER_ENABLED" == "true" ]]; then
+  [[ -n "$META_TOKEN" && "$META_PHONE" =~ ^[0-9]{1,32}$ && "$META_WABA" =~ ^[0-9]{1,32}$ && -n "$META_SECONDARY_WABA_ID" && -n "$META_SECONDARY_PHONE_NUMBER_ID" ]] || {
+    echo "Both Meta sender pairs and shared token required" >&2; exit 1;
+  }
+  [[ "$(printf '%s\n' "$META_PHONE" "$META_WABA" "$META_SECONDARY_WABA_ID" "$META_SECONDARY_PHONE_NUMBER_ID" | sort -u | wc -l)" -eq 4 ]] || {
+    echo "Meta WABA and phone IDs must be distinct" >&2; exit 1;
+  }
+fi
 META_APP_SECRET="$(printf '%s' "$APP_JSON" | jq -r '.META_APP_SECRET // empty')"
 META_WEBHOOK_VERIFY_TOKEN="$(printf '%s' "$APP_JSON" | jq -r '.META_WEBHOOK_VERIFY_TOKEN // empty')"
 META_OTP_TEMPLATE_NAME="$(printf '%s' "$APP_JSON" | jq -er '(.META_OTP_TEMPLATE_NAME // "") | if type == "string" then . else error("Invalid OTP template name") end')"
@@ -705,6 +721,9 @@ OTP_MAX_ATTEMPTS=5
 META_WHATSAPP_TOKEN=$META_TOKEN
 META_PHONE_NUMBER_ID=$META_PHONE
 META_WABA_ID=$META_WABA
+META_SECONDARY_SENDER_ENABLED=$META_SECONDARY_SENDER_ENABLED
+META_SECONDARY_WABA_ID=$META_SECONDARY_WABA_ID
+META_SECONDARY_PHONE_NUMBER_ID=$META_SECONDARY_PHONE_NUMBER_ID
 META_GRAPH_API_VERSION=$META_GRAPH_API_VERSION
 META_OTP_TEMPLATE_NAME=$META_OTP_TEMPLATE_NAME
 META_APP_SECRET=$META_APP_SECRET

@@ -2,10 +2,14 @@
 //! Inbound messages are stored only after the existing HMAC/WABA verification.
 //! Free-form replies are manual, 24-hour-window only, and never blindly retried;
 //! expired windows can be reopened via approved Meta Template Messages.
+use crate::services::whatsapp_service::{
+    require_template_contract, static_template_payload, supports_template_contract,
+    TemplateContract,
+};
 use crate::{auth::control_center::WebAdmin, error::AppError, state::AppState};
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -77,13 +81,91 @@ fn meta_media_lookup_url(version: &str, media_id: &str) -> Result<reqwest::Url, 
     Ok(url)
 }
 
-fn configured_sender(state: &AppState) -> Result<&str, AppError> {
+pub(crate) async fn verify_invitation_image(
+    state: &AppState,
+    sender: &str,
+    media_id: &str,
+) -> Result<(), AppError> {
+    if media_id.is_empty() || media_id.len() > 32 || !media_id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AppError::BadRequest(
+            "Enter a Meta-uploaded image media ID".into(),
+        ));
+    }
+    let url = meta_media_lookup_url(&state.config.meta_graph_api_version, media_id)?;
+    let token = state
+        .config
+        .meta_whatsapp_token
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Forbidden("Meta sender token unavailable".into()))?;
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|_| AppError::InternalError("HTTP client unavailable".into()))?;
+    let response = client
+        .get(url)
+        .query(&[("phone_number_id", sender)])
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| AppError::Forbidden("Meta image verification unavailable".into()))?;
+    if !response.status().is_success() {
+        return Err(AppError::Forbidden(
+            "Image is unavailable for the selected sender".into(),
+        ));
+    }
+    let data: Value = response
+        .json()
+        .await
+        .map_err(|_| AppError::Forbidden("Invalid Meta image metadata".into()))?;
+    let size = data["file_size"]
+        .as_u64()
+        .or_else(|| data["file_size"].as_str()?.parse().ok());
+    if data["id"].as_str() != Some(media_id)
+        || !matches!(data["mime_type"].as_str(), Some("image/jpeg" | "image/png"))
+        || size.is_none_or(|n| n == 0 || n > 5 * 1024 * 1024)
+    {
+        return Err(AppError::Forbidden(
+            "Expected a verified JPEG or PNG image up to 5 MB".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn configured_sender(state: &AppState) -> Result<String, AppError> {
     state
         .config
-        .meta_whatsapp_phone_number_id
-        .as_deref()
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?
         .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
         .ok_or_else(|| AppError::BadRequest("Meta sender is not configured".into()))
+}
+
+#[derive(Deserialize)]
+pub struct SenderQuery {
+    sender: Option<String>,
+}
+
+fn selected_sender(state: &AppState, query: &SenderQuery) -> Result<String, AppError> {
+    let sender = match query.sender.as_deref() {
+        None => return configured_sender(state),
+        Some("primary") => state.config.meta_whatsapp_phone_number_id.clone(),
+        Some("secondary") => state
+            .config
+            .secondary_meta_sender()
+            .map_err(AppError::Forbidden)?
+            .map(|sender| sender.phone_id),
+        _ => {
+            return Err(AppError::BadRequest(
+                "Invalid WhatsApp sender selection".into(),
+            ))
+        }
+    };
+    sender
+        .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+        .ok_or_else(|| AppError::BadRequest("Selected WhatsApp sender is not configured".into()))
 }
 
 fn valid_phone(value: &str) -> bool {
@@ -372,7 +454,15 @@ pub(crate) async fn ingest_verified_message(
     recipient_id: &str,
     message: &Value,
 ) -> Result<bool, AppError> {
-    if configured_sender(state)? != recipient_id {
+    // The signed webhook has already verified the WABA/phone pair. Preserve
+    // inbound messages and global STOP from either configured sender.
+    let secondary = state
+        .config
+        .secondary_meta_sender()
+        .map_err(AppError::Forbidden)?;
+    if state.config.meta_whatsapp_phone_number_id.as_deref() != Some(recipient_id)
+        && !secondary.is_some_and(|sender| sender.phone_id == recipient_id)
+    {
         return Ok(false);
     }
     let Some(id) = message["id"].as_str().filter(|s| valid_message_id(s)) else {
@@ -416,7 +506,18 @@ pub async fn mark_verified_status(
     state: &AppState,
     provider_id: &str,
     status: &str,
+    sender_id: &str,
 ) -> Result<(), AppError> {
+    reconcile_inbox_status(&state.db, provider_id, status, sender_id).await?;
+    Ok(())
+}
+
+async fn reconcile_inbox_status(
+    db: &sqlx::PgPool,
+    provider_id: &str,
+    status: &str,
+    sender_id: &str,
+) -> Result<(), sqlx::Error> {
     if !valid_message_id(provider_id) || !matches!(status, "sent" | "delivered" | "read" | "failed")
     {
         return Ok(());
@@ -424,25 +525,30 @@ pub async fn mark_verified_status(
     // Late out-of-order callbacks cannot downgrade delivered/read states.
     sqlx::query(
         "UPDATE admin_whatsapp_messages SET status=$2
-         WHERE provider_message_id=$1 AND direction='OUT'
-           AND (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
-                WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
-           < (CASE $2 WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
-                WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
-           AND (status NOT IN ('delivered','read') OR $2 NOT IN ('failed'))",
+         WHERE provider_message_id=$1 AND direction='OUT' AND sender_phone_id=$3
+           AND (
+               (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
+                    WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
+               < (CASE $2 WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
+                    WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
+               OR ($2='failed' AND status IN ('accepted','sent','uncertain'))
+           )
+           AND (status NOT IN ('delivered','read') OR $2 <> 'failed')",
     )
     .bind(provider_id)
     .bind(status)
-    .execute(&state.db)
+    .bind(sender_id)
+    .execute(db)
     .await?;
     Ok(())
 }
 pub async fn stats(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
-    let sender = configured_sender(&state)?;
+    let sender = selected_sender(&state, &query)?;
     let counts: Value = sqlx::query_scalar(
         "SELECT jsonb_build_object(
           'conversations',COUNT(DISTINCT customer_phone),
@@ -450,7 +556,7 @@ pub async fn stats(
           'incoming_today',COUNT(*) FILTER (WHERE direction='IN' AND received_at>=NOW()-INTERVAL '1 day'))
          FROM admin_whatsapp_messages WHERE sender_phone_id=$1",
     )
-    .bind(sender)
+    .bind(&sender)
     .fetch_one(&state.db)
     .await?;
     let replies_enabled = std::env::var("ADMIN_WHATSAPP_REPLIES_ENABLED")
@@ -459,15 +565,17 @@ pub async fn stats(
         == Some("true");
     Ok(Json(json!({
         "counts": counts,
-        "replies_enabled": replies_enabled
+        "replies_enabled": replies_enabled,
+        "secondary_sender_enabled": state.config.secondary_meta_sender().map_err(AppError::Forbidden)?.is_some()
     })))
 }
 pub async fn chats(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
-    let sender = configured_sender(&state)?;
+    let sender = selected_sender(&state, &query)?;
     let threads: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('phone',c.customer_phone,
            'latest_body',c.body,'latest_kind',c.kind,'latest_at',c.received_at,
@@ -483,7 +591,7 @@ pub async fn chats(
             ORDER BY sender_phone_id,customer_phone,received_at DESC,id DESC) c
          ORDER BY c.received_at DESC LIMIT 100",
     )
-    .bind(sender)
+    .bind(&sender)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(json!({"threads":threads})))
@@ -491,13 +599,14 @@ pub async fn chats(
 pub async fn messages(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
     Path(phone): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
     if !valid_phone(&phone) {
         return Err(AppError::BadRequest("Invalid WhatsApp phone".into()));
     }
-    let sender = configured_sender(&state)?;
+    let sender = selected_sender(&state, &query)?;
     let items: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object(
            'id',m.id,'direction',m.direction,'kind',m.kind,'body',m.body,
@@ -510,7 +619,7 @@ pub async fn messages(
            ORDER BY received_at DESC,id DESC LIMIT 100) m
          ORDER BY m.received_at,m.id",
     )
-    .bind(sender)
+    .bind(&sender)
     .bind(&phone)
     .fetch_all(&state.db)
     .await?;
@@ -520,7 +629,7 @@ pub async fn messages(
             AND received_at > NOW()-INTERVAL '24 hours'
             AND received_at <= NOW()+INTERVAL '5 minutes')",
     )
-    .bind(sender)
+    .bind(&sender)
     .bind(&phone)
     .fetch_one(&state.db)
     .await?;
@@ -530,6 +639,7 @@ pub async fn messages(
         == Some("true");
     Ok(Json(json!({
         "phone": phone,
+        "sender_phone_id": sender,
         "messages": items,
         "within_customer_service_window": can_reply,
         "replies_enabled": replies_enabled
@@ -538,18 +648,19 @@ pub async fn messages(
 pub async fn mark_read(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
     Path(phone): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
     if !valid_phone(&phone) {
         return Err(AppError::BadRequest("Invalid WhatsApp phone".into()));
     }
-    let sender = configured_sender(&state)?;
+    let sender = selected_sender(&state, &query)?;
     sqlx::query(
         "UPDATE admin_whatsapp_messages SET read_at=NOW()
         WHERE sender_phone_id=$1 AND customer_phone=$2 AND direction='IN' AND read_at IS NULL",
     )
-    .bind(sender)
+    .bind(&sender)
     .bind(phone)
     .execute(&state.db)
     .await?;
@@ -566,6 +677,7 @@ pub async fn reply(
     admin: WebAdmin,
     headers: HeaderMap,
     Path(phone): Path<String>,
+    Query(query): Query<SenderQuery>,
     Json(body): Json<Reply>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
@@ -587,8 +699,7 @@ pub async fn reply(
             "Reply must be 1–1000 characters".into(),
         ));
     }
-    let sender = configured_sender(&state)?;
-    let sender = sender.to_string();
+    let sender = selected_sender(&state, &query)?;
     let token = state
         .config
         .meta_whatsapp_token
@@ -612,11 +723,15 @@ pub async fn reply(
             "Customer service window closed: send an approved template message to reopen".into(),
         ));
     }
-    let already: Option<String> =
-        sqlx::query_scalar("SELECT status FROM admin_whatsapp_messages WHERE request_id=$1")
-            .bind(body.request_id)
-            .fetch_optional(&state.db)
-            .await?;
+    let already: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM admin_whatsapp_messages
+         WHERE request_id=$1 AND sender_phone_id=$2 AND customer_phone=$3 AND direction='OUT'",
+    )
+    .bind(body.request_id)
+    .bind(&sender)
+    .bind(&phone)
+    .fetch_optional(&state.db)
+    .await?;
     if let Some(status) = already {
         return Ok(Json(json!({"status":status,"repeated_request":true})));
     }
@@ -638,7 +753,7 @@ pub async fn reply(
     }
     let url = meta_graph_endpoint(&state.config.meta_graph_api_version, &sender, "messages")?;
     // Reserve before I/O: unknown provider result must never be automatically sent again.
-    sqlx::query(
+    let reserved = sqlx::query(
         "INSERT INTO admin_whatsapp_messages
            (sender_phone_id,customer_phone,direction,kind,body,status,operator_id,request_id)
          VALUES($1,$2,'OUT','text',$3,'uncertain',$4,$5)
@@ -651,6 +766,11 @@ pub async fn reply(
     .bind(body.request_id)
     .execute(&state.db)
     .await?;
+    if reserved.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "Reply request already reserved; refresh conversation".into(),
+        ));
+    }
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -706,6 +826,7 @@ pub async fn reply(
 pub async fn media_proxy(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
     Path(media_id): Path<String>,
 ) -> Result<Response, AppError> {
     admin.require("support.manage")?;
@@ -715,7 +836,21 @@ pub async fn media_proxy(
         .as_deref()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Forbidden("Meta sender token unavailable".into()))?;
+    let sender = selected_sender(&state, &query)?;
     let info_url = meta_media_lookup_url(&state.config.meta_graph_api_version, &media_id)?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM admin_whatsapp_messages
+         WHERE media_id=$1 AND sender_phone_id=$2 AND direction='IN')",
+    )
+    .bind(&media_id)
+    .bind(&sender)
+    .fetch_one(&state.db)
+    .await?;
+    if !exists {
+        return Err(AppError::NotFound(
+            "Media not recorded for selected sender".into(),
+        ));
+    }
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -724,6 +859,7 @@ pub async fn media_proxy(
         .map_err(|_| AppError::InternalError("HTTP client unavailable".into()))?;
     let info_resp = client
         .get(info_url)
+        .query(&[("phone_number_id", sender.as_str())])
         .bearer_auth(token)
         .send()
         .await
@@ -792,6 +928,7 @@ pub async fn media_proxy(
 pub async fn list_approved_templates(
     State(state): State<AppState>,
     admin: WebAdmin,
+    Query(query): Query<SenderQuery>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
     let token = state
@@ -800,15 +937,20 @@ pub async fn list_approved_templates(
         .as_deref()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Forbidden("Meta token unavailable".into()))?;
-    let waba = state
-        .config
-        .meta_whatsapp_waba_id
-        .as_deref()
-        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-        .ok_or_else(|| AppError::Forbidden("Meta WABA ID not configured".into()))?;
+    let sender = selected_sender(&state, &query)?;
+    let waba = if state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender.as_str()) {
+        state.config.meta_whatsapp_waba_id.clone()
+    } else {
+        state
+            .config
+            .crm_meta_waba_id()
+            .map_err(AppError::Forbidden)?
+    }
+    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    .ok_or_else(|| AppError::Forbidden("Meta WABA ID not configured".into()))?;
     let url = meta_graph_endpoint(
         &state.config.meta_graph_api_version,
-        waba,
+        &waba,
         "message_templates",
     )?;
     let client = reqwest::Client::builder()
@@ -824,7 +966,7 @@ pub async fn list_approved_templates(
     // Bound pagination and fail explicitly instead of returning an incomplete approved list.
     for _ in 0..40 {
         let mut request = client.get(url.clone()).bearer_auth(token).query(&[
-            ("fields", "name,status,category,language"),
+            ("fields", "name,status,category,language,components"),
             ("status", "APPROVED"),
             ("limit", "50"),
         ]);
@@ -851,12 +993,22 @@ pub async fn list_approved_templates(
             items
                 .iter()
                 .filter(|item| item["status"].as_str() == Some("APPROVED"))
-                .map(|item| {
-                    json!({
+                .filter_map(|item| {
+                    let category = item["category"].as_str()?;
+                    if !matches!(category, "MARKETING" | "UTILITY") {
+                        return None;
+                    }
+                    let image = category == "MARKETING"
+                        && supports_template_contract(item, TemplateContract::StaticImage);
+                    if !image && !supports_template_contract(item, TemplateContract::StaticText) {
+                        return None;
+                    }
+                    Some(json!({
                         "name": item["name"],
                         "language": item["language"],
-                        "category": item["category"]
-                    })
+                        "category": category,
+                        "image_required": image
+                    }))
                 }),
         );
         if data["paging"]["next"].is_null() {
@@ -883,6 +1035,9 @@ pub async fn list_approved_templates(
 pub struct ReopenTemplateRequest {
     pub template_name: String,
     pub language_code: String,
+    pub category: Option<String>,
+    pub image_media_id: Option<String>,
+    pub expected_sender_phone_id: Option<String>,
     #[serde(default)]
     pub body_params: Vec<String>,
     pub request_id: Uuid,
@@ -895,6 +1050,7 @@ pub async fn reopen_template(
     admin: WebAdmin,
     headers: HeaderMap,
     Path(phone): Path<String>,
+    Query(query): Query<SenderQuery>,
     Json(body): Json<ReopenTemplateRequest>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
@@ -932,24 +1088,97 @@ pub async fn reopen_template(
             "Invalid template language code".into(),
         ));
     }
-    if body.body_params.len() > 10 {
+    if !body.body_params.is_empty() {
         return Err(AppError::BadRequest(
-            "At most 10 template parameters are supported".into(),
+            "Only verified static templates are supported for inbox reopening".into(),
         ));
     }
-    let sender = configured_sender(&state)?.to_string();
+    let sender = selected_sender(&state, &query)?;
+    if body.expected_sender_phone_id.as_deref() != Some(sender.as_str()) {
+        return Err(AppError::Conflict(
+            "Sender changed or was not confirmed; refresh the conversation".into(),
+        ));
+    }
+    let primary = state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender.as_str());
+    let category = body.category.as_deref().unwrap_or("MARKETING");
+    if !matches!(category, "MARKETING" | "UTILITY") || (!primary && category == "UTILITY") {
+        return Err(AppError::Forbidden(
+            "Utility templates must use the primary sender".into(),
+        ));
+    }
+    if category == "MARKETING" && !crate::routes::admin_campaign::activation_enabled() {
+        return Err(AppError::Forbidden(
+            "Marketing sends are not activated for this release".into(),
+        ));
+    }
+    let waba = if primary {
+        state.config.meta_whatsapp_waba_id.clone()
+    } else {
+        state
+            .config
+            .crm_meta_waba_id()
+            .map_err(AppError::Forbidden)?
+    }
+    .ok_or_else(|| AppError::Forbidden("Meta WABA ID not configured".into()))?;
+    let image_id = body.image_media_id.as_deref();
+    if image_id.is_some() && category != "MARKETING" {
+        return Err(AppError::BadRequest(
+            "Image invitations require a Marketing template".into(),
+        ));
+    }
+    let contract = if image_id.is_some() {
+        TemplateContract::StaticImage
+    } else {
+        TemplateContract::StaticText
+    };
+    crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    require_template_contract(&state, &waba, tpl_name, lang, category, contract).await?;
+    if let Some(id) = image_id {
+        verify_invitation_image(&state, &sender, id).await?;
+    }
+    let permitted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM admin_whatsapp_messages
+           WHERE sender_phone_id=$1 AND customer_phone=$2 AND direction='IN')
+         AND NOT EXISTS(SELECT 1 FROM admin_whatsapp_messages
+           WHERE sender_phone_id=$1 AND customer_phone=$2 AND direction='IN'
+             AND received_at>NOW()-INTERVAL '24 hours' AND received_at<=NOW()+INTERVAL '5 minutes')
+         AND (CASE WHEN $3='MARKETING' THEN EXISTS(
+             SELECT 1 FROM admin_marketing_contacts c
+             WHERE c.phone_e164='+'||$2 AND c.consent_status='OPTED_IN'
+               AND c.consent_sender_phone_id=$1 AND c.consent_recorded_at IS NOT NULL
+               AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o WHERE o.phone_e164=c.phone_e164))
+           ELSE EXISTS(SELECT 1 FROM dispatch_whatsapp_contacts c
+             JOIN orders o ON o.id=c.order_id
+             WHERE c.phone_e164='+'||$2 AND c.opted_in
+               AND o.delivery_date>=CURRENT_DATE-1 AND o.delivery_date<=CURRENT_DATE+1)
+           END)",
+    )
+    .bind(&sender)
+    .bind(&phone)
+    .bind(category)
+    .fetch_one(&state.db)
+    .await?;
+    if !permitted {
+        return Err(AppError::Forbidden(
+            "Reopen requires an expired inbound thread and current consent for this sender/category"
+                .into(),
+        ));
+    }
     let token = state
         .config
         .meta_whatsapp_token
         .as_deref()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Forbidden("Meta sender token unavailable".into()))?;
-    crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
-    let already: Option<String> =
-        sqlx::query_scalar("SELECT status FROM admin_whatsapp_messages WHERE request_id=$1")
-            .bind(body.request_id)
-            .fetch_optional(&state.db)
-            .await?;
+    let already: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM admin_whatsapp_messages
+         WHERE request_id=$1 AND sender_phone_id=$2 AND customer_phone=$3 AND direction='OUT'",
+    )
+    .bind(body.request_id)
+    .bind(&sender)
+    .bind(&phone)
+    .fetch_optional(&state.db)
+    .await?;
     if let Some(status) = already {
         return Ok(Json(json!({"status":status,"repeated_request":true})));
     }
@@ -971,7 +1200,7 @@ pub async fn reopen_template(
     }
     let url = meta_graph_endpoint(&state.config.meta_graph_api_version, &sender, "messages")?;
     let summary = format!("[Template reopen: {tpl_name} ({lang})]");
-    sqlx::query(
+    let reserved = sqlx::query(
         "INSERT INTO admin_whatsapp_messages
            (sender_phone_id,customer_phone,direction,kind,body,status,operator_id,request_id)
          VALUES($1,$2,'OUT','template',$3,'uncertain',$4,$5)
@@ -985,21 +1214,12 @@ pub async fn reopen_template(
     .execute(&state.db)
     .await?;
 
-    let mut template_obj = json!({
-        "name": tpl_name,
-        "language": { "code": lang }
-    });
-    if !body.body_params.is_empty() {
-        let params: Vec<Value> = body
-            .body_params
-            .iter()
-            .map(|p| json!({ "type": "text", "text": safe_short(p.trim(), 200) }))
-            .collect();
-        template_obj["components"] = json!([{
-            "type": "body",
-            "parameters": params
-        }]);
+    if reserved.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "Template request already reserved; refresh conversation".into(),
+        ));
     }
+    let template_obj = static_template_payload(tpl_name, lang, image_id);
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -1047,7 +1267,7 @@ pub async fn reopen_template(
     )
     .bind(admin.user_id)
     .bind(body.request_id.to_string())
-    .bind(json!({"status":status,"template":tpl_name,"language":lang}))
+    .bind(json!({"status":status,"template":tpl_name,"language":lang,"sender_phone_id":sender,"category":category,"has_image":image_id.is_some()}))
     .execute(&state.db)
     .await?;
     Ok(Json(json!({"status":status,"request_id":body.request_id})))
@@ -1257,6 +1477,38 @@ pub fn parse_vcard_contacts(raw_vcf: &str) -> Vec<ParsedVcfContact> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test]
+    async fn inbox_receipts_are_sender_scoped_and_monotonic(db: sqlx::PgPool) {
+        sqlx::query(
+            "INSERT INTO admin_whatsapp_messages
+                (provider_message_id,sender_phone_id,customer_phone,direction,status)
+             VALUES('wamid.fixture','1001','919000000001','OUT','accepted')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for (sender, incoming, expected) in [
+            ("2002", "failed", "accepted"),
+            ("1001", "failed", "failed"),
+            ("1001", "delivered", "delivered"),
+            ("1001", "failed", "delivered"),
+            ("1001", "read", "read"),
+            ("1001", "sent", "read"),
+        ] {
+            reconcile_inbox_status(&db, "wamid.fixture", incoming, sender)
+                .await
+                .unwrap();
+            let stored: String = sqlx::query_scalar(
+                "SELECT status FROM admin_whatsapp_messages WHERE provider_message_id='wamid.fixture'",
+            )
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert_eq!(stored, expected);
+        }
+    }
+
     #[test]
     fn rejects_invalid_customer_phone() {
         assert!(valid_phone("919876543210"));

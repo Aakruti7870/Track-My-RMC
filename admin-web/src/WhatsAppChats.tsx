@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import apiClient from './api';
 
+type SenderChoice = 'primary' | 'secondary';
+
+function senderSuffix(sender?: SenderChoice): string {
+  return sender ? '?sender=' + sender : '';
+}
+
 type Chat = {
   phone: string;
   latest_body: string;
@@ -32,6 +38,7 @@ type ApprovedTemplate = {
   name: string;
   language: string;
   category: string;
+  image_required?: boolean;
 };
 
 type ExtractedOrderLead = {
@@ -148,11 +155,13 @@ function kindBadge(kind: string): string | null {
 /** Fetches WhatsApp media through apiClient (carrying the Admin Bearer token) and renders via Blob URL. */
 function AuthenticatedMedia({
   mediaId,
+  sender,
   kind,
   alt,
   filename,
 }: {
   mediaId: string;
+  sender?: SenderChoice;
   kind: string;
   alt: string;
   filename?: string | null;
@@ -164,8 +173,9 @@ function AuthenticatedMedia({
     let active = true;
     let createdUrl: string | null = null;
     setFailed(false);
+    setBlobUrl(null);
     void apiClient
-      .get('/api/control-center/whatsapp/media/' + encodeURIComponent(mediaId), {
+      .get('/api/control-center/whatsapp/media/' + encodeURIComponent(mediaId) + senderSuffix(sender), {
         responseType: 'blob',
       })
       .then((res) => {
@@ -181,7 +191,7 @@ function AuthenticatedMedia({
       active = false;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [mediaId]);
+  }, [mediaId, sender]);
 
   if (failed) {
     return (
@@ -249,7 +259,7 @@ function AuthenticatedMedia({
   );
 }
 
-function MessageContent({ msg }: { msg: ChatMessage }) {
+function MessageContent({ msg, sender }: { msg: ChatMessage; sender?: SenderChoice }) {
   const badge = kindBadge(msg.kind);
   const isMediaKind =
     msg.kind === 'image' ||
@@ -282,6 +292,7 @@ function MessageContent({ msg }: { msg: ChatMessage }) {
       {msg.media_id && isMediaKind && (
         <AuthenticatedMedia
           mediaId={msg.media_id}
+          sender={sender}
           kind={msg.kind}
           alt={msg.body || 'WhatsApp media'}
           filename={msg.media_filename}
@@ -307,9 +318,44 @@ function MessageContent({ msg }: { msg: ChatMessage }) {
 }
 
 export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: number) => void }) {
+  const [dual, setDual] = useState(false);
+  const [sender, setSender] = useState<SenderChoice>('primary');
+  useEffect(() => {
+    let active = true;
+    void apiClient.get('/api/control-center/whatsapp/stats')
+      .then((res) => {
+        if (active) setDual(res.data?.secondary_sender_enabled === true);
+      })
+      .catch(() => { /* The inbox shows its own authenticated API error. */ });
+    return () => { active = false; };
+  }, []);
+  return (
+    <>
+      {dual && (
+        <label style={{ display: 'block', marginTop: 16, fontSize: 13 }}>
+          WhatsApp sender
+          <select aria-label="WhatsApp sender" style={{ ...field, marginLeft: 8 }}
+            value={sender}
+            onChange={(e) => setSender(e.target.value === 'secondary' ? 'secondary' : 'primary')}>
+            <option value="primary">Primary — operations</option>
+            <option value="secondary">Secondary — CRM</option>
+          </select>
+        </label>
+      )}
+      <SenderInbox key={dual ? sender : 'default'} sender={dual ? sender : undefined}
+        onUnreadChange={onUnreadChange} />
+    </>
+  );
+}
+
+function SenderInbox({ onUnreadChange, sender }: {
+  onUnreadChange?: (value: number) => void;
+  sender?: SenderChoice;
+}) {
   const [threads, setThreads] = useState<Chat[]>([]);
   const [selected, setSelected] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [senderPhoneId, setSenderPhoneId] = useState('');
   const [windowOpen, setWindowOpen] = useState(false);
   const [repliesEnabled, setRepliesEnabled] = useState(false);
   const [draft, setDraft] = useState('');
@@ -329,11 +375,11 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   const [templatesLoaded, setTemplatesLoaded] = useState(false);
   const [reopenTemplateName, setReopenTemplateName] = useState('');
   const [reopenLanguage, setReopenLanguage] = useState('en');
-  const [reopenParam1, setReopenParam1] = useState('');
+  const [reopenImageId, setReopenImageId] = useState('');
 
   // Inline one-click consent recorder inside open conversation
   const [showConsentBox, setShowConsentBox] = useState(false);
-  const [consentAction, setConsentAction] = useState<'OPTED_IN' | 'OPTED_OUT'>('OPTED_IN');
+  const [consentAction, setConsentAction] = useState<'OPTED_IN' | 'OPTED_OUT'>('OPTED_OUT');
   const [consentEvidence, setConsentEvidence] = useState('');
   const [consentReason, setConsentReason] = useState('Verified from WhatsApp customer reply in Admin Inbox');
 
@@ -345,8 +391,8 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   const refresh = useCallback(async () => {
     try {
       const [list, stats] = await Promise.all([
-        apiClient.get('/api/control-center/whatsapp/chats'),
-        apiClient.get('/api/control-center/whatsapp/stats'),
+        apiClient.get('/api/control-center/whatsapp/chats' + senderSuffix(sender)),
+        apiClient.get('/api/control-center/whatsapp/stats' + senderSuffix(sender)),
       ]);
       setThreads(Array.isArray(list.data?.threads) ? list.data.threads : []);
       onUnreadChange?.(Number(stats.data?.counts?.unread || 0));
@@ -355,15 +401,15 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     } catch (e) {
       setError(err(e));
     }
-  }, [onUnreadChange]);
+  }, [onUnreadChange, sender]);
 
   const loadApprovedTemplates = useCallback(
     async (force = false) => {
       if (templatesLoaded && !force) return;
       try {
-        const res = await apiClient.get('/api/control-center/whatsapp/templates');
+        const res = await apiClient.get('/api/control-center/whatsapp/templates' + senderSuffix(sender));
         const list = Array.isArray(res.data?.templates)
-          ? (res.data.templates as ApprovedTemplate[])
+          ? (res.data.templates as ApprovedTemplate[]).filter(t => t.category === 'MARKETING' || (t.category === 'UTILITY' && sender !== 'secondary'))
           : [];
         setTemplates(list);
         if (list.length > 0 && (!reopenTemplateName || force)) {
@@ -376,7 +422,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
         setTemplatesLoaded(true);
       }
     },
-    [templatesLoaded, reopenTemplateName],
+    [templatesLoaded, reopenTemplateName, sender],
   );
 
   const openChat = useCallback(
@@ -385,30 +431,27 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       setError('');
       setSelected(phone);
       setDraft('');
+      setSenderPhoneId('');
       setExtractedOrder(null);
       setShowConsentBox(false);
       try {
         const response = await apiClient.get(
-          '/api/control-center/whatsapp/chats/' + encodeURIComponent(phone),
+          '/api/control-center/whatsapp/chats/' + encodeURIComponent(phone) + senderSuffix(sender),
         );
         const loaded: ChatMessage[] = Array.isArray(response.data?.messages)
           ? response.data.messages
           : [];
         setMessages(loaded);
-        const lastInboundMsg = [...loaded].reverse().find((m) => m.direction === 'IN');
-        setConsentAction(lastInboundMsg ? 'OPTED_IN' : 'OPTED_OUT');
-        setConsentEvidence(
-          lastInboundMsg
-            ? `WhatsApp reply at ${lastInboundMsg.at}: "${lastInboundMsg.body.slice(0, 120)}"`
-            : '',
-        );
+        setSenderPhoneId(String(response.data?.sender_phone_id || ''));
+        setConsentAction('OPTED_OUT');
+        setConsentEvidence('');
         const isOpen = response.data?.within_customer_service_window === true;
         setWindowOpen(isOpen);
         if (!isOpen && response.data?.replies_enabled === true) {
           void loadApprovedTemplates();
         }
         await apiClient.post(
-          '/api/control-center/whatsapp/chats/' + encodeURIComponent(phone) + '/read',
+          '/api/control-center/whatsapp/chats/' + encodeURIComponent(phone) + '/read' + senderSuffix(sender),
         );
         await refresh();
       } catch (e) {
@@ -418,7 +461,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
         setBusy(false);
       }
     },
-    [refresh, loadApprovedTemplates],
+    [refresh, loadApprovedTemplates, sender],
   );
 
   useEffect(() => {
@@ -477,8 +520,8 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   const selectedRemainingMs = remainingWindowMs(selectedThread?.last_inbound, nowMs);
 
   const selectedTemplateObj = useMemo(
-    () => templates.find((t) => t.name === reopenTemplateName) || null,
-    [templates, reopenTemplateName],
+    () => templates.find((t) => t.name === reopenTemplateName && t.language === reopenLanguage) || null,
+    [templates, reopenTemplateName, reopenLanguage],
   );
   const hasInboundMessage = useMemo(
     () => messages.some((m) => m.direction === 'IN'),
@@ -558,24 +601,29 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
   async function submitInlineConsent(e: React.FormEvent) {
     e.preventDefault();
     if (!selected) return;
-    if (consentAction === 'OPTED_IN' && !hasInboundMessage) {
+    if (consentAction === 'OPTED_IN' && (!hasInboundMessage || !senderPhoneId)) {
       setError('Explicit WhatsApp opt-in requires at least one verified inbound customer message.');
       return;
     }
+    if (consentAction === 'OPTED_IN' && !window.confirm(
+      'Confirm the recipient explicitly agreed to marketing from this exact sender. An ordinary reply is not consent.',
+    )) return;
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      await apiClient.post('/api/control-center/marketing/consent', {
+      await apiClient.post('/api/control-center/marketing/contacts/consent', {
         phone: '+' + selected.replace(/^\+/, ''),
         status: consentAction,
+        sender: sender || 'primary',
+        expected_sender_phone_id: senderPhoneId || undefined,
         source: consentAction === 'OPTED_IN' ? 'whatsapp_explicit_opt_in' : 'customer_opt_out',
         evidence: consentEvidence.trim(),
         reason: consentReason.trim(),
       });
       setNotice(
         consentAction === 'OPTED_IN'
-          ? `Recorded verified OPTED_IN marketing consent for +${selected}.`
+          ? `Recorded marketing opt-in for +${selected} on the ${sender || 'primary'} sender.`
           : `Recorded OPTED_OUT for +${selected}; future marketing sends blocked.`,
       );
       setShowConsentBox(false);
@@ -599,7 +647,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     }
     if (
       !window.confirm(
-        'Send this one-to-one support reply from the approved TrackMyRMC WhatsApp number?',
+        `Send this one-to-one support reply from the ${sender || 'configured'} TrackMyRMC WhatsApp number?`,
       )
     ) {
       return;
@@ -610,7 +658,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     const requestId = crypto.randomUUID();
     try {
       const result = await apiClient.post(
-        '/api/control-center/whatsapp/chats/' + encodeURIComponent(selected) + '/reply',
+        '/api/control-center/whatsapp/chats/' + encodeURIComponent(selected) + '/reply' + senderSuffix(sender),
         { message: draft.trim(), request_id: requestId },
       );
       if (result.data?.status === 'accepted') {
@@ -637,7 +685,9 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       !selected ||
       windowOpen ||
       !repliesEnabled ||
-      !reopenTemplateName.trim()
+      !senderPhoneId ||
+      !selectedTemplateObj ||
+      (selectedTemplateObj.image_required && !/^\d{1,32}$/.test(reopenImageId.trim()))
     ) {
       return;
     }
@@ -653,13 +703,15 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
     setNotice('');
     const requestId = crypto.randomUUID();
     try {
-      const bodyParams = reopenParam1.trim() ? [reopenParam1.trim()] : [];
       const result = await apiClient.post(
-        '/api/control-center/whatsapp/chats/' + encodeURIComponent(selected) + '/reopen-template',
+        '/api/control-center/whatsapp/chats/' + encodeURIComponent(selected) + '/reopen-template' + senderSuffix(sender),
         {
           template_name: reopenTemplateName.trim(),
           language_code: reopenLanguage.trim() || 'en',
-          body_params: bodyParams,
+          category: selectedTemplateObj.category,
+          expected_sender_phone_id: senderPhoneId,
+          image_media_id: selectedTemplateObj.image_required ? reopenImageId.trim() : undefined,
+          body_params: [],
           request_id: requestId,
         },
       );
@@ -670,7 +722,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
       } else {
         setNotice('Template provider outcome: ' + String(result.data?.status || 'unknown'));
       }
-      setReopenParam1('');
+      setReopenImageId('');
       await openChat(selected);
     } catch (e) {
       setError(err(e));
@@ -893,7 +945,8 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                     type="button"
                     style={chipButton}
                     onClick={() => {
-                      setConsentAction(hasInboundMessage ? 'OPTED_IN' : 'OPTED_OUT');
+                      setConsentAction('OPTED_OUT');
+                      setConsentEvidence('');
                       setShowConsentBox((v) => !v);
                     }}
                   >
@@ -959,6 +1012,10 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                     gap: 8,
                   }}
                 >
+                  <p style={{ margin: 0, fontSize: 12 }}>
+                    Record explicit permission for marketing from the {sender || 'primary'} WhatsApp sender (ID {senderPhoneId || 'unavailable'}).
+                    An ordinary customer reply is not marketing consent. Opt-out applies to every sender.
+                  </p>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button
                       type="button"
@@ -974,7 +1031,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                             : 'var(--tm-raised)',
                       }}
                     >
-                      OPTED_IN (Consent Verified)
+                      OPTED_IN (Explicit Sender Consent)
                     </button>
                     <button
                       type="button"
@@ -991,7 +1048,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                     </button>
                   </div>
                   <label style={{ fontSize: 11 }}>
-                    Consent / Opt-Out Evidence (min 12 chars)
+                    Consent / Opt-Out Evidence (min 12 chars; quote explicit permission for this sender)
                     <input
                       style={{ ...field, marginTop: 3, fontSize: 12 }}
                       value={consentEvidence}
@@ -1056,7 +1113,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                       overflowWrap: 'anywhere',
                     }}
                   >
-                    <MessageContent msg={m} />
+                    <MessageContent msg={m} sender={sender} />
                     <small style={{ fontSize: 10, color: 'var(--tm-muted)', display: 'block', marginTop: 4 }}>
                       {time(m.at)} · {m.direction === 'OUT' ? m.status : 'Received'}
                     </small>
@@ -1147,55 +1204,34 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                       <select
                         aria-label="Approved Meta Template"
                         style={{ ...field, marginTop: 4 }}
-                        value={reopenTemplateName}
+                        value={reopenTemplateName + ':' + reopenLanguage}
                         onChange={(e) => {
-                          const picked = templates.find((t) => t.name === e.target.value);
-                          setReopenTemplateName(e.target.value);
-                          if (picked?.language) setReopenLanguage(picked.language);
+                          const picked = templates.find((t) => t.name + ':' + t.language === e.target.value);
+                          setReopenTemplateName(picked?.name || '');
+                          setReopenLanguage(picked?.language || '');
+                          setReopenImageId('');
                         }}
                         disabled={busy}
                       >
                         {templates.map((t) => (
-                          <option key={`${t.name}-${t.language}`} value={t.name}>
-                            {t.name} ({t.language} · {t.category})
+                          <option key={`${t.name}-${t.language}`} value={t.name + ':' + t.language}>
+                            {t.name} ({t.language} · {t.category}{t.image_required ? ' · image' : ''})
                           </option>
                         ))}
                       </select>
                     </label>
                   ) : (
+                    <p role="status">No compatible approved templates. Refresh after approval in Meta.</p>
+                  )}
+                  {selectedTemplateObj?.image_required && (
                     <label style={{ fontSize: 12 }}>
-                      Approved Template Name
-                      <input
-                        style={{ ...field, marginTop: 4 }}
-                        value={reopenTemplateName}
-                        onChange={(e) => setReopenTemplateName(e.target.value)}
-                        placeholder="e.g. rmc_followup_reopen_v1"
-                        disabled={busy}
-                      />
+                      Meta-uploaded JPEG/PNG media ID (selected sender)
+                      <input style={{ ...field, marginTop: 4 }} value={reopenImageId}
+                        onChange={(e) => setReopenImageId(e.target.value)} inputMode="numeric"
+                        maxLength={32} placeholder="Meta image media ID" disabled={busy}/>
                     </label>
                   )}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8 }}>
-                    <label style={{ fontSize: 12 }}>
-                      Language
-                      <input
-                        style={{ ...field, marginTop: 4 }}
-                        value={reopenLanguage}
-                        onChange={(e) => setReopenLanguage(e.target.value)}
-                        placeholder="en / mr / hi"
-                        disabled={busy}
-                      />
-                    </label>
-                    <label style={{ fontSize: 12 }}>
-                      Body Variable {'{{1}}'} (optional)
-                      <input
-                        style={{ ...field, marginTop: 4 }}
-                        value={reopenParam1}
-                        onChange={(e) => setReopenParam1(e.target.value)}
-                        placeholder="Contact or plant name"
-                        disabled={busy}
-                      />
-                    </label>
-                  </div>
+                  <p style={{fontSize:12,margin:0}}>Marketing requires explicit opt-in for this sender. Utility requires current order delivery consent on the primary sender.</p>
 
                   {reopenTemplateName.trim() && (
                     <div
@@ -1212,7 +1248,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                       </div>
                       <div style={{ marginTop: 4 }}>
                         Sending <strong>{reopenTemplateName.trim()}</strong> to <strong>+{selected}</strong>
-                        {reopenParam1.trim() ? ` with {{1}} = "${reopenParam1.trim()}"` : ' (no body variables)'}.
+                        {selectedTemplateObj?.image_required ? ' with verified image header' : ' (no body variables)'}.
                       </div>
                     </div>
                   )}
@@ -1220,7 +1256,7 @@ export function WhatsAppChats({ onUnreadChange }: { onUnreadChange?: (value: num
                   <button
                     type="submit"
                     style={button}
-                    disabled={busy || !reopenTemplateName.trim()}
+                    disabled={busy || !selectedTemplateObj || !senderPhoneId || Boolean(selectedTemplateObj.image_required && !/^\d{1,32}$/.test(reopenImageId.trim()))}
                   >
                     Send Template to Reopen
                   </button>
