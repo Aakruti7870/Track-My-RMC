@@ -77,11 +77,11 @@ fn meta_media_lookup_url(version: &str, media_id: &str) -> Result<reqwest::Url, 
     Ok(url)
 }
 
-fn configured_sender(state: &AppState) -> Result<&str, AppError> {
+fn configured_sender(state: &AppState) -> Result<String, AppError> {
     state
         .config
-        .meta_whatsapp_phone_number_id
-        .as_deref()
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?
         .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
         .ok_or_else(|| AppError::BadRequest("Meta sender is not configured".into()))
 }
@@ -372,7 +372,15 @@ pub(crate) async fn ingest_verified_message(
     recipient_id: &str,
     message: &Value,
 ) -> Result<bool, AppError> {
-    if configured_sender(state)? != recipient_id {
+    // The signed webhook has already verified the WABA/phone pair. Preserve
+    // inbound messages and global STOP from either configured sender.
+    let secondary = state
+        .config
+        .secondary_meta_sender()
+        .map_err(AppError::Forbidden)?;
+    if state.config.meta_whatsapp_phone_number_id.as_deref() != Some(recipient_id)
+        && !secondary.is_some_and(|sender| sender.phone_id == recipient_id)
+    {
         return Ok(false);
     }
     let Some(id) = message["id"].as_str().filter(|s| valid_message_id(s)) else {
@@ -450,7 +458,7 @@ pub async fn stats(
           'incoming_today',COUNT(*) FILTER (WHERE direction='IN' AND received_at>=NOW()-INTERVAL '1 day'))
          FROM admin_whatsapp_messages WHERE sender_phone_id=$1",
     )
-    .bind(sender)
+    .bind(&sender)
     .fetch_one(&state.db)
     .await?;
     let replies_enabled = std::env::var("ADMIN_WHATSAPP_REPLIES_ENABLED")
@@ -483,7 +491,7 @@ pub async fn chats(
             ORDER BY sender_phone_id,customer_phone,received_at DESC,id DESC) c
          ORDER BY c.received_at DESC LIMIT 100",
     )
-    .bind(sender)
+    .bind(&sender)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(json!({"threads":threads})))
@@ -510,7 +518,7 @@ pub async fn messages(
            ORDER BY received_at DESC,id DESC LIMIT 100) m
          ORDER BY m.received_at,m.id",
     )
-    .bind(sender)
+    .bind(&sender)
     .bind(&phone)
     .fetch_all(&state.db)
     .await?;
@@ -520,7 +528,7 @@ pub async fn messages(
             AND received_at > NOW()-INTERVAL '24 hours'
             AND received_at <= NOW()+INTERVAL '5 minutes')",
     )
-    .bind(sender)
+    .bind(&sender)
     .bind(&phone)
     .fetch_one(&state.db)
     .await?;
@@ -549,7 +557,7 @@ pub async fn mark_read(
         "UPDATE admin_whatsapp_messages SET read_at=NOW()
         WHERE sender_phone_id=$1 AND customer_phone=$2 AND direction='IN' AND read_at IS NULL",
     )
-    .bind(sender)
+    .bind(&sender)
     .bind(phone)
     .execute(&state.db)
     .await?;
@@ -588,7 +596,6 @@ pub async fn reply(
         ));
     }
     let sender = configured_sender(&state)?;
-    let sender = sender.to_string();
     let token = state
         .config
         .meta_whatsapp_token
@@ -802,13 +809,13 @@ pub async fn list_approved_templates(
         .ok_or_else(|| AppError::Forbidden("Meta token unavailable".into()))?;
     let waba = state
         .config
-        .meta_whatsapp_waba_id
-        .as_deref()
+        .crm_meta_waba_id()
+        .map_err(AppError::Forbidden)?
         .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         .ok_or_else(|| AppError::Forbidden("Meta WABA ID not configured".into()))?;
     let url = meta_graph_endpoint(
         &state.config.meta_graph_api_version,
-        waba,
+        &waba,
         "message_templates",
     )?;
     let client = reqwest::Client::builder()
@@ -910,6 +917,16 @@ pub async fn reopen_template(
     if !valid_phone(&phone) {
         return Err(AppError::BadRequest("Invalid WhatsApp phone".into()));
     }
+    if state
+        .config
+        .secondary_meta_sender()
+        .map_err(AppError::Forbidden)?
+        .is_some()
+    {
+        return Err(AppError::Forbidden(
+            "Secondary sender template reopen requires verified template contracts".into(),
+        ));
+    }
     let tpl_name = body.template_name.trim();
     let lang = body.language_code.trim();
     if tpl_name.is_empty()
@@ -937,7 +954,7 @@ pub async fn reopen_template(
             "At most 10 template parameters are supported".into(),
         ));
     }
-    let sender = configured_sender(&state)?.to_string();
+    let sender = configured_sender(&state)?;
     let token = state
         .config
         .meta_whatsapp_token
