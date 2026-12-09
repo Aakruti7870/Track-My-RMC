@@ -38,6 +38,7 @@ type ApprovedTemplate = {
   name: string;
   language: string;
   category: string;
+  image_required?: boolean;
 };
 
 type ExtractedOrderLead = {
@@ -374,7 +375,7 @@ function SenderInbox({ onUnreadChange, sender }: {
   const [templatesLoaded, setTemplatesLoaded] = useState(false);
   const [reopenTemplateName, setReopenTemplateName] = useState('');
   const [reopenLanguage, setReopenLanguage] = useState('en');
-  const [reopenParam1, setReopenParam1] = useState('');
+  const [reopenImageId, setReopenImageId] = useState('');
 
   // Inline one-click consent recorder inside open conversation
   const [showConsentBox, setShowConsentBox] = useState(false);
@@ -406,9 +407,9 @@ function SenderInbox({ onUnreadChange, sender }: {
     async (force = false) => {
       if (templatesLoaded && !force) return;
       try {
-        const res = await apiClient.get('/api/control-center/whatsapp/templates');
+        const res = await apiClient.get('/api/control-center/whatsapp/templates' + senderSuffix(sender));
         const list = Array.isArray(res.data?.templates)
-          ? (res.data.templates as ApprovedTemplate[])
+          ? (res.data.templates as ApprovedTemplate[]).filter(t => t.category === 'MARKETING' || (t.category === 'UTILITY' && sender !== 'secondary'))
           : [];
         setTemplates(list);
         if (list.length > 0 && (!reopenTemplateName || force)) {
@@ -421,7 +422,7 @@ function SenderInbox({ onUnreadChange, sender }: {
         setTemplatesLoaded(true);
       }
     },
-    [templatesLoaded, reopenTemplateName],
+    [templatesLoaded, reopenTemplateName, sender],
   );
 
   const openChat = useCallback(
@@ -446,7 +447,7 @@ function SenderInbox({ onUnreadChange, sender }: {
         setConsentEvidence('');
         const isOpen = response.data?.within_customer_service_window === true;
         setWindowOpen(isOpen);
-        if (!sender && !isOpen && response.data?.replies_enabled === true) {
+        if (!isOpen && response.data?.replies_enabled === true) {
           void loadApprovedTemplates();
         }
         await apiClient.post(
@@ -519,8 +520,8 @@ function SenderInbox({ onUnreadChange, sender }: {
   const selectedRemainingMs = remainingWindowMs(selectedThread?.last_inbound, nowMs);
 
   const selectedTemplateObj = useMemo(
-    () => templates.find((t) => t.name === reopenTemplateName) || null,
-    [templates, reopenTemplateName],
+    () => templates.find((t) => t.name === reopenTemplateName && t.language === reopenLanguage) || null,
+    [templates, reopenTemplateName, reopenLanguage],
   );
   const hasInboundMessage = useMemo(
     () => messages.some((m) => m.direction === 'IN'),
@@ -684,8 +685,9 @@ function SenderInbox({ onUnreadChange, sender }: {
       !selected ||
       windowOpen ||
       !repliesEnabled ||
-      sender ||
-      !reopenTemplateName.trim()
+      !senderPhoneId ||
+      !selectedTemplateObj ||
+      (selectedTemplateObj.image_required && !/^\d{1,32}$/.test(reopenImageId.trim()))
     ) {
       return;
     }
@@ -701,13 +703,15 @@ function SenderInbox({ onUnreadChange, sender }: {
     setNotice('');
     const requestId = crypto.randomUUID();
     try {
-      const bodyParams = reopenParam1.trim() ? [reopenParam1.trim()] : [];
       const result = await apiClient.post(
-        '/api/control-center/whatsapp/chats/' + encodeURIComponent(selected) + '/reopen-template',
+        '/api/control-center/whatsapp/chats/' + encodeURIComponent(selected) + '/reopen-template' + senderSuffix(sender),
         {
           template_name: reopenTemplateName.trim(),
           language_code: reopenLanguage.trim() || 'en',
-          body_params: bodyParams,
+          category: selectedTemplateObj.category,
+          expected_sender_phone_id: senderPhoneId,
+          image_media_id: selectedTemplateObj.image_required ? reopenImageId.trim() : undefined,
+          body_params: [],
           request_id: requestId,
         },
       );
@@ -718,7 +722,7 @@ function SenderInbox({ onUnreadChange, sender }: {
       } else {
         setNotice('Template provider outcome: ' + String(result.data?.status || 'unknown'));
       }
-      setReopenParam1('');
+      setReopenImageId('');
       await openChat(selected);
     } catch (e) {
       setError(err(e));
@@ -1164,7 +1168,7 @@ function SenderInbox({ onUnreadChange, sender }: {
                     Send WhatsApp reply
                   </button>
                 </form>
-              ) : repliesEnabled && !windowOpen && !sender ? (
+              ) : repliesEnabled && !windowOpen ? (
                 <form
                   onSubmit={(e) => void sendReopenTemplate(e)}
                   style={{
@@ -1200,55 +1204,34 @@ function SenderInbox({ onUnreadChange, sender }: {
                       <select
                         aria-label="Approved Meta Template"
                         style={{ ...field, marginTop: 4 }}
-                        value={reopenTemplateName}
+                        value={reopenTemplateName + ':' + reopenLanguage}
                         onChange={(e) => {
-                          const picked = templates.find((t) => t.name === e.target.value);
-                          setReopenTemplateName(e.target.value);
-                          if (picked?.language) setReopenLanguage(picked.language);
+                          const picked = templates.find((t) => t.name + ':' + t.language === e.target.value);
+                          setReopenTemplateName(picked?.name || '');
+                          setReopenLanguage(picked?.language || '');
+                          setReopenImageId('');
                         }}
                         disabled={busy}
                       >
                         {templates.map((t) => (
-                          <option key={`${t.name}-${t.language}`} value={t.name}>
-                            {t.name} ({t.language} · {t.category})
+                          <option key={`${t.name}-${t.language}`} value={t.name + ':' + t.language}>
+                            {t.name} ({t.language} · {t.category}{t.image_required ? ' · image' : ''})
                           </option>
                         ))}
                       </select>
                     </label>
                   ) : (
+                    <p role="status">No compatible approved templates. Refresh after approval in Meta.</p>
+                  )}
+                  {selectedTemplateObj?.image_required && (
                     <label style={{ fontSize: 12 }}>
-                      Approved Template Name
-                      <input
-                        style={{ ...field, marginTop: 4 }}
-                        value={reopenTemplateName}
-                        onChange={(e) => setReopenTemplateName(e.target.value)}
-                        placeholder="e.g. rmc_followup_reopen_v1"
-                        disabled={busy}
-                      />
+                      Meta-uploaded JPEG/PNG media ID (selected sender)
+                      <input style={{ ...field, marginTop: 4 }} value={reopenImageId}
+                        onChange={(e) => setReopenImageId(e.target.value)} inputMode="numeric"
+                        maxLength={32} placeholder="Meta image media ID" disabled={busy}/>
                     </label>
                   )}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8 }}>
-                    <label style={{ fontSize: 12 }}>
-                      Language
-                      <input
-                        style={{ ...field, marginTop: 4 }}
-                        value={reopenLanguage}
-                        onChange={(e) => setReopenLanguage(e.target.value)}
-                        placeholder="en / mr / hi"
-                        disabled={busy}
-                      />
-                    </label>
-                    <label style={{ fontSize: 12 }}>
-                      Body Variable {'{{1}}'} (optional)
-                      <input
-                        style={{ ...field, marginTop: 4 }}
-                        value={reopenParam1}
-                        onChange={(e) => setReopenParam1(e.target.value)}
-                        placeholder="Contact or plant name"
-                        disabled={busy}
-                      />
-                    </label>
-                  </div>
+                  <p style={{fontSize:12,margin:0}}>Marketing requires explicit opt-in for this sender. Utility requires current order delivery consent on the primary sender.</p>
 
                   {reopenTemplateName.trim() && (
                     <div
@@ -1265,7 +1248,7 @@ function SenderInbox({ onUnreadChange, sender }: {
                       </div>
                       <div style={{ marginTop: 4 }}>
                         Sending <strong>{reopenTemplateName.trim()}</strong> to <strong>+{selected}</strong>
-                        {reopenParam1.trim() ? ` with {{1}} = "${reopenParam1.trim()}"` : ' (no body variables)'}.
+                        {selectedTemplateObj?.image_required ? ' with verified image header' : ' (no body variables)'}.
                       </div>
                     </div>
                   )}
@@ -1273,7 +1256,7 @@ function SenderInbox({ onUnreadChange, sender }: {
                   <button
                     type="submit"
                     style={button}
-                    disabled={busy || !reopenTemplateName.trim()}
+                    disabled={busy || !selectedTemplateObj || !senderPhoneId || Boolean(selectedTemplateObj.image_required && !/^\d{1,32}$/.test(reopenImageId.trim()))}
                   >
                     Send Template to Reopen
                   </button>
