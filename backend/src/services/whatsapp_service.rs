@@ -69,6 +69,92 @@ pub(crate) async fn require_approved_template(
     }
     Ok(())
 }
+// An explicit standard authentication template opts into the Meta Copy Code
+// contract. Until the coordinated credential cutover, preserve the legacy payload.
+fn otp_template_payload(recipient: &str, otp: &str, configured: Option<&str>) -> Result<Value, AppError> {
+    if let Some(name) = configured.filter(|name| !name.is_empty()) {
+        if name.len() > 120 || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            return Err(AppError::InternalError("Invalid WhatsApp OTP template configuration".into()));
+        }
+        return Ok(json!({
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": recipient,
+            "type": "template",
+            "template": {
+                "name": name,
+                "language": {"code": "en_US"},
+                "components": [
+                    {"type": "body", "parameters": [{"type": "text", "text": otp}]},
+                    {"type": "button", "sub_type": "url", "index": "0",
+                     "parameters": [{"type": "text", "text": otp}]}
+                ]
+            }
+        }));
+    }
+    Ok(json!({
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": recipient,
+            "type": "template",
+            "template": {
+                "name": "trackmyrmc_login_otp",
+                "language": {
+                    "code": "en_US"
+                },
+                "components": [
+                    {
+                        "type": "body",
+                        "parameters": [
+                            {
+                                "type": "text",
+                                "text": otp
+                            },
+                            {
+                                "type": "text",
+                                "text": "Login"
+                            }
+                        ]
+                    },
+                    {
+                        "type": "button",
+                        "sub_type": "url",
+                        "index": "0",
+                        "parameters": [
+                            {
+                                "type": "text",
+                                "text": "COPY_CODE"
+                            }
+                        ]
+                    }
+                ]
+            }
+        }))
+}
+
+#[cfg(test)]
+mod otp_template_cutover_tests {
+    use super::*;
+
+    #[test]
+    fn standard_authentication_reuses_code_in_body_and_copy_button() {
+        let payload = otp_template_payload("919876543210", "012345", Some("login_otp")).unwrap();
+        assert_eq!(payload["template"]["name"], "login_otp");
+        assert_eq!(payload["template"]["language"]["code"], "en_US");
+        assert_eq!(payload["template"]["components"][0]["parameters"], json!([{"type":"text","text":"012345"}]));
+        assert_eq!(payload["template"]["components"][1]["parameters"], json!([{"type":"text","text":"012345"}]));
+        assert_eq!(payload["template"]["components"][1]["sub_type"], "url");
+    }
+
+    #[test]
+    fn absent_setting_preserves_existing_payload_and_invalid_name_is_rejected() {
+        let payload = otp_template_payload("919876543210", "123456", None).unwrap();
+        assert_eq!(payload["template"]["name"], "trackmyrmc_login_otp");
+        assert_eq!(payload["template"]["components"][0]["parameters"].as_array().unwrap().len(), 2);
+        assert!(otp_template_payload("919876543210", "123456", Some("bad name")).is_err());
+    }
+}
+
 pub struct WhatsAppService {
     client: Client,
     token: Option<String>,
@@ -144,47 +230,8 @@ impl WhatsAppService {
             self.api_version, phone_number_id
         );
 
-        // The approved template body is:
-        // "OTP Code: {{1}}. This is your OTP code for {{2}}. ..."
-        // {{1}} is the generated OTP; {{2}} is the login context.
-        let payload = json!({
-            "messaging_product": "whatsapp",
-            "recipient_type": "individual",
-            "to": recipient,
-            "type": "template",
-            "template": {
-                "name": "trackmyrmc_login_otp",
-                "language": {
-                    "code": "en_US"
-                },
-                "components": [
-                    {
-                        "type": "body",
-                        "parameters": [
-                            {
-                                "type": "text",
-                                "text": otp
-                            },
-                            {
-                                "type": "text",
-                                "text": "Login"
-                            }
-                        ]
-                    },
-                    {
-                        "type": "button",
-                        "sub_type": "url",
-                        "index": "0",
-                        "parameters": [
-                            {
-                                "type": "text",
-                                "text": "COPY_CODE"
-                            }
-                        ]
-                    }
-                ]
-            }
-        });
+        let configured = std::env::var("META_OTP_TEMPLATE_NAME").ok();
+        let payload = otp_template_payload(&recipient, otp, configured.as_deref())?;
 
         let response = self
             .client
