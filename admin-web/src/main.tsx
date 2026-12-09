@@ -73,6 +73,7 @@ type MarketingStats = {
   send_enabled:boolean;
   sender_phone_id?:string|null;
   sender_role?:'primary'|'secondary';
+  sender_locale?:string;
 };
 type PlantMasterItem = {
   id: string; name: string; code: string; city: string; state: string;
@@ -342,7 +343,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [marketingError,setMarketingError]=useState('');
   const [marketingSegment,setMarketingSegment]=useState('');
   const [marketingTemplate,setMarketingTemplate]=useState('');
-  const [marketingTemplates,setMarketingTemplates]=useState<Array<{name:string;language?:string;category?:string}>>([]);
+  const [marketingImageId,setMarketingImageId]=useState('');
+  const [marketingTemplates,setMarketingTemplates]=useState<Array<{name:string;language?:string;category?:string;image_required?:boolean}>>([]);
   const [marketingBusy,setMarketingBusy]=useState(false);
   const [showMarketing,setShowMarketing]=useState(false);
   const [placesQuery,setPlacesQuery]=useState('');
@@ -773,9 +775,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       ]);
       const data = overviewRes.data as MarketingStats;
       setMarketing(data);
-      const tpls = Array.isArray(tplRes.data?.templates) ? tplRes.data.templates.filter((t:{category?:string})=>t.category==='MARKETING') : [];
+      const tpls = Array.isArray(tplRes.data?.templates) ? tplRes.data.templates.filter((t:{category?:string;language?:string})=>t.category==='MARKETING'&&(!data.sender_locale||t.language===data.sender_locale)) : [];
       setMarketingTemplates(tpls);
-      if (!marketingTemplate && tpls.length > 0 && tpls[0]?.name) {
+      if (!tpls.some((t:{name:string})=>t.name===marketingTemplate) && tpls.length > 0 && tpls[0]?.name) {
         setMarketingTemplate(String(tpls[0].name));
       }
       setMarketingSegment(current => {
@@ -801,6 +803,11 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       setMarketingError('Record explicit consent for this sender before launching the campaign.');
       return;
     }
+    const selectedTemplate = marketingTemplates.find(t=>t.name===tpl);
+    if (!selectedTemplate || (selectedTemplate.image_required && !/^\d{1,32}$/.test(marketingImageId.trim()))) {
+      setMarketingError('Select a compatible template and provide its Meta-uploaded image ID when required.');
+      return;
+    }
     const title = `${channel.name} Broadcast`.slice(0, 100);
     const autoReason = `Start WhatsApp channel messaging for ${channel.name} using template ${tpl}`;
     setMarketingBusy(true);setMarketingError('');setNotice('');
@@ -809,6 +816,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
         segment_id: channel.id,
         name: title,
         template: tpl,
+        image_media_id: selectedTemplate.image_required ? marketingImageId.trim() : undefined,
         reason: autoReason,
       });
       const campaignId = String(created.data.id);
@@ -2251,16 +2259,17 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                           {marketingTemplates.length>0 && (
                             <label style={{fontSize:12}}>Approved Meta WhatsApp template
                               <select aria-label="Select approved WhatsApp template" value={marketingTemplate}
-                                onChange={e=>setMarketingTemplate(e.target.value)} style={inputStyle} disabled={marketingBusy}>
+                                onChange={e=>{setMarketingTemplate(e.target.value);setMarketingImageId('');}} style={inputStyle} disabled={marketingBusy}>
                                 <option value="">Choose an approved template</option>
                                 {marketingTemplates.map(t=><option key={t.name} value={t.name}>
-                                  {t.name}{t.language ? ` (${t.language})` : ''}
+                                  {t.name}{t.language ? ` (${t.language})` : ''}{t.image_required ? ' · image' : ''}
                                 </option>)}
                               </select>
                             </label>
                           )}
+                          {marketingTemplates.find(t=>t.name===marketingTemplate)?.image_required && <label style={{fontSize:12}}>Meta-uploaded JPEG/PNG media ID (active sender)<input style={inputStyle} value={marketingImageId} inputMode="numeric" maxLength={32} onChange={e=>setMarketingImageId(e.target.value)} disabled={marketingBusy}/></label>}
                           {!marketingTemplates.length&&<p role="status" style={{fontSize:12,margin:0}}>No approved WhatsApp template available. Refresh marketing data after template approval.</p>}
-                          <button type="button" disabled={marketingBusy||!marketingTemplates.some(t=>t.name===marketingTemplate)||activeChannel.members===0||(marketing.send_enabled&&activeChannel.ready===0)}
+                          <button type="button" disabled={marketingBusy||!marketingTemplates.some(t=>t.name===marketingTemplate)||activeChannel.members===0||(marketing.send_enabled&&activeChannel.ready===0)||Boolean(marketingTemplates.find(t=>t.name===marketingTemplate)?.image_required&&!/^\d{1,32}$/.test(marketingImageId.trim()))}
                             onClick={()=>void startChannelMessaging()} style={{...buttonStyle,marginTop:2}}>
                             {marketingBusy ? 'Starting Messaging…' : 'Start Messaging'}
                           </button>
