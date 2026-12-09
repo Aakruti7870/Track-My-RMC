@@ -209,6 +209,17 @@ pub struct CampaignDecision {
 }
 
 async fn approved_meta_template(state: &AppState, name: &str) -> Result<(), AppError> {
+    if state
+        .config
+        .secondary_meta_sender()
+        .map_err(AppError::Forbidden)?
+        .is_some()
+        && !matches!(name, "trackmyrmc_app_features" | "trackmyrmc_business_intro")
+    {
+        return Err(AppError::Forbidden(
+            "Only verified static marketing templates are supported by the secondary sender".into(),
+        ));
+    }
     let language = std::env::var("META_ADMIN_MARKETING_LOCALE").unwrap_or_else(|_| "en_US".into());
     crate::services::whatsapp_service::require_approved_template(
         state,
@@ -469,17 +480,22 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
     else {
         return Ok(0);
     };
+    let secondary_enabled = state
+        .config
+        .secondary_meta_sender()
+        .map_err(AppError::Forbidden)?
+        .is_some();
     let Some(phone_id) = state
         .config
-        .meta_whatsapp_phone_number_id
-        .as_deref()
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?
         .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
     else {
         return Ok(0);
     };
     let url = crate::routes::admin_whatsapp::meta_graph_endpoint(
         &state.config.meta_graph_api_version,
-        phone_id,
+        &phone_id,
         "messages",
     )?;
     let client = reqwest::Client::builder()
@@ -519,6 +535,18 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        // A queued campaign may predate the account cutover. Do not send
+        // without checking the new WABA and the supported payload contract.
+        if secondary_enabled && approved_meta_template(state, &template).await.is_err() {
+            sqlx::query(
+                "UPDATE admin_marketing_deliveries SET status='pending',
+                 reserved_at=NULL,updated_at=NOW() WHERE id=$1 AND status='uncertain'",
+            )
+            .bind(id)
+            .execute(&state.db)
+            .await?;
+            break;
+        }
         // Recheck consent and cancellation after reservation before provider IO.
         let allowed: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM admin_marketing_deliveries d
