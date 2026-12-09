@@ -508,6 +508,16 @@ pub async fn mark_verified_status(
     status: &str,
     sender_id: &str,
 ) -> Result<(), AppError> {
+    reconcile_inbox_status(&state.db, provider_id, status, sender_id).await?;
+    Ok(())
+}
+
+async fn reconcile_inbox_status(
+    db: &sqlx::PgPool,
+    provider_id: &str,
+    status: &str,
+    sender_id: &str,
+) -> Result<(), sqlx::Error> {
     if !valid_message_id(provider_id) || !matches!(status, "sent" | "delivered" | "read" | "failed")
     {
         return Ok(());
@@ -528,7 +538,7 @@ pub async fn mark_verified_status(
     .bind(provider_id)
     .bind(status)
     .bind(sender_id)
-    .execute(&state.db)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -1467,6 +1477,38 @@ pub fn parse_vcard_contacts(raw_vcf: &str) -> Vec<ParsedVcfContact> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test]
+    async fn inbox_receipts_are_sender_scoped_and_monotonic(db: sqlx::PgPool) {
+        sqlx::query(
+            "INSERT INTO admin_whatsapp_messages
+                (provider_message_id,sender_phone_id,customer_phone,direction,status)
+             VALUES('wamid.fixture','1001','919000000001','OUT','accepted')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for (sender, incoming, expected) in [
+            ("2002", "failed", "accepted"),
+            ("1001", "failed", "failed"),
+            ("1001", "delivered", "delivered"),
+            ("1001", "failed", "delivered"),
+            ("1001", "read", "read"),
+            ("1001", "sent", "read"),
+        ] {
+            reconcile_inbox_status(&db, "wamid.fixture", incoming, sender)
+                .await
+                .unwrap();
+            let stored: String = sqlx::query_scalar(
+                "SELECT status FROM admin_whatsapp_messages WHERE provider_message_id='wamid.fixture'",
+            )
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert_eq!(stored, expected);
+        }
+    }
+
     #[test]
     fn rejects_invalid_customer_phone() {
         assert!(valid_phone("919876543210"));
