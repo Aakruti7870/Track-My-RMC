@@ -384,7 +384,7 @@ pub async fn marketing_overview(
     .await?;
     Ok(Json(
         json!({"segments":segments,"contacts":totals,"campaigns":campaigns,
-        "send_enabled":crate::routes::admin_campaign::activation_enabled(),"contact_import_requires_independent_opt_in":true,"sender_phone_id":sender,"sender_role":sender_role}),
+        "send_enabled":crate::routes::admin_campaign::activation_enabled(),"contact_import_requires_independent_opt_in":true,"sender_phone_id":sender,"sender_role":sender_role,"sender_locale":std::env::var("META_ADMIN_MARKETING_LOCALE").unwrap_or_else(|_| "en_US".into())}),
     ))
 }
 
