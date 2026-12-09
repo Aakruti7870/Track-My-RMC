@@ -72,27 +72,15 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
     {
         return Ok(0);
     }
+    // Existing order consent does not authorize another sender. Hold the
+    // secondary promotion queue until explicit sender-scoped consent exists.
     if state
         .config
         .secondary_meta_sender()
         .map_err(AppError::Forbidden)?
         .is_some()
     {
-        let name = std::env::var("META_MARKETING_TEMPLATE_NAME").unwrap_or_default();
-        let locale =
-            std::env::var("META_MARKETING_TEMPLATE_LOCALE").unwrap_or_else(|_| "en_US".to_owned());
-        if name != "trackmyrmc_app_features"
-            || super::whatsapp_service::require_approved_template(
-                state,
-                &name,
-                &locale,
-                "MARKETING",
-            )
-            .await
-            .is_err()
-        {
-            return Ok(0);
-        }
+        return Ok(0);
     }
     // A later order cannot qualify for a second introductory promotion.
     // Explicitly settle its queue record instead of leaving it stuck as pending
