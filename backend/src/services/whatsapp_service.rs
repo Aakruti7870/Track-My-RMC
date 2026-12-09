@@ -71,10 +71,20 @@ pub(crate) async fn require_approved_template(
 }
 // An explicit standard authentication template opts into the Meta Copy Code
 // contract. Until the coordinated credential cutover, preserve the legacy payload.
-fn otp_template_payload(recipient: &str, otp: &str, configured: Option<&str>) -> Result<Value, AppError> {
+fn otp_template_payload(
+    recipient: &str,
+    otp: &str,
+    configured: Option<&str>,
+) -> Result<Value, AppError> {
     if let Some(name) = configured.filter(|name| !name.is_empty()) {
-        if name.len() > 120 || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
-            return Err(AppError::InternalError("Invalid WhatsApp OTP template configuration".into()));
+        if name.len() > 120
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(AppError::InternalError(
+                "Invalid WhatsApp OTP template configuration".into(),
+            ));
         }
         return Ok(json!({
             "messaging_product": "whatsapp",
@@ -93,43 +103,43 @@ fn otp_template_payload(recipient: &str, otp: &str, configured: Option<&str>) ->
         }));
     }
     Ok(json!({
-            "messaging_product": "whatsapp",
-            "recipient_type": "individual",
-            "to": recipient,
-            "type": "template",
-            "template": {
-                "name": "trackmyrmc_login_otp",
-                "language": {
-                    "code": "en_US"
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": recipient,
+        "type": "template",
+        "template": {
+            "name": "trackmyrmc_login_otp",
+            "language": {
+                "code": "en_US"
+            },
+            "components": [
+                {
+                    "type": "body",
+                    "parameters": [
+                        {
+                            "type": "text",
+                            "text": otp
+                        },
+                        {
+                            "type": "text",
+                            "text": "Login"
+                        }
+                    ]
                 },
-                "components": [
-                    {
-                        "type": "body",
-                        "parameters": [
-                            {
-                                "type": "text",
-                                "text": otp
-                            },
-                            {
-                                "type": "text",
-                                "text": "Login"
-                            }
-                        ]
-                    },
-                    {
-                        "type": "button",
-                        "sub_type": "url",
-                        "index": "0",
-                        "parameters": [
-                            {
-                                "type": "text",
-                                "text": "COPY_CODE"
-                            }
-                        ]
-                    }
-                ]
-            }
-        }))
+                {
+                    "type": "button",
+                    "sub_type": "url",
+                    "index": "0",
+                    "parameters": [
+                        {
+                            "type": "text",
+                            "text": "COPY_CODE"
+                        }
+                    ]
+                }
+            ]
+        }
+    }))
 }
 
 #[cfg(test)]
@@ -141,8 +151,14 @@ mod otp_template_cutover_tests {
         let payload = otp_template_payload("919876543210", "012345", Some("login_otp")).unwrap();
         assert_eq!(payload["template"]["name"], "login_otp");
         assert_eq!(payload["template"]["language"]["code"], "en_US");
-        assert_eq!(payload["template"]["components"][0]["parameters"], json!([{"type":"text","text":"012345"}]));
-        assert_eq!(payload["template"]["components"][1]["parameters"], json!([{"type":"text","text":"012345"}]));
+        assert_eq!(
+            payload["template"]["components"][0]["parameters"],
+            json!([{"type":"text","text":"012345"}])
+        );
+        assert_eq!(
+            payload["template"]["components"][1]["parameters"],
+            json!([{"type":"text","text":"012345"}])
+        );
         assert_eq!(payload["template"]["components"][1]["sub_type"], "url");
     }
 
@@ -150,7 +166,13 @@ mod otp_template_cutover_tests {
     fn absent_setting_preserves_existing_payload_and_invalid_name_is_rejected() {
         let payload = otp_template_payload("919876543210", "123456", None).unwrap();
         assert_eq!(payload["template"]["name"], "trackmyrmc_login_otp");
-        assert_eq!(payload["template"]["components"][0]["parameters"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            payload["template"]["components"][0]["parameters"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(otp_template_payload("919876543210", "123456", Some("bad name")).is_err());
     }
 }
