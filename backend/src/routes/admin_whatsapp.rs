@@ -569,6 +569,7 @@ pub async fn messages(
         == Some("true");
     Ok(Json(json!({
         "phone": phone,
+        "sender_phone_id": sender,
         "messages": items,
         "within_customer_service_window": can_reply,
         "replies_enabled": replies_enabled
