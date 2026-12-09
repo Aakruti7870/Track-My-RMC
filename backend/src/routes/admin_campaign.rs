@@ -28,6 +28,29 @@ pub(crate) fn activation_enabled() -> bool {
         .as_deref()
         == Some("true")
 }
+fn marketing_sender(state: &AppState) -> Result<(String, String, String), AppError> {
+    let phone = state
+        .config
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?
+        .filter(|id| !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| AppError::Forbidden("Marketing sender is not configured".into()))?;
+    let waba = state
+        .config
+        .crm_meta_waba_id()
+        .map_err(AppError::Forbidden)?
+        .filter(|id| !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| AppError::Forbidden("Marketing WABA is not configured".into()))?;
+    let locale = std::env::var("META_ADMIN_MARKETING_LOCALE").unwrap_or_else(|_| "en_US".into());
+    if locale.is_empty()
+        || locale.len() > 16
+        || !locale.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'-')
+    {
+        return Err(AppError::Forbidden("Invalid marketing locale".into()));
+    }
+    Ok((phone, waba, locale))
+}
+
 fn reason(value: &str) -> Result<&str, AppError> {
     let reason = value.trim();
     if !(10..=500).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
@@ -60,15 +83,19 @@ pub async fn contacts(
     Query(query): Query<ContactFilter>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
+    let sender = state.config.crm_meta_phone_id().map_err(AppError::Forbidden)?;
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',c.id,'phone',c.phone_e164,'name',c.display_name,
-         'consent_status',c.consent_status,'source',c.source_label,
-         'consent_recorded_at',c.consent_recorded_at)
+         'consent_status',CASE WHEN c.consent_status='OPTED_IN'
+           AND (c.consent_sender_phone_id IS NULL OR c.consent_sender_phone_id IS DISTINCT FROM $2)
+           THEN 'UNVERIFIED' ELSE c.consent_status END,'source',c.source_label,
+         'consent_recorded_at',c.consent_recorded_at,'consent_sender_phone_id',c.consent_sender_phone_id)
          FROM admin_marketing_memberships m
          JOIN admin_marketing_contacts c ON c.id=m.contact_id
          WHERE m.segment_id=$1 ORDER BY c.phone_e164 LIMIT 1000",
     )
     .bind(query.segment_id)
+    .bind(sender)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(json!({"contacts":rows})))
@@ -81,6 +108,7 @@ pub struct ConsentInput {
     pub evidence: String,
     pub source: String,
     pub reason: String,
+    pub sender: Option<String>,
 }
 pub async fn consent(
     State(state): State<AppState>,
@@ -90,17 +118,6 @@ pub async fn consent(
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
     let why = reason(&body.reason)?;
-    if body.status == "OPTED_IN"
-        && state
-            .config
-            .secondary_meta_sender()
-            .map_err(AppError::Forbidden)?
-            .is_some()
-    {
-        return Err(AppError::Forbidden(
-            "Secondary marketing requires explicit sender-scoped consent".into(),
-        ));
-    }
     let phone = normalized(&body.phone)?;
     if !matches!(body.status.as_str(), "OPTED_IN" | "OPTED_OUT") {
         return Err(AppError::BadRequest(
@@ -133,17 +150,50 @@ pub async fn consent(
     }
     crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let mut tx = state.db.begin().await?;
+    let consent_sender = if body.status == "OPTED_IN" {
+        let secondary = state
+            .config
+            .secondary_meta_sender()
+            .map_err(AppError::Forbidden)?;
+        let selected = match body.sender.as_deref() {
+            Some("primary") => state.config.meta_whatsapp_phone_number_id.clone(),
+            Some("secondary") => secondary.as_ref().map(|sender| sender.phone_id.clone()),
+            None if secondary.is_none() => state.config.meta_whatsapp_phone_number_id.clone(),
+            _ => None,
+        }
+        .filter(|id| !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| AppError::BadRequest("Select the explicitly consented sender".into()))?;
+        if body.source == "whatsapp_explicit_opt_in" {
+            let inbound: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM admin_whatsapp_messages
+                 WHERE sender_phone_id=$1 AND customer_phone=$2 AND direction='IN')",
+            )
+            .bind(&selected)
+            .bind(phone.trim_start_matches('+'))
+            .fetch_one(&mut *tx)
+            .await?;
+            if !inbound {
+                return Err(AppError::Forbidden(
+                    "No verified inbound message for this sender and recipient".into(),
+                ));
+            }
+        }
+        Some(selected)
+    } else {
+        None
+    };
     let updated = sqlx::query(
         "UPDATE admin_marketing_contacts SET consent_status=$2,
            consent_evidence=$3,source_label=$4,
            consent_recorded_at=CASE WHEN $2='OPTED_IN' THEN NOW() ELSE NULL END,
-           last_changed_by=$5,updated_at=NOW() WHERE phone_e164=$1",
+           last_changed_by=$5,consent_sender_phone_id=$6,updated_at=NOW() WHERE phone_e164=$1",
     )
     .bind(&phone)
     .bind(&body.status)
     .bind(body.evidence.trim())
     .bind(&body.source)
     .bind(admin.user_id)
+    .bind(&consent_sender)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {
@@ -206,7 +256,7 @@ pub async fn consent(
     .bind(admin.user_id)
     .bind(json!({
       "phone_redacted":true,"status":body.status,"source":body.source,
-      "evidence_stored_privately":true,"reason":why
+      "evidence_stored_privately":true,"reason":why,"sender_phone_id":consent_sender
     }))
     .execute(&mut *tx)
     .await?;
@@ -253,6 +303,7 @@ pub async fn approve(
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
     let why = reason(&body.reason)?;
+    let (phone, waba, locale) = marketing_sender(&state)?;
     let template: Option<String> = sqlx::query_scalar(
         "SELECT whatsapp_template FROM admin_marketing_campaign_drafts
         WHERE id=$1 AND status='DRAFT'",
@@ -267,12 +318,16 @@ pub async fn approve(
     let mut tx = state.db.begin().await?;
     let updated = sqlx::query(
         "UPDATE admin_marketing_campaign_drafts SET status='APPROVED',
-         approved_by=$2,approved_at=NOW(),approval_reason=$3
+         approved_by=$2,approved_at=NOW(),approval_reason=$3,
+         sender_phone_id=$4,sender_waba_id=$5,sender_locale=$6
          WHERE id=$1 AND status='DRAFT'",
     )
     .bind(id)
     .bind(admin.user_id)
     .bind(why)
+    .bind(&phone)
+    .bind(&waba)
+    .bind(&locale)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {
@@ -284,7 +339,7 @@ pub async fn approve(
     )
     .bind(admin.user_id)
     .bind(id.to_string())
-    .bind(json!({"reason":why,"meta_marketing_template_approved":true,"sent":false}))
+    .bind(json!({"reason":why,"meta_marketing_template_approved":true,"sent":false,"sender_phone_id":phone,"sender_waba_id":waba,"locale":locale}))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -305,37 +360,35 @@ pub async fn launch(
             "Admin marketing broadcasts are not activated for this release".into(),
         ));
     }
-    // Old campaign deliveries are not sender-pinned. Do not transfer them
-    // to another WhatsApp number without independently recorded consent.
-    if state
-        .config
-        .secondary_meta_sender()
-        .map_err(AppError::Forbidden)?
-        .is_some()
-    {
-        return Err(AppError::Forbidden(
-            "Secondary marketing launch requires sender-scoped consent and queue reconciliation"
-                .into(),
-        ));
-    }
+    let (phone, waba, locale) = marketing_sender(&state)?;
     let why = reason(&body.reason)?;
     let template: Option<String> = sqlx::query_scalar(
         "SELECT whatsapp_template FROM admin_marketing_campaign_drafts
-       WHERE id=$1 AND status='APPROVED'",
+       WHERE id=$1 AND status='APPROVED'
+       AND sender_phone_id=$2 AND sender_waba_id=$3 AND sender_locale=$4",
     )
     .bind(id)
+    .bind(&phone)
+    .bind(&waba)
+    .bind(&locale)
     .fetch_optional(&state.db)
     .await?;
     let template =
-        template.ok_or_else(|| AppError::Conflict("Campaign must be approved first".into()))?;
+        template.ok_or_else(|| {
+            AppError::Conflict("Create and approve a campaign for the current sender and locale".into())
+        })?;
     approved_meta_template(&state, &template).await?;
     crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let mut tx = state.db.begin().await?;
     let updated = sqlx::query(
         "UPDATE admin_marketing_campaign_drafts SET status='SENDING',launched_at=NOW()
-       WHERE id=$1 AND status='APPROVED'",
+       WHERE id=$1 AND status='APPROVED'
+       AND sender_phone_id=$2 AND sender_waba_id=$3 AND sender_locale=$4",
     )
     .bind(id)
+    .bind(&phone)
+    .bind(&waba)
+    .bind(&locale)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {
@@ -347,6 +400,7 @@ pub async fn launch(
        JOIN admin_marketing_memberships m ON m.segment_id=d.segment_id
        JOIN admin_marketing_contacts c ON c.id=m.contact_id
        WHERE d.id=$1 AND c.consent_status='OPTED_IN'
+         AND c.consent_sender_phone_id=d.sender_phone_id
          AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o
                         WHERE o.phone_e164=c.phone_e164)
          AND c.consent_evidence IS NOT NULL AND length(btrim(c.consent_evidence))>=12
@@ -395,12 +449,21 @@ pub async fn sending_state(
     let mut tx = state.db.begin().await?;
     crate::routes::control_center_routes::require_recent_step_up_using(&mut *tx, &admin, &headers)
         .await?;
+    let sender = if operation == "resume" {
+        Some(marketing_sender(&state)?)
+    } else {
+        None
+    };
     let updated = sqlx::query(
-        "UPDATE admin_marketing_campaign_drafts SET status=$3 WHERE id=$1 AND status=$2",
+        "UPDATE admin_marketing_campaign_drafts SET status=$3 WHERE id=$1 AND status=$2
+         AND ($3='PAUSED' OR (sender_phone_id=$4 AND sender_waba_id=$5 AND sender_locale=$6))",
     )
     .bind(id)
     .bind(before)
     .bind(after)
+    .bind(sender.as_ref().map(|s| s.0.as_str()))
+    .bind(sender.as_ref().map(|s| s.1.as_str()))
+    .bind(sender.as_ref().map(|s| s.2.as_str()))
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {
@@ -507,24 +570,31 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
     else {
         return Ok(0);
     };
-    // Keep pre-cutover deliveries untouched; they cannot be sent from a
-    // different sender merely because a runtime flag changed.
-    let secondary_enabled = state
-        .config
-        .secondary_meta_sender()
-        .map_err(AppError::Forbidden)?
-        .is_some();
-    if secondary_enabled {
-        return Ok(0);
-    }
-    let Some(phone_id) = state
-        .config
-        .crm_meta_phone_id()
-        .map_err(AppError::Forbidden)?
-        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
-    else {
-        return Ok(0);
-    };
+    let (phone_id, waba, locale) = marketing_sender(state)?;
+    // A sender or locale change pauses the old campaign; never transfer it.
+    sqlx::query(
+        "UPDATE admin_marketing_campaign_drafts SET status='PAUSED'
+         WHERE status='SENDING' AND (sender_phone_id IS DISTINCT FROM $1
+            OR sender_waba_id IS DISTINCT FROM $2 OR sender_locale IS DISTINCT FROM $3)",
+    )
+    .bind(&phone_id)
+    .bind(&waba)
+    .bind(&locale)
+    .execute(&state.db)
+    .await?;
+    // Revoke pending deliveries whose sender grant no longer matches.
+    sqlx::query(
+        "UPDATE admin_marketing_deliveries d SET status='cancelled',updated_at=NOW()
+         FROM admin_marketing_campaign_drafts k,admin_marketing_contacts c
+         WHERE d.campaign_id=k.id AND d.contact_id=c.id AND d.status='pending'
+           AND k.status='SENDING' AND k.sender_phone_id=$1
+           AND (c.consent_status<>'OPTED_IN' OR c.consent_recorded_at IS NULL
+             OR c.consent_sender_phone_id IS DISTINCT FROM k.sender_phone_id
+             OR EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o WHERE o.phone_e164=c.phone_e164))",
+    )
+    .bind(&phone_id)
+    .execute(&state.db)
+    .await?;
     let url = crate::routes::admin_whatsapp::meta_graph_endpoint(
         &state.config.meta_graph_api_version,
         &phone_id,
@@ -536,7 +606,6 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|_| AppError::InternalError("HTTP client unavailable".into()))?;
-    let locale = std::env::var("META_ADMIN_MARKETING_LOCALE").unwrap_or_else(|_| "en_US".into());
     let mut processed = 0;
     // At most three sends per minute per backend instance. Unknown outcomes
     // remain uncertain indefinitely pending signed provider status.
@@ -548,11 +617,16 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
          JOIN admin_marketing_contacts c ON c.id=d.contact_id
          JOIN admin_marketing_campaign_drafts k ON k.id=d.campaign_id
          WHERE d.status='pending' AND k.status='SENDING'
+          AND k.sender_phone_id=$1 AND k.sender_waba_id=$2 AND k.sender_locale=$3
+          AND c.consent_sender_phone_id=k.sender_phone_id
           AND c.consent_status='OPTED_IN' AND c.consent_recorded_at IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o
                          WHERE o.phone_e164=c.phone_e164)
          ORDER BY d.created_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED",
         )
+        .bind(&phone_id)
+        .bind(&waba)
+        .bind(&locale)
         .fetch_optional(&mut *tx)
         .await?;
         let Some((id, campaign_id, phone, template)) = row else {
@@ -567,18 +641,38 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        // Recheck live approval and the exact payload contract before provider IO.
+        // A missing/revoked template pauses this campaign without sending.
+        if approved_meta_template(state, &template).await.is_err() {
+            let mut tx = state.db.begin().await?;
+            sqlx::query("UPDATE admin_marketing_campaign_drafts SET status='PAUSED' WHERE id=$1 AND status='SENDING'")
+                .bind(campaign_id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE admin_marketing_deliveries SET status='pending',reserved_at=NULL,updated_at=NOW() WHERE id=$1 AND status='uncertain'")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            continue;
+        }
         // Recheck consent and cancellation after reservation before provider IO.
         let allowed: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM admin_marketing_deliveries d
          JOIN admin_marketing_contacts c ON c.id=d.contact_id
          JOIN admin_marketing_campaign_drafts k ON k.id=d.campaign_id
          WHERE d.id=$1 AND k.status='SENDING' AND c.consent_status='OPTED_IN'
+           AND k.sender_phone_id=$2 AND k.sender_waba_id=$3 AND k.sender_locale=$4
+           AND c.consent_sender_phone_id=k.sender_phone_id
            AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o
                           WHERE o.phone_e164=c.phone_e164)
            AND c.consent_evidence IS NOT NULL AND length(btrim(c.consent_evidence))>=12
            AND c.consent_recorded_at IS NOT NULL)",
         )
         .bind(id)
+        .bind(&phone_id)
+        .bind(&waba)
+        .bind(&locale)
         .fetch_one(&state.db)
         .await?;
         if !allowed || !activation_enabled() {
@@ -586,6 +680,7 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
                 "UPDATE admin_marketing_deliveries d
                  SET status=CASE WHEN k.status IN ('PAUSED','SENDING')
                          AND c.consent_status='OPTED_IN' AND c.consent_recorded_at IS NOT NULL
+                         AND c.consent_sender_phone_id=k.sender_phone_id
                          AND NOT EXISTS (SELECT 1 FROM whatsapp_marketing_opt_outs o
                                          WHERE o.phone_e164=c.phone_e164)
                          AND c.consent_evidence IS NOT NULL AND length(btrim(c.consent_evidence))>=12
@@ -690,6 +785,18 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         .execute(&state.db)
         .await?;
     }
+    sqlx::query(
+        "UPDATE admin_marketing_campaign_drafts k SET status='FINISHED'
+         WHERE k.status='SENDING' AND k.sender_phone_id=$1
+           AND k.sender_waba_id=$2 AND k.sender_locale=$3
+           AND NOT EXISTS(SELECT 1 FROM admin_marketing_deliveries d
+                          WHERE d.campaign_id=k.id AND d.status='pending')",
+    )
+    .bind(&phone_id)
+    .bind(&waba)
+    .bind(&locale)
+    .execute(&state.db)
+    .await?;
     Ok(processed)
 }
 #[cfg(test)]
