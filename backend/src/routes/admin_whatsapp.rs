@@ -445,6 +445,7 @@ pub async fn mark_verified_status(
     state: &AppState,
     provider_id: &str,
     status: &str,
+    sender_id: &str,
 ) -> Result<(), AppError> {
     if !valid_message_id(provider_id) || !matches!(status, "sent" | "delivered" | "read" | "failed")
     {
@@ -453,7 +454,7 @@ pub async fn mark_verified_status(
     // Late out-of-order callbacks cannot downgrade delivered/read states.
     sqlx::query(
         "UPDATE admin_whatsapp_messages SET status=$2
-         WHERE provider_message_id=$1 AND direction='OUT'
+         WHERE provider_message_id=$1 AND direction='OUT' AND sender_phone_id=$3
            AND (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
                 WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
            < (CASE $2 WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
@@ -462,6 +463,7 @@ pub async fn mark_verified_status(
     )
     .bind(provider_id)
     .bind(status)
+    .bind(sender_id)
     .execute(&state.db)
     .await?;
     Ok(())
@@ -686,7 +688,9 @@ pub async fn reply(
     .execute(&state.db)
     .await?;
     if reserved.rows_affected() != 1 {
-        return Err(AppError::Conflict("Reply request already reserved; refresh conversation".into()));
+        return Err(AppError::Conflict(
+            "Reply request already reserved; refresh conversation".into(),
+        ));
     }
     let client = reqwest::Client::builder()
         .https_only(true)
