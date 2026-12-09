@@ -336,15 +336,32 @@ pub async fn marketing_overview(
     admin: WebAdmin,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
-    let segments:Vec<Value>=sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',s.id,'name',s.name,'members',COUNT(m.contact_id))
-         FROM admin_marketing_segments s LEFT JOIN admin_marketing_memberships m ON s.id=m.segment_id
-         GROUP BY s.id ORDER BY s.name LIMIT 100"
-    ).fetch_all(&state.db).await?;
     let sender = state
         .config
         .crm_meta_phone_id()
         .map_err(AppError::Forbidden)?;
+    let sender_role = if state
+        .config
+        .secondary_meta_sender()
+        .map_err(AppError::Forbidden)?
+        .is_some()
+    {
+        "secondary"
+    } else {
+        "primary"
+    };
+    let segments: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',s.id,'name',s.name,'members',COUNT(m.contact_id),
+          'ready',COUNT(m.contact_id) FILTER (WHERE c.consent_status='OPTED_IN'
+             AND c.consent_sender_phone_id=$1
+             AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o WHERE o.phone_e164=c.phone_e164)))
+         FROM admin_marketing_segments s LEFT JOIN admin_marketing_memberships m ON s.id=m.segment_id
+         LEFT JOIN admin_marketing_contacts c ON c.id=m.contact_id
+         GROUP BY s.id ORDER BY s.name LIMIT 100",
+    )
+    .bind(&sender)
+    .fetch_all(&state.db)
+    .await?;
     let totals: Value = sqlx::query_scalar(
         "SELECT jsonb_build_object('all',COUNT(*),
           'opted_in',COUNT(*) FILTER (WHERE consent_status='OPTED_IN' AND consent_sender_phone_id=$1),
@@ -367,7 +384,7 @@ pub async fn marketing_overview(
     .await?;
     Ok(Json(
         json!({"segments":segments,"contacts":totals,"campaigns":campaigns,
-        "send_enabled":crate::routes::admin_campaign::activation_enabled(),"contact_import_requires_independent_opt_in":true,"sender_phone_id":sender}),
+        "send_enabled":crate::routes::admin_campaign::activation_enabled(),"contact_import_requires_independent_opt_in":true,"sender_phone_id":sender,"sender_role":sender_role}),
     ))
 }
 
