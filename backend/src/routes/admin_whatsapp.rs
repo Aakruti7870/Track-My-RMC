@@ -516,11 +516,14 @@ pub async fn mark_verified_status(
     sqlx::query(
         "UPDATE admin_whatsapp_messages SET status=$2
          WHERE provider_message_id=$1 AND direction='OUT' AND sender_phone_id=$3
-           AND (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
-                WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
-           < (CASE $2 WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
-                WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
-           AND (status NOT IN ('delivered','read') OR $2 NOT IN ('failed'))",
+           AND (
+               (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
+                    WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
+               < (CASE $2 WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
+                    WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
+               OR ($2='failed' AND status IN ('accepted','sent','uncertain'))
+           )
+           AND (status NOT IN ('delivered','read') OR $2 <> 'failed')",
     )
     .bind(provider_id)
     .bind(status)
@@ -710,11 +713,15 @@ pub async fn reply(
             "Customer service window closed: send an approved template message to reopen".into(),
         ));
     }
-    let already: Option<String> =
-        sqlx::query_scalar("SELECT status FROM admin_whatsapp_messages WHERE request_id=$1")
-            .bind(body.request_id)
-            .fetch_optional(&state.db)
-            .await?;
+    let already: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM admin_whatsapp_messages
+         WHERE request_id=$1 AND sender_phone_id=$2 AND customer_phone=$3 AND direction='OUT'",
+    )
+    .bind(body.request_id)
+    .bind(&sender)
+    .bind(&phone)
+    .fetch_optional(&state.db)
+    .await?;
     if let Some(status) = already {
         return Ok(Json(json!({"status":status,"repeated_request":true})));
     }
@@ -1153,11 +1160,15 @@ pub async fn reopen_template(
         .as_deref()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Forbidden("Meta sender token unavailable".into()))?;
-    let already: Option<String> =
-        sqlx::query_scalar("SELECT status FROM admin_whatsapp_messages WHERE request_id=$1")
-            .bind(body.request_id)
-            .fetch_optional(&state.db)
-            .await?;
+    let already: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM admin_whatsapp_messages
+         WHERE request_id=$1 AND sender_phone_id=$2 AND customer_phone=$3 AND direction='OUT'",
+    )
+    .bind(body.request_id)
+    .bind(&sender)
+    .bind(&phone)
+    .fetch_optional(&state.db)
+    .await?;
     if let Some(status) = already {
         return Ok(Json(json!({"status":status,"repeated_request":true})));
     }
