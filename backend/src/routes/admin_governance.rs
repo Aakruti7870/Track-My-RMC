@@ -341,7 +341,10 @@ pub async fn marketing_overview(
          FROM admin_marketing_segments s LEFT JOIN admin_marketing_memberships m ON s.id=m.segment_id
          GROUP BY s.id ORDER BY s.name LIMIT 100"
     ).fetch_all(&state.db).await?;
-    let sender = state.config.crm_meta_phone_id().map_err(AppError::Forbidden)?;
+    let sender = state
+        .config
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?;
     let totals: Value = sqlx::query_scalar(
         "SELECT jsonb_build_object('all',COUNT(*),
           'opted_in',COUNT(*) FILTER (WHERE consent_status='OPTED_IN' AND consent_sender_phone_id=$1),
@@ -466,8 +469,20 @@ pub async fn import_contacts(
     let clean = clean_contacts(&body.contacts)?;
     crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let tx = state.db.begin().await?;
-    let sender = state.config.crm_meta_phone_id().map_err(AppError::Forbidden)?;
-    import_contacts_in_tx(&admin, body.segment_id, &clean, why, tx, false, sender.as_deref()).await
+    let sender = state
+        .config
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?;
+    import_contacts_in_tx(
+        &admin,
+        body.segment_id,
+        &clean,
+        why,
+        tx,
+        false,
+        sender.as_deref(),
+    )
+    .await
 }
 
 fn clean_contacts(contacts: &[ImportedContact]) -> Result<Vec<(String, String)>, AppError> {
@@ -644,7 +659,10 @@ pub async fn create_broadcast(
     .bind(json!({"name":name,"reason":why,"atomic_import":true}))
     .execute(&mut *tx)
     .await?;
-    let sender = state.config.crm_meta_phone_id().map_err(AppError::Forbidden)?;
+    let sender = state
+        .config
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?;
     import_contacts_in_tx(&admin, id, &clean, why, tx, true, sender.as_deref()).await
 }
 
