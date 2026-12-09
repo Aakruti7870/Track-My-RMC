@@ -90,6 +90,17 @@ pub async fn consent(
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
     let why = reason(&body.reason)?;
+    if body.status == "OPTED_IN"
+        && state
+            .config
+            .secondary_meta_sender()
+            .map_err(AppError::Forbidden)?
+            .is_some()
+    {
+        return Err(AppError::Forbidden(
+            "Secondary marketing requires explicit sender-scoped consent".into(),
+        ));
+    }
     let phone = normalized(&body.phone)?;
     if !matches!(body.status.as_str(), "OPTED_IN" | "OPTED_OUT") {
         return Err(AppError::BadRequest(
@@ -294,6 +305,18 @@ pub async fn launch(
             "Admin marketing broadcasts are not activated for this release".into(),
         ));
     }
+    // Old campaign deliveries are not sender-pinned. Do not transfer them
+    // to another WhatsApp number without independently recorded consent.
+    if state
+        .config
+        .secondary_meta_sender()
+        .map_err(AppError::Forbidden)?
+        .is_some()
+    {
+        return Err(AppError::Forbidden(
+            "Secondary marketing launch requires sender-scoped consent and queue reconciliation".into(),
+        ));
+    }
     let why = reason(&body.reason)?;
     let template: Option<String> = sqlx::query_scalar(
         "SELECT whatsapp_template FROM admin_marketing_campaign_drafts
@@ -483,11 +506,16 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
     else {
         return Ok(0);
     };
+    // Keep pre-cutover deliveries untouched; they cannot be sent from a
+    // different sender merely because a runtime flag changed.
     let secondary_enabled = state
         .config
         .secondary_meta_sender()
         .map_err(AppError::Forbidden)?
         .is_some();
+    if secondary_enabled {
+        return Ok(0);
+    }
     let Some(phone_id) = state
         .config
         .crm_meta_phone_id()
@@ -538,18 +566,6 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        // A queued campaign may predate the account cutover. Do not send
-        // without checking the new WABA and the supported payload contract.
-        if secondary_enabled && approved_meta_template(state, &template).await.is_err() {
-            sqlx::query(
-                "UPDATE admin_marketing_deliveries SET status='pending',
-                 reserved_at=NULL,updated_at=NOW() WHERE id=$1 AND status='uncertain'",
-            )
-            .bind(id)
-            .execute(&state.db)
-            .await?;
-            break;
-        }
         // Recheck consent and cancellation after reservation before provider IO.
         let allowed: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM admin_marketing_deliveries d
