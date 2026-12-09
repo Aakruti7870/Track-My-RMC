@@ -83,7 +83,10 @@ pub async fn contacts(
     Query(query): Query<ContactFilter>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("support.manage")?;
-    let sender = state.config.crm_meta_phone_id().map_err(AppError::Forbidden)?;
+    let sender = state
+        .config
+        .crm_meta_phone_id()
+        .map_err(AppError::Forbidden)?;
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',c.id,'phone',c.phone_e164,'name',c.display_name,
          'consent_status',CASE WHEN c.consent_status='OPTED_IN'
@@ -373,10 +376,9 @@ pub async fn launch(
     .bind(&locale)
     .fetch_optional(&state.db)
     .await?;
-    let template =
-        template.ok_or_else(|| {
-            AppError::Conflict("Create and approve a campaign for the current sender and locale".into())
-        })?;
+    let template = template.ok_or_else(|| {
+        AppError::Conflict("Create and approve a campaign for the current sender and locale".into())
+    })?;
     approved_meta_template(&state, &template).await?;
     crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let mut tx = state.db.begin().await?;
@@ -533,6 +535,7 @@ pub async fn mark_provider_status(
     state: &AppState,
     provider_id: &str,
     status: &str,
+    sender_id: &str,
 ) -> Result<(), AppError> {
     if !provider_id.starts_with("wamid.")
         || provider_id.len() > 200
@@ -543,6 +546,9 @@ pub async fn mark_provider_status(
     sqlx::query(
         "UPDATE admin_marketing_deliveries SET status=$2,updated_at=NOW()
          WHERE provider_message_id=$1
+           AND EXISTS(SELECT 1 FROM admin_marketing_campaign_drafts k
+                      WHERE k.id=admin_marketing_deliveries.campaign_id
+                        AND (k.sender_phone_id=$3 OR (k.sender_phone_id IS NULL AND $4)))
            AND (
                (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3
                      WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END)
@@ -554,6 +560,8 @@ pub async fn mark_provider_status(
     )
     .bind(provider_id)
     .bind(status)
+    .bind(sender_id)
+    .bind(state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender_id))
     .execute(&state.db)
     .await?;
     Ok(())
@@ -645,14 +653,22 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         // A missing/revoked template pauses this campaign without sending.
         if approved_meta_template(state, &template).await.is_err() {
             let mut tx = state.db.begin().await?;
-            sqlx::query("UPDATE admin_marketing_campaign_drafts SET status='PAUSED' WHERE id=$1 AND status='SENDING'")
-                .bind(campaign_id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("UPDATE admin_marketing_deliveries SET status='pending',reserved_at=NULL,updated_at=NOW() WHERE id=$1 AND status='uncertain'")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "UPDATE admin_marketing_campaign_drafts SET status='PAUSED' WHERE id=$1 AND status='SENDING'",
+            )
+            .bind(campaign_id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE admin_marketing_deliveries d
+                 SET status=CASE WHEN k.status='PAUSED' THEN 'pending' ELSE 'cancelled' END,
+                     reserved_at=NULL,updated_at=NOW()
+                 FROM admin_marketing_campaign_drafts k
+                 WHERE d.id=$1 AND d.status='uncertain' AND k.id=d.campaign_id",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await?;
             continue;
         }
