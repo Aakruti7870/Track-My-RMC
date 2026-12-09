@@ -112,6 +112,7 @@ pub struct ConsentInput {
     pub source: String,
     pub reason: String,
     pub sender: Option<String>,
+    pub expected_sender_phone_id: Option<String>,
 }
 pub async fn consent(
     State(state): State<AppState>,
@@ -166,6 +167,13 @@ pub async fn consent(
         }
         .filter(|id| !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit()))
         .ok_or_else(|| AppError::BadRequest("Select the explicitly consented sender".into()))?;
+        if (secondary.is_some() || body.expected_sender_phone_id.is_some())
+            && body.expected_sender_phone_id.as_deref() != Some(selected.as_str())
+        {
+            return Err(AppError::Conflict(
+                "Sender changed or was not confirmed; refresh before recording consent".into(),
+            ));
+        }
         if body.source == "whatsapp_explicit_opt_in" {
             let inbound: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM admin_whatsapp_messages
