@@ -221,4 +221,21 @@ async fn dispatch_activates_both_events_once_with_separate_consent(db: PgPool) {
     .await
     .unwrap();
     assert_eq!((event_count, promo_count), (1, 1));
+
+    // Receipt scope starts unset and accepts only a numeric Meta sender ID.
+    let sender: Option<String> = sqlx::query_scalar(
+        "SELECT sender_phone_id FROM dispatch_whatsapp_marketing_events WHERE order_id=$1",
+    )
+    .bind(order)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(sender.is_none());
+    assert!(sqlx::query(
+        "UPDATE dispatch_whatsapp_marketing_events SET sender_phone_id='invalid' WHERE order_id=$1",
+    )
+    .bind(order)
+    .execute(&db)
+    .await
+    .is_err());
 }
