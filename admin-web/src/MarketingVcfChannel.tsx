@@ -1,5 +1,5 @@
 import { parseCsvRows } from './csvRows';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import apiClient from './api';
 
 export type ParsedVcfLead = {
@@ -276,5 +276,88 @@ export function MarketingVcfChannel({onChannelCreated}: {onChannelCreated?: (cha
       {notice&&<p role="status" style={{margin:0,color:'var(--tm-success-text)'}}>{notice}</p>}
       <button type="submit" style={button} disabled={busy||reading||!summary?.contacts.length||channelName.trim().length<3}>{busy?'Creating broadcast…':'Create Broadcast Channel'}</button>
     </form>
+  </section>;
+}
+
+type ConsentContact = {id:string;phone:string;name:string;consent_status:string};
+export function MarketingContactConsent({segmentId,senderRole,senderId,onSaved}: {
+  segmentId:string;senderRole:'primary'|'secondary';senderId:string;onSaved:()=>void;
+}) {
+  const [contacts,setContacts]=useState<ConsentContact[]>([]);
+  const [selected,setSelected]=useState('');
+  const [status,setStatus]=useState<'OPTED_IN'|'OPTED_OUT'>('OPTED_OUT');
+  const [source,setSource]=useState('signed_form');
+  const [evidence,setEvidence]=useState('');
+  const [reason,setReason]=useState('');
+  const [confirmed,setConfirmed]=useState(false);
+  const [search,setSearch]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [revision,setRevision]=useState(0);
+  const active=contacts.find(c=>c.id===selected);
+  useEffect(()=>{
+    let current=true;
+    void apiClient.get('/api/control-center/marketing/contacts',{params:{segment_id:segmentId}})
+      .then(({data})=>{if(current)setContacts(Array.isArray(data.contacts)?data.contacts:[]);})
+      .catch(()=>{if(current)setError('Unable to load consent records. Refresh this channel.');});
+    return ()=>{current=false;};
+  },[segmentId,revision]);
+  async function record(e:React.FormEvent) {
+    e.preventDefault();
+    if(!active||busy||evidence.trim().length<12||reason.trim().length<10||
+       (status==='OPTED_IN'&&(!confirmed||!senderId)))return;
+    setBusy(true);setError('');setNotice('');
+    try{
+      await apiClient.post('/api/control-center/marketing/contacts/consent',{
+        phone:active.phone,status,source:status==='OPTED_OUT'?'customer_opt_out':source,
+        evidence:evidence.trim(),reason:reason.trim(),sender:senderRole,
+        expected_sender_phone_id:senderId||undefined,
+      });
+      setEvidence('');setReason('');setConfirmed(false);setStatus('OPTED_OUT');
+      setNotice('Consent updated. No message was sent.');setRevision(v=>v+1);onSaved();
+    }catch(e:unknown){
+      const response=e&&typeof e==='object'&&'response' in e?
+        (e as {response?:{data?:{message?:string;error?:string}}}).response?.data:undefined;
+      setError(response?.message||response?.error||'Consent update rejected. Check evidence and administrator step-up.');
+    }finally{setBusy(false);}
+  }
+  const filtered=contacts.filter(c=>(c.name+' '+c.phone).toLowerCase().includes(search.toLowerCase()));
+  return <section aria-label="Sender consent review" style={{...panel,padding:12}}>
+    <h4 style={{margin:0}}>Sender-specific consent</h4>
+    <p style={{fontSize:12,margin:0,color:'var(--tm-muted)'}}>
+      Active sender: {senderRole} · {senderId||'Not configured'}. Record evidence for each recipient.
+      A STOP request blocks marketing from every sender.
+    </p>
+    <input type="search" aria-label="Search consent contacts" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search contact" style={field}/>
+    <label>Recipient
+      <select aria-label="Consent recipient" value={selected} style={field} disabled={busy}
+        onChange={e=>{setSelected(e.target.value);setEvidence('');setReason('');setConfirmed(false);setStatus('OPTED_OUT');}}>
+        <option value="">Select recipient</option>
+        {filtered.map(c=><option key={c.id} value={c.id}>{c.name||c.phone} · {c.phone} · {c.consent_status}</option>)}
+      </select>
+    </label>
+    {active&&<form onSubmit={e=>void record(e)} style={{display:'grid',gap:8}}>
+      <label>Consent decision
+        <select value={status} onChange={e=>{setStatus(e.target.value==='OPTED_IN'?'OPTED_IN':'OPTED_OUT');setConfirmed(false);}} style={field} disabled={busy}>
+          <option value="OPTED_OUT">Opt out — all senders</option><option value="OPTED_IN">Explicit marketing opt-in — selected sender</option>
+        </select>
+      </label>
+      {status==='OPTED_IN'&&<>
+        <label>Evidence source
+          <select value={source} onChange={e=>setSource(e.target.value)} style={field} disabled={busy}>
+            <option value="signed_form">Signed form</option><option value="recorded_customer_request">Recorded customer request</option>
+            <option value="customer_checkbox">Explicit customer checkbox</option>
+          </select>
+        </label>
+        <label style={{fontSize:12}}><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={busy}/>
+          I verified explicit permission for marketing from this exact WhatsApp sender.</label>
+      </>}
+      <label>Evidence (12–500 characters)<textarea required minLength={12} maxLength={500} value={evidence} onChange={e=>setEvidence(e.target.value)} style={field} disabled={busy}/></label>
+      <label>Audit reason<input required minLength={10} maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} style={field} disabled={busy}/></label>
+      <button type="submit" style={button} disabled={busy||evidence.trim().length<12||reason.trim().length<10||(status==='OPTED_IN'&&(!confirmed||!senderId))}>Save recipient consent</button>
+    </form>}
+    {error&&<p role="alert" style={{margin:0,color:'var(--tm-error-text)'}}>{error}</p>}
+    {notice&&<p role="status" style={{margin:0,color:'var(--tm-success-text)'}}>{notice}</p>}
   </section>;
 }
