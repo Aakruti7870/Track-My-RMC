@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, Pressable, ScrollView, StyleSheet, View, ViewStyle } from "react-native";
+import { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, ScrollView, StyleSheet, View, ViewStyle } from "react-native";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { computeCarouselMetrics, useResponsiveLayout } from "@/src/hooks/useResponsiveLayout";
@@ -21,6 +21,8 @@ export type CarouselAction = typeof SLIDES[number]["id"];
 const AUTO_MS = 4500;
 const SLIDE_COUNT = SLIDES.length;
 const MAX_WIDTH = 839;
+// All six existing WebP banner assets have these exact dimensions.
+const BANNER_ASPECT_RATIO = 1672 / 941;
 
 export function HomeCarousel({ onAction, style }: { onAction: (action: CarouselAction) => void; style?: ViewStyle }) {
   const { colors, reduceMotion } = useTheme();
@@ -32,10 +34,18 @@ export function HomeCarousel({ onAction, style }: { onAction: (action: CarouselA
   const scrollRef = useRef<ScrollView>(null);
 
   const effectiveWidth = containerWidth > 0 ? containerWidth : Math.min(viewportWidth - 24, MAX_WIDTH);
-  const metrics = useMemo(
-    () => computeCarouselMetrics(effectiveWidth, viewportHeight, sizeClass),
-    [effectiveWidth, viewportHeight, sizeClass]
-  );
+  const metrics = useMemo(() => {
+    const layout = computeCarouselMetrics(effectiveWidth, viewportHeight, sizeClass);
+    // Browser chrome can shorten a portrait viewport and trigger the shared height cap.
+    // Keep the original artwork full-width on compact portrait web only.
+    if (Platform.OS === "web" && !layout.isMultiSlide && viewportWidth <= viewportHeight) {
+      return { ...layout, height: layout.slideWidth / BANNER_ASPECT_RATIO };
+    }
+    return layout;
+  }, [effectiveWidth, viewportHeight, sizeClass, viewportWidth]);
+  // Only fill genuine horizontal letterboxing on web. Native rendering is unchanged.
+  const extendWebEdges = Platform.OS === "web" &&
+    metrics.slideWidth - metrics.height * BANNER_ASPECT_RATIO > 1;
   const maxScrollX = useMemo(() => {
     const totalContent = SLIDE_COUNT * metrics.slideWidth + (SLIDE_COUNT - 1) * metrics.slideGap;
     return Math.max(0, totalContent - effectiveWidth);
@@ -146,25 +156,27 @@ export function HomeCarousel({ onAction, style }: { onAction: (action: CarouselA
                 ]}
               >
                 {/* Decorative backing fills letterbox space only; the original artwork stays sharp. */}
-                <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
-                  <Image
-                    source={slide.source}
-                    style={StyleSheet.absoluteFill}
-                    contentFit="cover"
-                    contentPosition="center"
-                    blurRadius={18}
-                    cachePolicy="memory-disk"
-                    priority="low"
-                    accessible={false}
-                  />
-                  <LinearGradient
-                    colors={[colors.surfaceSecondary + "66", "transparent", colors.surfaceSecondary + "66"]}
-                    start={{ x: 0, y: 0.5 }}
-                    end={{ x: 1, y: 0.5 }}
-                    locations={[0, 0.5, 1]}
-                    style={StyleSheet.absoluteFill}
-                  />
-                </View>
+                {extendWebEdges ? (
+                  <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
+                    <Image
+                      source={slide.source}
+                      style={StyleSheet.absoluteFill}
+                      contentFit="cover"
+                      contentPosition="center"
+                      blurRadius={18}
+                      cachePolicy="memory-disk"
+                      priority="low"
+                      accessible={false}
+                    />
+                    <LinearGradient
+                      colors={[colors.surfaceSecondary + "66", "transparent", colors.surfaceSecondary + "66"]}
+                      start={{ x: 0, y: 0.5 }}
+                      end={{ x: 1, y: 0.5 }}
+                      locations={[0, 0.5, 1]}
+                      style={StyleSheet.absoluteFill}
+                    />
+                  </View>
+                ) : null}
                 <Image
                   source={slide.source}
                   style={StyleSheet.absoluteFill}
