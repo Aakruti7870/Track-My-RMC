@@ -93,7 +93,7 @@ try {
       if(path==='/api/control-center/marketing/overview')return reply({
         segments:channels.map(c=>({id:c.id,name:c.name,members:c.contacts.size})),
         contacts:{all:importedPhones.size,opted_in:importedPhones.size,opted_out:0,unverified:0},
-        campaigns,send_enabled:false
+        campaigns,send_enabled:false,sender_phone_id:'123456789',sender_role:'secondary',sender_locale:'en_US'
       });
       if(path==='/api/control-center/marketing/campaigns'&&route.request().method()==='POST'){
         const body=route.request().postDataJSON();
@@ -360,6 +360,10 @@ try {
     assert.equal(channels.length,1,'Only the user-created channel exists');
     assert.equal(importCalls,1);
     assert(channels[0].contacts.has('+919876543210'),'vCard telephone URI must retain the contact');
+    const templatePicker=page.getByLabel('Select approved WhatsApp template');
+    await templatePicker.waitFor();
+    assert.equal(await templatePicker.inputValue(),'','Template selection must be explicit after refresh');
+    await templatePicker.selectOption('synthetic_approved_template');
     await button('Start Messaging').click();
     await page.getByText('Live sending is currently paused by backend release policy',{exact:false}).waitFor();
     await button('Cancel').click();
