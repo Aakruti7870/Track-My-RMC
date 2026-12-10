@@ -25,7 +25,7 @@ export interface ParsedVoiceCommand {
 const DEVANAGARI_DIGITS = "०१२३४५६७८९";
 const GRADE_REGEX = /\b(m\s*-?\s*(?:10|15|20|25|30|35|40|45|50|55|60))\b/i;
 const QTY_WITH_UNIT_REGEX =
-  /(\d+(?:\.\d+)?)\s*(?:m3|m³|cum|cbm|cubic\s*meter|cubic\s*metre|घन\s*मीटर|मीटर|लोड|loads?)\b/i;
+  /(?<![\d.+-])(\d+(?:\.\d+)?)\s*(?:m3|m³|cum|cbm|cubic\s*meters?|cubic\s*metres?|घन\s*मीटर)(?![\p{L}\p{N}\p{M}])/iu;
 const ORDER_INTENT_REGEX = /(order|concrete|book|rmc|ऑर्डर|बुक|कंक्रीट|काँक्रीट)/i;
 
 function normalizeIndic(input: string): string {
@@ -42,10 +42,13 @@ function extractGrade(input: string): string | undefined {
 
 function extractQuantity(input: string, allowBareNumber: boolean): string | undefined {
   const cleaned = input.replace(GRADE_REGEX, " ");
+  // A truck load is not a fixed concrete volume. Do not infer m³ from load counts,
+  // plain metres, kilograms, or a signed/negative number.
+  if (/(?:\bloads?\b|लोड|(?<!घन\s)मीटर|\bkg\b|\btonnes?\b|\btons?\b|\bmet(?:er|re)s?\b(?!\s*cubic))/iu.test(cleaned.replace(QTY_WITH_UNIT_REGEX, " "))) return undefined;
   const unitMatch = cleaned.match(QTY_WITH_UNIT_REGEX);
-  const raw =
-    unitMatch?.[1] ??
-    (allowBareNumber ? cleaned.match(/\b(\d+(?:\.\d+)?)\b/)?.[1] : undefined);
+  const bareNumbers = [...cleaned.matchAll(/(?<![\d.+-])(\d+(?:\.\d+)?)(?![\d.])/g)];
+  const raw = unitMatch?.[1] ??
+    (allowBareNumber && bareNumbers.length === 1 && !/[-+]\s*\d/.test(cleaned) ? bareNumbers[0][1] : undefined);
   if (!raw) return undefined;
   const num = Number(raw);
   if (!Number.isFinite(num) || num <= 0 || num > 5000) return undefined;
