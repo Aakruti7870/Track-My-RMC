@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, Pressable, ScrollView, StyleSheet, View, ViewStyle } from "react-native";
 import { Image } from "expo-image";
+import { LinearGradient } from "expo-linear-gradient";
 import { computeCarouselMetrics, useResponsiveLayout } from "@/src/hooks/useResponsiveLayout";
 import { useWebCarousel } from "@/src/hooks/useWebCarousel";
 import { useTheme } from "@/src/theme/ThemeProvider";
@@ -144,6 +145,26 @@ export function HomeCarousel({ onAction, style }: { onAction: (action: CarouselA
                   { width: metrics.slideWidth, height: metrics.height },
                 ]}
               >
+                {/* Decorative backing fills letterbox space only; the original artwork stays sharp. */}
+                <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
+                  <Image
+                    source={slide.source}
+                    style={StyleSheet.absoluteFill}
+                    contentFit="cover"
+                    contentPosition="center"
+                    blurRadius={18}
+                    cachePolicy="memory-disk"
+                    priority="low"
+                    accessible={false}
+                  />
+                  <LinearGradient
+                    colors={[colors.surfaceSecondary + "66", "transparent", colors.surfaceSecondary + "66"]}
+                    start={{ x: 0, y: 0.5 }}
+                    end={{ x: 1, y: 0.5 }}
+                    locations={[0, 0.5, 1]}
+                    style={StyleSheet.absoluteFill}
+                  />
+                </View>
                 <Image
                   source={slide.source}
                   style={StyleSheet.absoluteFill}
