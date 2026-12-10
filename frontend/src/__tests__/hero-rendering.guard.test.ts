@@ -51,6 +51,27 @@ describe('final login and customer hero guards', () => {
     assert.ok(!carousel.includes('support.png'));
   });
 
+  it('limits aspect-ratio correction and edge extensions to web without changing the shared metrics', () => {
+    assert.match(carousel, /const BANNER_ASPECT_RATIO = 1672 \/ 941;/);
+    assert.match(carousel, /if \(Platform\.OS === "web" && !layout\.isMultiSlide && viewportWidth <= viewportHeight\) \{\s*return \{ \.\.\.layout, height: layout\.slideWidth \/ BANNER_ASPECT_RATIO \};\s*\}\s*return layout;/);
+    assert.match(carousel, /const extendWebEdges = Platform\.OS === "web" &&\s*metrics\.slideWidth - metrics\.height \* BANNER_ASPECT_RATIO > 1;/);
+    assert.match(carousel, /\{extendWebEdges \? \(\s*<View pointerEvents="none"/);
+  });
+
+  it('fills letterbox gaps behind the untouched contain-fit foreground', () => {
+    const backing = carousel.indexOf('Decorative backing fills letterbox space only');
+    const cover = carousel.indexOf('contentFit="cover"', backing);
+    const blur = carousel.indexOf('blurRadius={18}', cover);
+    const fade = carousel.indexOf('<LinearGradient', blur);
+    const backingEnd = carousel.indexOf('</View>', fade);
+    const foreground = carousel.indexOf('contentFit="contain"', backingEnd);
+    assert.ok(backing >= 0 && cover > backing && blur > cover && fade > blur && backingEnd > fade && foreground > backingEnd);
+    assert.match(carousel.slice(backing, cover), /pointerEvents="none"/);
+    assert.match(carousel.slice(backing, cover), /source=\{slide\.source\}/);
+    assert.match(carousel.slice(backingEnd, foreground), /source=\{slide\.source\}/);
+    assert.doesNotMatch(carousel.slice(backingEnd, foreground), /blurRadius/);
+  });
+
   it('uses two theme backgrounds with a subdued image layer and matte card surfaces', () => {
     const layout = fs.readFileSync(path.join(root, 'app/_layout.tsx'), 'utf8');
     const scene = fs.readFileSync(path.join(root, 'src/theme/sceneBackground.ts'), 'utf8');
