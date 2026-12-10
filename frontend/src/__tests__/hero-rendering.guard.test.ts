@@ -51,6 +51,13 @@ describe('final login and customer hero guards', () => {
     assert.ok(!carousel.includes('support.png'));
   });
 
+  it('limits aspect-ratio correction and edge extensions to web without changing the shared metrics', () => {
+    assert.match(carousel, /const BANNER_ASPECT_RATIO = 1672 \/ 941;/);
+    assert.match(carousel, /if \(Platform\.OS === "web" && !layout\.isMultiSlide && viewportWidth <= viewportHeight\) \{\s*return \{ \.\.\.layout, height: layout\.slideWidth \/ BANNER_ASPECT_RATIO \};\s*\}\s*return layout;/);
+    assert.match(carousel, /const extendWebEdges = Platform\.OS === "web" &&\s*metrics\.slideWidth - metrics\.height \* BANNER_ASPECT_RATIO > 1;/);
+    assert.match(carousel, /\{extendWebEdges \? \(\s*<View pointerEvents="none"/);
+  });
+
   it('fills letterbox gaps behind the untouched contain-fit foreground', () => {
     const backing = carousel.indexOf('Decorative backing fills letterbox space only');
     const cover = carousel.indexOf('contentFit="cover"', backing);
