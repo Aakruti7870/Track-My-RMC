@@ -1366,6 +1366,10 @@ pub fn build_app_router(state: AppState) -> Router {
             post(commercial_razorpay_test::verify_payment),
         )
         .route(
+            "/api/payments/razorpay/test/orders/:id/reconcile",
+            post(commercial_razorpay_test::reconcile),
+        )
+        .route(
             "/api/payments/cashfree/commercial-sandbox/plants/:plant_id",
             get(commercial_cashfree_sandbox::context),
         )
