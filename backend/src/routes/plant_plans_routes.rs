@@ -583,8 +583,10 @@ pub async fn publish_catalog(
     )
     .bind(admin.user_id)
     .bind(next.to_string())
-    .bind(json!({"previous_version":current.version,"previous_prices":current.prices,
-        "new_prices":body.prices,"reason":reason,"checkout_available":false}))
+    .bind(
+        json!({"previous_version":current.version,"previous_prices":current.prices,
+        "new_prices":body.prices,"reason":reason,"checkout_available":false}),
+    )
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
