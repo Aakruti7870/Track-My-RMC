@@ -247,3 +247,31 @@ async fn staff_cannot_create_live_commercial_orders(db: PgPool) {
         .await
         .is_ok());
 }
+
+#[sqlx::test]
+async fn annual_launch_policy_requires_current_verified_annual_period(db: PgPool) {
+    let (owner, plant) = fixture(&db, "STRICT-ANNUAL").await;
+    let (_, unpaid_plant) = fixture(&db, "STRICT-UNPAID").await;
+    assert!(annual(&db, unpaid_plant).await);
+    sqlx::query(
+        "UPDATE commercial_access_policy SET annual_required=TRUE,activated_at=clock_timestamp()
+         WHERE singleton",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(!annual(&db, plant).await);
+    assert!(!annual(&db, unpaid_plant).await);
+    let order = reserve(&db, owner, plant, "ENTERPRISE_12M", "annual", 7999900)
+        .await
+        .unwrap();
+    verify(&db, order, "501").await.unwrap();
+    assert!(annual(&db, plant).await);
+    assert!(!annual(&db, unpaid_plant).await);
+    sqlx::query("UPDATE commercial_live_entitlements SET refund_review=TRUE WHERE order_id=$1")
+        .bind(order)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(!annual(&db, plant).await);
+}
