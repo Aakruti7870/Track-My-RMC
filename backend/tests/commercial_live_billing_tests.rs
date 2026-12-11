@@ -412,22 +412,27 @@ async fn razorpay_test_ledger_cannot_change_live_entitlements(db: PgPool) {
         .execute(&db)
         .await
         .is_err());
-    sqlx::query("UPDATE commercial_razorpay_test_orders SET status='PENDING',
-        provider_order_id='order_Fixture' WHERE id=$1")
-        .bind(id)
-        .execute(&db)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE commercial_razorpay_test_orders SET status='VERIFIED',
-        provider_payment_id='pay_Fixture',verified_at=NOW() WHERE id=$1")
-        .bind(id)
-        .execute(&db)
-        .await
-        .unwrap();
-    let changed = sqlx::query("UPDATE commercial_razorpay_test_orders SET amount_minor=100 WHERE id=$1")
-        .bind(id)
-        .execute(&db)
-        .await;
+    sqlx::query(
+        "UPDATE commercial_razorpay_test_orders SET status='PENDING',
+        provider_order_id='order_Fixture' WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE commercial_razorpay_test_orders SET status='VERIFIED',
+        provider_payment_id='pay_Fixture',verified_at=NOW() WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
+    let changed =
+        sqlx::query("UPDATE commercial_razorpay_test_orders SET amount_minor=100 WHERE id=$1")
+            .bind(id)
+            .execute(&db)
+            .await;
     assert!(changed.is_err());
     let live: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM commercial_live_orders WHERE plant_id=$1),
