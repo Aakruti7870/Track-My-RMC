@@ -800,6 +800,8 @@ if values["COMMERCIAL_LIVE_RECONCILE_ENABLED"] == "true":
         sys.exit("Dedicated live commercial credentials required for reconciliation")
 if values["COMMERCIAL_LIVE_REQUIRE_ANNUAL"] == "true" and values["COMMERCIAL_LIVE_MERCHANT_APPROVED"] != "true":
     sys.exit("Annual-only launch requires approved commercial merchant configuration")
+if values["COMMERCIAL_REGISTRATION_CHECKOUT_ENABLED"] == "true" and values["COMMERCIAL_LIVE_CHECKOUT_ENABLED"] != "true":
+    sys.exit("Registration checkout requires approved live commercial checkout")
 if values["COMMERCIAL_LIVE_CHECKOUT_ENABLED"] == "true":
     for key in ("COMMERCIAL_LIVE_MERCHANT_APPROVED", "COMMERCIAL_LIVE_RECONCILE_ENABLED", "COMMERCIAL_LIVE_EMAIL_ENABLED", "COMMERCIAL_LIVE_REQUIRE_ANNUAL"):
         if values[key] != "true":
