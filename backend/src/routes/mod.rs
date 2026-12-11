@@ -1321,7 +1321,8 @@ pub fn build_app_router(state: AppState) -> Router {
         )
         .route(
             "/api/control-center/commercial-refunds/:kind/:scope/:order_id",
-            get(commercial_cashfree_live::refunds::list).post(commercial_cashfree_live::refunds::request),
+            get(commercial_cashfree_live::refunds::list)
+                .post(commercial_cashfree_live::refunds::request),
         )
         .route(
             "/api/control-center/commercial-refunds/:kind/:scope/:order_id/:id/decide",
