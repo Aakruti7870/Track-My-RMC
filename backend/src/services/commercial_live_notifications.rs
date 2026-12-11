@@ -15,6 +15,11 @@ pub async fn enqueue_reminders(state: &AppState) -> Result<(), AppError> {
     {
         return Ok(());
     }
+    enqueue_reminders_db(&state.db).await
+}
+
+/// Database-only queue operation; also used by synthetic regression tests.
+pub async fn enqueue_reminders_db(db: &sqlx::PgPool) -> Result<(), AppError> {
     // The unique event key makes owner email and all in-app notices atomic
     // and idempotent across replicas. A renewal changes the expiration key.
     sqlx::query(
@@ -51,7 +56,7 @@ pub async fn enqueue_reminders(state: &AppState) -> Result<(), AppError> {
         INSERT INTO notifications(user_id,title,body,notification_type,reference_id)
         SELECT user_id,subject,body,'commercial_renewal',id::text FROM recipients",
     )
-    .execute(&state.db)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -69,8 +74,8 @@ pub async fn tick_email(state: &AppState) -> Result<(), AppError> {
     }
     // Suppress stale reminders after renewal, refund review or owner change.
     sqlx::query(
-        "UPDATE commercial_live_outbox q SET state='CANCELLED'
-         WHERE q.state='PENDING' AND q.reminder_end IS NOT NULL AND NOT EXISTS(
+        "UPDATE commercial_live_outbox q SET state=CASE WHEN attempts>0 THEN 'UNCERTAIN' ELSE 'CANCELLED' END
+         WHERE (q.state='PENDING' OR (q.state='SENDING' AND q.available_at<=NOW())) AND q.reminder_end IS NOT NULL AND NOT EXISTS(
             SELECT 1 FROM rmc_plants p JOIN users u ON u.id=p.owner_id
             WHERE p.id=q.plant_id AND p.is_active AND u.is_active AND u.id=q.recipient_user
             AND u.email=q.recipient AND u.work_email_verified_at IS NOT NULL
