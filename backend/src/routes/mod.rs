@@ -1350,6 +1350,18 @@ pub fn build_app_router(state: AppState) -> Router {
             post(commercial_cashfree_live::admin_link_registration),
         )
         .route(
+            "/api/payments/razorpay/commercial-live/verify-payment",
+            post(commercial_cashfree_live::razorpay_verify),
+        )
+        .route(
+            "/api/payments/razorpay/commercial-registration/verify-payment",
+            post(commercial_cashfree_live::razorpay_registration_verify),
+        )
+        .route(
+            "/api/payments/razorpay/commercial-live/webhook",
+            post(commercial_cashfree_live::razorpay_webhook),
+        )
+        .route(
             "/api/payments/cashfree/commercial-live/webhook",
             post(commercial_cashfree_live::webhook),
         )
