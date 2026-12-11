@@ -3446,3 +3446,76 @@ async fn public_email_first_steps_match_with_disabled_and_rejected_delivery(db: 
         assert_eq!(responses[0], responses[2]);
     }
 }
+
+#[sqlx::test]
+async fn pending_owner_registration_requires_verified_email_and_never_grants_login(db: PgPool) {
+    let state = state(db.clone());
+    let email = "pending-commercial@example.invalid";
+    let registration: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_owner_registration_requests(owner_name,business_name,business_address,email,whatsapp_number)
+         VALUES('Applicant','Test RMC','Fixture address',$1,'919000000012') RETURNING id",
+    )
+    .bind(email)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let (otp, salt, hashed) = OtpEngine::generate_secure_otp(&state.config.otp_pepper);
+    OtpEngine::create_session(
+        &db,
+        OtpSessionInput {
+            destination: email,
+            channel: "email",
+            purpose: "staff_login",
+            salt: &salt,
+            hashed_otp: &hashed,
+            expiration_minutes: 5,
+            max_attempts: 3,
+        },
+    )
+    .await
+    .unwrap();
+    let app = build_app_router(state);
+    let status_path = "/api/plant-owner-registration/verified-status";
+    assert_eq!(
+        call(&app, status_path, Some(json!({"token":"not-a-session"})), None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, response) = call(
+        &app,
+        "/api/auth/otp/email/verify",
+        Some(json!({"email":email,"otp":otp})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["status"], "ONBOARDING_REQUIRED");
+    assert_eq!(response["challenge_token"], "");
+    assert!(response.get("access_token").is_none());
+    let session = &response["registration_session"];
+    let token = session["token"].as_str().unwrap();
+    assert_eq!(token.len(), 48);
+    let (status, view) = call(&app, status_path, Some(json!({"token":token})), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(view["request_number"], session["request_number"]);
+    assert_eq!(view["account_activated"], false);
+    assert_eq!(view["payment_available"], false);
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email=$1")
+        .bind(email)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(users, 0);
+    sqlx::query("UPDATE commercial_onboarding_sessions SET issued_at=NOW()-INTERVAL '2 hours',expires_at=NOW()-INTERVAL '1 hour' WHERE registration_id=$1")
+        .bind(registration)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&app, status_path, Some(json!({"token":token})), None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
