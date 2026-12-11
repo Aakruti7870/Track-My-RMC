@@ -20,10 +20,6 @@ pub(super) fn provider_id(value: &str, prefix: &str) -> bool {
     })
 }
 
-pub(super) fn selected() -> bool {
-    std::env::var("COMMERCIAL_PAYMENT_PROVIDER").as_deref() == Ok("razorpay")
-}
-
 pub(super) fn keys() -> Result<(String, String), AppError> {
     let id = std::env::var("RAZORPAY_LIVE_KEY_ID").unwrap_or_default();
     let secret = std::env::var("RAZORPAY_LIVE_KEY_SECRET").unwrap_or_default();
@@ -117,6 +113,17 @@ async fn order(receipt: &str) -> Result<Value, AppError> {
         return Err(error());
     }
     Ok(actual)
+}
+
+pub(super) async fn assert_session(receipt: &str, session: &str) -> Result<(), AppError> {
+    if !is_order(receipt) || !provider_id(session, "order_") {
+        return Err(error());
+    }
+    let actual = request(&format!("orders/{session}"), &[]).await?;
+    if !order_identity(&actual, receipt) || actual["id"].as_str() != Some(session) {
+        return Err(error());
+    }
+    Ok(())
 }
 
 // Bounded full pagination. Never silently treat a truncated list as empty.
