@@ -174,6 +174,12 @@ async fn validate_remaining(tx: &mut Tx<'_>, t: &Target, keys: &(String,String),
     if known.iter().any(|id|!entries.iter().any(|e|e.kind=="REFUND" && e.status=="SUCCESS" && &e.id==id)) {
         return Err(AppError::Conflict("Previous refund is missing from provider response".into()));
     }
+    let unresolved: Vec<(String,String)>=sqlx::query_as("SELECT kind,provider_id FROM commercial_provider_exceptions
+        WHERE gateway_order_id=$1 AND requires_review AND NOT (kind='REFUND' AND provider_status='SUCCESS')")
+        .bind(&t.gateway).fetch_all(&mut **tx).await?;
+    if unresolved.iter().any(|(kind,id)|!entries.iter().any(|e|e.kind==kind && &e.id==id)) {
+        return Err(AppError::Conflict("Unresolved provider exception is missing from the latest response".into()));
+    }
     let prior: Vec<String>=sqlx::query_scalar("SELECT provider_refund_id FROM commercial_refund_requests
         WHERE gateway_order_id=$1 AND status='SUCCESS'")
         .bind(&t.gateway).fetch_all(&mut **tx).await?;
@@ -244,6 +250,7 @@ pub async fn decide(State(state): State<AppState>, admin: WebAdmin, headers: Hea
             WHERE id=$1 AND status='SUBMITTING'").bind(id).execute(&state.db).await?;
         if let Ok(value)=get(&keys,&t.gateway,&format!("/refunds/{merchant_ref}")).await {
             let mut tx=state.db.begin().await?;
+            target(&mut tx,&scope).await?;
             sync_from_list(&mut tx,&t.gateway,&payment,&json!([value])).await?;
             tx.commit().await?;
         }
@@ -277,6 +284,29 @@ pub(super) async fn sync_from_list(tx: &mut Tx<'_>, gateway: &str, payment: &str
         let raw=value["refund_status"].as_str().filter(|s|!s.is_empty()&&s.len()<=100&&s.bytes().all(|b|b.is_ascii_uppercase()||b==b'_'))
             .ok_or_else(||AppError::Conflict("Provider refund status unavailable".into()))?;
         let status=match raw {"SUCCESS"=>"SUCCESS","FAILED"=>"FAILED","REJECTED"=>"REJECTED","CANCELLED"=>"CANCELLED",_=>"PENDING"};
+        // Persist independently fetched evidence immediately, including the
+        // payer-visible ledger, rather than waiting for the periodic worker.
+        let exception=sqlx::query("INSERT INTO commercial_provider_exceptions(gateway_order_id,kind,provider_id,payment_id,amount_minor,provider_status,requires_review)
+            VALUES($1,'REFUND',$2,$3,$4,$5,$6)
+            ON CONFLICT(kind,provider_id) DO UPDATE SET provider_status=CASE WHEN commercial_provider_exceptions.provider_status='SUCCESS' THEN 'SUCCESS' ELSE EXCLUDED.provider_status END,
+                requires_review=CASE WHEN commercial_provider_exceptions.provider_status='SUCCESS' THEN TRUE ELSE EXCLUDED.requires_review END,last_checked_at=clock_timestamp()
+            WHERE commercial_provider_exceptions.gateway_order_id=EXCLUDED.gateway_order_id
+              AND commercial_provider_exceptions.payment_id=EXCLUDED.payment_id
+              AND commercial_provider_exceptions.amount_minor=EXCLUDED.amount_minor")
+            .bind(gateway).bind(&provider).bind(payment).bind(amount).bind(raw)
+            .bind(!matches!(status,"FAILED"|"CANCELLED"|"REJECTED")).execute(&mut **tx).await?;
+        if exception.rows_affected()!=1 { return Err(AppError::Conflict("Refund provider identity already bound".into())); }
+        if let Some(order)=row.get::<Option<Uuid>,_>("live_order_id") {
+            let ledger_status=match status {"REJECTED"=>"FAILED",_=>status};
+            let ledger=sqlx::query("INSERT INTO commercial_live_refunds(provider_refund_id,order_id,provider_payment_id,amount_minor,status)
+                VALUES($1,$2,$3,$4,$5) ON CONFLICT(provider_refund_id) DO UPDATE SET
+                    status=CASE WHEN commercial_live_refunds.status='SUCCESS' THEN 'SUCCESS' ELSE EXCLUDED.status END,last_checked_at=clock_timestamp()
+                WHERE commercial_live_refunds.order_id=EXCLUDED.order_id
+                AND commercial_live_refunds.provider_payment_id=EXCLUDED.provider_payment_id
+                AND commercial_live_refunds.amount_minor=EXCLUDED.amount_minor")
+                .bind(&provider).bind(order).bind(payment).bind(amount).bind(ledger_status).execute(&mut **tx).await?;
+            if ledger.rows_affected()!=1 { return Err(AppError::Conflict("Refund ledger identity already bound".into())); }
+        }
         let arn=value["refund_arn"].as_str().filter(|s|!s.is_empty()&&s.len()<=100&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'));
         sqlx::query("UPDATE commercial_refund_requests SET status=$2,provider_refund_id=$3,
             provider_status=$4,refund_arn=$5,last_checked_at=clock_timestamp() WHERE id=$1")
