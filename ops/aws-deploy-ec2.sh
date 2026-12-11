@@ -791,8 +791,15 @@ for key in flags:
     if value not in ("true", "false"):
         sys.exit("Invalid commercial activation flag: " + key)
     values[key] = value
+# Public policy pages are first-party Expo routes. Merchant approval and
+# explicit collection flags remain required; these defaults are not consent.
+policy_defaults = {
+    "COMMERCIAL_LIVE_TERMS_VERSION": "1.0.0",
+    "COMMERCIAL_LIVE_TERMS_URL": "https://trackmyrmc.com/commercial-terms",
+    "COMMERCIAL_LIVE_REFUND_URL": "https://trackmyrmc.com/refund-policy",
+}
 for key in fields:
-    value = config.get(key, "")
+    value = config.get(key, policy_defaults.get(key, ""))
     if not isinstance(value, str) or (value and not value.isprintable()) or len(value) > 2048:
         sys.exit("Invalid commercial configuration field: " + key)
     values[key] = value
