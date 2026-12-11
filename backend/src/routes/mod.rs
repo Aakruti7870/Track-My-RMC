@@ -1320,6 +1320,18 @@ pub fn build_app_router(state: AppState) -> Router {
             post(commercial_cashfree_live::admin_reconcile),
         )
         .route(
+            "/api/control-center/commercial-refunds/:kind/:scope/:order_id",
+            get(commercial_cashfree_live::refunds::list).post(commercial_cashfree_live::refunds::request),
+        )
+        .route(
+            "/api/control-center/commercial-refunds/:kind/:scope/:order_id/:id/decide",
+            post(commercial_cashfree_live::refunds::decide),
+        )
+        .route(
+            "/api/control-center/commercial-refunds/:kind/:scope/:order_id/:id/refresh",
+            post(commercial_cashfree_live::refunds::refresh),
+        )
+        .route(
             "/api/payments/cashfree/commercial-registration/context",
             post(commercial_cashfree_live::registration_context),
         )
