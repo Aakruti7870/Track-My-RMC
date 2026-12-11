@@ -314,6 +314,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     tracing::warn!("Commercial live payment reconciliation requires review");
                 }
+                if trackmyrmc_backend::routes::commercial_cashfree_live::tick_registration_reconcile(
+                    &commercial_state,
+                )
+                .await
+                .is_err()
+                {
+                    tracing::warn!("Commercial registration payment reconciliation requires review");
+                }
                 if commercial_live_notifications::enqueue_reminders(&commercial_state)
                     .await
                     .is_err()
