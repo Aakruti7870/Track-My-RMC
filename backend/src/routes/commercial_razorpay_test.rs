@@ -3,7 +3,7 @@
 use super::plant_plans_routes::{read_catalog, CommercialCatalog};
 use crate::{auth::AuthUser, error::AppError, state::AppState};
 use axum::{
-    extract::{Path, State},
+    extract::{rejection::JsonRejection, Path, State},
     response::IntoResponse,
     Json,
 };
@@ -300,8 +300,9 @@ pub struct VerifyPayment {
 pub async fn verify_payment(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(input): Json<VerifyPayment>,
+    input: Result<Json<VerifyPayment>, JsonRejection>,
 ) -> Result<impl IntoResponse, AppError> {
+    let Json(input) = input.map_err(|_| AppError::BadRequest("Missing or invalid payment verification fields".into()))?;
     let c=config(&state)?;
     let row=sqlx::query("SELECT plant_id,provider_order_id,amount_minor,receipt
         FROM commercial_razorpay_test_orders WHERE id=$1 AND payer_id=$2")
@@ -321,17 +322,62 @@ pub async fn verify_payment(
         || !captured(&payment,&order,&input.razorpay_payment_id,amount) {
         return Err(AppError::Conflict("Test payment not yet captured or payment identity differs".into()));
     }
+    post_verified(&state,input.id,&input.razorpay_payment_id).await?;
+    Ok((crate::auth::NO_STORE,Json(json!({"success":true,"status":"VERIFIED","environment":"test",
+        "id":input.id,"entitlement_activated":false}))))
+}
+
+async fn post_verified(state: &AppState, id: Uuid, payment: &str) -> Result<(), AppError> {
     let changed=sqlx::query("UPDATE commercial_razorpay_test_orders SET status='VERIFIED',
         provider_payment_id=$2,verified_at=clock_timestamp() WHERE id=$1 AND status='PENDING'")
-        .bind(input.id).bind(&input.razorpay_payment_id).execute(&state.db).await?;
+        .bind(id).bind(payment).execute(&state.db).await?;
     if changed.rows_affected()==0 {
         let same: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commercial_razorpay_test_orders
             WHERE id=$1 AND status='VERIFIED' AND provider_payment_id=$2)")
-            .bind(input.id).bind(&input.razorpay_payment_id).fetch_one(&state.db).await?;
+            .bind(id).bind(payment).fetch_one(&state.db).await?;
         if !same { return Err(AppError::Conflict("Test payment identity changed".into())); }
     }
-    Ok((crate::auth::NO_STORE,Json(json!({"success":true,"status":"VERIFIED","environment":"test",
-        "id":input.id,"entitlement_activated":false}))))
+    Ok(())
+}
+
+/// Browser-close recovery, using only independently fetched provider evidence.
+/// This endpoint never claims that a callback signature was verified.
+pub async fn reconcile(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    let c=config(&state)?;
+    let row=sqlx::query("SELECT plant_id,provider_order_id,amount_minor,receipt,status
+        FROM commercial_razorpay_test_orders WHERE id=$1 AND payer_id=$2")
+        .bind(id).bind(user.user_id).fetch_optional(&state.db).await?.ok_or_else(disabled)?;
+    allowed(&state,&user,&c,row.get("plant_id")).await?;
+    let mut status:String=row.get("status");
+    if let Some(order)=row.get::<Option<String>,_>("provider_order_id") {
+        let amount:i64=row.get("amount_minor");
+        let receipt:String=row.get("receipt");
+        let provider_order=get(&c,&format!("orders/{order}")).await?;
+        if !order_matches(&provider_order,&receipt,amount) || provider_order["id"].as_str()!=Some(order.as_str()) {
+            return Err(AppError::Conflict("Provider order identity mismatch".into()));
+        }
+        if provider_order["status"].as_str()==Some("paid") && provider_order["amount_paid"].as_i64()==Some(amount) {
+            let payments=get(&c,&format!("orders/{order}/payments")).await?;
+            let items=payments["items"].as_array().ok_or_else(provider_error)?;
+            let matches:Vec<_>=items.iter().filter_map(|v| {
+                let payment=v["id"].as_str()?;
+                (provider_id(payment,"pay_") && captured(v,&order,payment,amount)).then_some(payment)
+            }).collect();
+            if matches.len()!=1 {
+                return Err(AppError::Conflict("Test payment needs provider review".into()));
+            }
+            post_verified(&state,id,matches[0]).await?;
+            status="VERIFIED".to_owned();
+        } else if status=="VERIFIED" {
+            return Err(AppError::Conflict("Previously verified test payment requires review".into()));
+        }
+    }
+    Ok((crate::auth::NO_STORE,Json(json!({"id":id,"status":status,"environment":"test",
+        "verification_source":"provider_api","entitlement_activated":false}))))
 }
 
 #[cfg(test)]
