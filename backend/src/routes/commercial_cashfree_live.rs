@@ -1,5 +1,7 @@
 //! Live merchant commercial checkout. Never uses sandbox credentials or
 //! physical-order payment routes. Collection is off until explicitly approved.
+pub mod refunds;
+
 use super::{
     cashfree_sandbox,
     plant_plans_routes::{read_catalog, CommercialCatalog},
@@ -671,7 +673,8 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
             Some("PENDING") => "PENDING",
             Some("CANCELLED") => "CANCELLED",
             Some("ONHOLD") => "ONHOLD",
-            Some("FAILED") => "FAILED",
+            Some("FAILED" | "REJECTED") => "FAILED",
+            Some("PENDING_APPROVAL") => "PENDING",
             _ => "REVIEW",
         };
         entries.push((reference, amount, status));
@@ -711,6 +714,7 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
     }
     let exception_review =
         store_provider_exceptions(&mut tx, &gateway, &payment, &exceptions).await?;
+    refunds::sync_from_list(&mut tx, &gateway, &payment, &refunds).await?;
     let review = exception_review
         || prior_refunds.1
         || entries
@@ -938,7 +942,7 @@ pub async fn admin_reconcile(
         "UPDATE commercial_live_orders SET next_reconcile_at=clock_timestamp()+INTERVAL '2 minutes'
          WHERE id=$1 AND plant_id=$2
          AND NOT EXISTS(SELECT 1 FROM audit_logs WHERE action='commercial.admin.reconcile'
-             AND resource_id=$1::text AND created_at>clock_timestamp()-INTERVAL '30 seconds')",
+             AND resource_id=$1::uuid::text AND created_at>clock_timestamp()-INTERVAL '30 seconds')",
     )
     .bind(id)
     .bind(plant)
@@ -1253,6 +1257,7 @@ async fn reconcile_registration(
         ));
     }
     let review = store_provider_exceptions(&mut tx, &gateway, &payment, &exceptions).await?;
+    refunds::sync_from_list(&mut tx, &gateway, &payment, &refunds).await?;
     let status = if review {
         "REVIEW"
     } else {
