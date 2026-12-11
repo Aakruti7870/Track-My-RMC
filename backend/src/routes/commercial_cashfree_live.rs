@@ -384,7 +384,19 @@ async fn reconcile(state: &AppState,id: Uuid,keys: &(String,String)) -> Result<(
     if prior.as_deref().is_some_and(|p|p!=payment){
         return Err(AppError::Conflict("Verified payment changed".into()));
     }
-    let review=entries.iter().any(|(_,_,status)|matches!(*status,"SUCCESS"|"PENDING"|"ONHOLD"|"REVIEW"));
+    let prior_refunds: (bool, bool) = sqlx::query_as(
+        "SELECT COALESCE(bool_or(provider_payment_id<>$2),FALSE),
+                COALESCE(bool_or(status IN ('SUCCESS','PENDING','ONHOLD','REVIEW')),FALSE)
+         FROM commercial_live_refunds WHERE order_id=$1",
+    )
+    .bind(id)
+    .bind(&payment)
+    .fetch_one(&mut *tx)
+    .await?;
+    if prior_refunds.0 {
+        return Err(AppError::Conflict("Previously reconciled refund has a different payment identity".into()));
+    }
+    let review=prior_refunds.1 || entries.iter().any(|(_,_,status)|matches!(*status,"SUCCESS"|"PENDING"|"ONHOLD"|"REVIEW"));
     // Do not activate an order whose payment was already refunded or disputed.
     if prior.is_none() && review {
         sqlx::query("UPDATE commercial_live_orders SET status='REVIEW' WHERE id=$1").bind(id).execute(&mut *tx).await?;
@@ -419,6 +431,20 @@ async fn reconcile(state: &AppState,id: Uuid,keys: &(String,String)) -> Result<(
             SELECT 'commercial.refund.review','commercial_order',$1,jsonb_build_object('plant_id',$2::uuid)
             WHERE NOT EXISTS(SELECT 1 FROM audit_logs WHERE action='commercial.refund.review' AND resource_id=$1)")
             .bind(id.to_string()).bind(plant).execute(&mut *tx).await?;
+        sqlx::query(
+            "WITH queued AS (
+                INSERT INTO commercial_live_outbox(event_key,plant_id,order_id,recipient_user,recipient,subject,body)
+                SELECT 'refund-review/'||id::text,plant_id,id,payer_id,billing_email,
+                    'TrackMyRMC payment requires financial review',
+                    'A refund event was reconciled for your order. Review the status in billing or contact support@trackmyrmc.com / +91 74982 86760. This is not a guarantee of bank settlement.'
+                FROM commercial_live_orders WHERE id=$1
+                ON CONFLICT(event_key) DO NOTHING RETURNING recipient_user,id,subject,body
+             ) INSERT INTO notifications(user_id,title,body,notification_type,reference_id)
+             SELECT recipient_user,subject,body,'commercial_refund_review',id::text FROM queued",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(())
@@ -437,7 +463,7 @@ pub async fn status(
     reconcile(&state,id,&keys).await?;
     let value:Value=sqlx::query_scalar("SELECT jsonb_build_object('id',o.id,'environment','production','status',o.status,
         'invoice_number',i.invoice_number,'invoice',i.snapshot,'email_status',m.state,
-        'refund_review',COALESCE(e.refund_review,FALSE),'entitlement_activated',e.order_id IS NOT NULL,
+        'refund_review',(COALESCE(e.refund_review,FALSE) OR EXISTS(SELECT 1 FROM commercial_live_refunds r WHERE r.order_id=o.id AND r.status IN ('SUCCESS','PENDING','ONHOLD','REVIEW'))),'entitlement_activated',e.order_id IS NOT NULL,
         'refunds',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',provider_refund_id,'amount_minor',amount_minor,'status',status))
             FROM commercial_live_refunds WHERE order_id=o.id),'[]'::jsonb))
         FROM commercial_live_orders o LEFT JOIN commercial_live_invoices i ON i.order_id=o.id
@@ -455,7 +481,7 @@ pub async fn history(
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',o.id,'sku',o.sku,'status',o.status,
             'amount_minor',o.amount_minor,'invoice_number',i.invoice_number,
-            'email_status',m.state,'refund_review',COALESCE(e.refund_review,FALSE),
+            'email_status',m.state,'refund_review',(COALESCE(e.refund_review,FALSE) OR EXISTS(SELECT 1 FROM commercial_live_refunds r WHERE r.order_id=o.id AND r.status IN ('SUCCESS','PENDING','ONHOLD','REVIEW'))),
             'refunds',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',provider_refund_id,
                 'amount_minor',amount_minor,'status',status)) FROM commercial_live_refunds
                 WHERE order_id=o.id),'[]'::jsonb))
@@ -505,7 +531,7 @@ pub async fn admin_review(
     let orders: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',o.id,'status',o.status,'sku',o.sku,'amount_minor',o.amount_minor,
             'created_at',o.created_at,'verified_at',o.verified_at,'invoice_number',i.invoice_number,
-            'refund_review',COALESCE(e.refund_review,FALSE),'email_status',m.state,
+            'refund_review',(COALESCE(e.refund_review,FALSE) OR EXISTS(SELECT 1 FROM commercial_live_refunds r WHERE r.order_id=o.id AND r.status IN ('SUCCESS','PENDING','ONHOLD','REVIEW'))),'email_status',m.state,
             'refunds',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',provider_refund_id,
                'amount_minor',amount_minor,'status',status,'last_checked_at',last_checked_at))
                FROM commercial_live_refunds WHERE order_id=o.id),'[]'::jsonb))
