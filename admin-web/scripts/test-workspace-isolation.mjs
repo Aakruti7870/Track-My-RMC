@@ -96,6 +96,13 @@ try {
           created_at:'2026-12-11T01:00:00Z',verified_at:'2026-12-11T01:01:00Z',invoice_number:'TMR-26-00000001',
           refund_review:true,email_status:'ACCEPTED',refunds:[{id:'fixture-refund',amount_minor:49900,status:'SUCCESS',last_checked_at:'2026-12-11T01:02:00Z'}]}]});
       }
+      if(path==='/api/control-center/plants/manual-ci-plant/commercial-payments/fixture-commercial-order/reconcile'){
+        assert.equal(route.request().method(),'POST');
+        assert.equal(route.request().headers().authorization,'Bearer synthetic-token-'+currentEmail);
+        assert.equal(route.request().postDataJSON().reason,'Synthetic provider review');
+        if(!stepUpVerified)return route.fulfill({status:403,json:{message:'Recent authenticator verification is required for this action'}});
+        return reply({success:true});
+      }
       if(path==='/api/control-center/plants/manual-ci-plant/staff/invitations'){
         const body=route.request().postDataJSON();assert(registeredManual);
         assert.equal(body.role,'dispatcher');assert.equal(body.email,'manual-dispatch@example.invalid');assert(body.reason.length>=10);
@@ -378,6 +385,10 @@ try {
     await commercialPayments.getByText(/TMR-26-00000001/).waitFor();
     await commercialPayments.getByText(/Financial review required/).waitFor();
     await commercialPayments.getByText(/fixture-refund/).waitFor();
+    await commercialPayments.getByRole('button',{name:'Reconcile with provider'}).click();
+    await commercialPayments.getByLabel('Reason for provider reconciliation').fill('Synthetic provider review');
+    await commercialPayments.getByRole('button',{name:'Confirm provider reconciliation'}).click();
+    await commercialPayments.getByText(/Provider reconciliation completed/).waitFor();
     await page.getByLabel('Staff role',{exact:true}).selectOption('dispatcher');
     await page.getByLabel('Staff full name').fill('Manual CI Dispatcher');
     await page.getByLabel('Staff work email').fill('manual-dispatch@example.invalid');
