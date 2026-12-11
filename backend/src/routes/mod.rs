@@ -1304,6 +1304,14 @@ pub fn build_app_router(state: AppState) -> Router {
             post(commercial_cashfree_live::status),
         )
         .route(
+            "/api/payments/cashfree/commercial-live/orders/:id/invoice",
+            get(commercial_cashfree_live::invoice),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/commercial-payments",
+            get(commercial_cashfree_live::admin_review),
+        )
+        .route(
             "/api/payments/cashfree/commercial-live/webhook",
             post(commercial_cashfree_live::webhook),
         )
