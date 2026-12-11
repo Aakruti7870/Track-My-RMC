@@ -1579,6 +1579,123 @@ pub async fn webhook(
     Ok(Json(json!({"accepted":true})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RazorpayProof {
+    id: Uuid,
+    razorpay_order_id: String,
+    razorpay_payment_id: String,
+    razorpay_signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RazorpayRegistrationProof {
+    token: String,
+    id: Uuid,
+    razorpay_order_id: String,
+    razorpay_payment_id: String,
+    razorpay_signature: String,
+}
+
+async fn verify_razorpay_proof(
+    gateway: &str, session: Option<String>, order: &str, payment: &str, signature: &str,
+) -> Result<(), AppError> {
+    if !razorpay::is_order(gateway) || session.as_deref() != Some(order) {
+        return Err(AppError::BadRequest("Razorpay order identity mismatch".into()));
+    }
+    razorpay::verify_checkout(order, payment, signature)?;
+    razorpay::assert_session(gateway, order).await
+}
+
+pub async fn razorpay_verify(
+    State(state): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Json(input): Json<RazorpayProof>,
+) -> Result<impl IntoResponse, AppError> {
+    web_origin(&headers)?;
+    let keys=live_keys(&state)?;
+    let row=sqlx::query("SELECT plant_id,gateway_order_id,session_id FROM commercial_live_orders WHERE id=$1 AND payer_id=$2")
+        .bind(input.id).bind(user.user_id).fetch_optional(&state.db).await?
+        .ok_or_else(||AppError::NotFound("Commercial order unavailable".into()))?;
+    if !member(&state,&user,row.get("plant_id")).await? {
+        return Err(AppError::NotFound("Commercial order unavailable".into()));
+    }
+    verify_razorpay_proof(&row.get::<String,_>("gateway_order_id"),row.get("session_id"),
+        &input.razorpay_order_id,&input.razorpay_payment_id,&input.razorpay_signature).await?;
+    reconcile(&state,input.id,&keys).await?;
+    let payment: Option<String> = sqlx::query_scalar("SELECT provider_payment_id FROM commercial_live_orders WHERE id=$1")
+        .bind(input.id).fetch_one(&state.db).await?;
+    Ok((crate::auth::NO_STORE,Json(json!({"id":input.id,"signature_verified":true,
+        "payment_verified":payment.as_deref()==Some(input.razorpay_payment_id.as_str())}))))
+}
+
+pub async fn razorpay_registration_verify(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<RazorpayRegistrationProof>,
+) -> Result<impl IntoResponse, AppError> {
+    web_origin(&headers)?;
+    let keys=live_keys(&state)?;
+    let registration=registration_id(&state,&input.token).await?;
+    let row=sqlx::query("SELECT gateway_order_id,session_id FROM commercial_registration_orders WHERE id=$1 AND registration_id=$2")
+        .bind(input.id).bind(registration).fetch_optional(&state.db).await?
+        .ok_or_else(||AppError::NotFound("Registration payment unavailable".into()))?;
+    verify_razorpay_proof(&row.get::<String,_>("gateway_order_id"),row.get("session_id"),
+        &input.razorpay_order_id,&input.razorpay_payment_id,&input.razorpay_signature).await?;
+    reconcile_registration(&state,input.id,&keys).await?;
+    let payment: Option<String>=sqlx::query_scalar("SELECT provider_payment_id FROM commercial_registration_orders WHERE id=$1")
+        .bind(input.id).fetch_one(&state.db).await?;
+    Ok((crate::auth::NO_STORE,Json(json!({"id":input.id,"signature_verified":true,
+        "payment_verified":payment.as_deref()==Some(input.razorpay_payment_id.as_str()),"account_activated":false}))))
+}
+
+pub async fn razorpay_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, AppError> {
+    let keys=live_keys(&state)?;
+    razorpay::keys()?;
+    let signature=headers.get("x-razorpay-signature").and_then(|v|v.to_str().ok()).unwrap_or("");
+    if !razorpay::verify_webhook(&body,signature) {
+        return Err(AppError::Unauthorized("Invalid Razorpay webhook signature".into()));
+    }
+    let event:Value=serde_json::from_slice(&body).map_err(|_|AppError::BadRequest("Invalid webhook".into()))?;
+    let payload=&event["payload"];
+    let event_type=event["event"].as_str().unwrap_or("");
+    let supported=matches!(event_type,"order.paid"|"payment.captured"|"payment.failed"|
+        "refund.created"|"refund.processed"|"refund.failed"|"payment.dispute.created"|
+        "payment.dispute.won"|"payment.dispute.lost"|"payment.dispute.closed"|
+        "payment.dispute.accepted"|"payment.dispute.under_review");
+    if !supported { return Ok(Json(json!({"accepted":true}))); }
+    let order=if let Some(order)=payload["order"]["entity"]["id"].as_str()
+        .or_else(||payload["payment"]["entity"]["order_id"].as_str()) {
+        order.to_owned()
+    } else {
+        let payment=payload["refund"]["entity"]["payment_id"].as_str()
+            .or_else(||payload["dispute"]["entity"]["payment_id"].as_str())
+            .ok_or_else(||AppError::BadRequest("Missing provider payment identity".into()))?;
+        razorpay::payment_order(payment).await?
+    };
+    if !razorpay::provider_id(&order,"order_") {
+        return Err(AppError::BadRequest("Invalid Razorpay order identity".into()));
+    }
+    let id:Option<Uuid>=sqlx::query_scalar("SELECT id FROM commercial_live_orders WHERE session_id=$1
+        AND gateway_order_id ~ '^rz[lr]_[0-9a-f]{32}$'")
+        .bind(&order).fetch_optional(&state.db).await?;
+    if let Some(id)=id {
+        reconcile(&state,id,&keys).await?;
+    } else {
+        let id:Option<Uuid>=sqlx::query_scalar("SELECT id FROM commercial_registration_orders WHERE session_id=$1
+            AND gateway_order_id ~ '^rzr_[0-9a-f]{32}$' AND status<>'LINKED'")
+            .bind(&order).fetch_optional(&state.db).await?;
+        if let Some(id)=id { reconcile_registration(&state,id,&keys).await?; }
+    }
+    Ok(Json(json!({"accepted":true})))
+}
+
 /// Reconcile with a lease so concurrent workers cannot continually duplicate calls.
 /// A checkout kill switch does not disable reconciliation of existing payments.
 pub async fn tick_reconcile(state: &AppState) -> Result<(), AppError> {
