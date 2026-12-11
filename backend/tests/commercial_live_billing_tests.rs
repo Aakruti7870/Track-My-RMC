@@ -330,11 +330,7 @@ async fn refund_instruction_requires_verified_payment_and_dual_control(db: PgPoo
     assert!(second.is_err());
     let approve = "UPDATE commercial_refund_requests SET status='SUBMITTING',
         decided_by=$2,decision_reason='Synthetic approved refund',decided_at=NOW() WHERE id=$1";
-    let self_approval = sqlx::query(approve)
-        .bind(id)
-        .bind(owner)
-        .execute(&db)
-        .await;
+    let self_approval = sqlx::query(approve).bind(id).bind(owner).execute(&db).await;
     assert!(self_approval.is_err());
     sqlx::query(approve)
         .bind(id)
@@ -354,12 +350,14 @@ async fn refund_instruction_requires_verified_payment_and_dual_control(db: PgPoo
             .execute(&db)
             .await;
     assert!(unverified_success.is_err());
-    sqlx::query("UPDATE commercial_refund_requests SET status='SUCCESS',provider_status='SUCCESS',
-        provider_refund_id='902' WHERE id=$1")
-        .bind(id)
-        .execute(&db)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE commercial_refund_requests SET status='SUCCESS',provider_status='SUCCESS',
+        provider_refund_id='902' WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
     let reversal =
         sqlx::query("UPDATE commercial_refund_requests SET status='PENDING' WHERE id=$1")
             .bind(id)
