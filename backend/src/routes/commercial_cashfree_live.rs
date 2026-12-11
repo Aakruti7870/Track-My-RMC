@@ -359,11 +359,13 @@ async fn reconcile(state: &AppState,id: Uuid,keys: &(String,String)) -> Result<(
     let mut seen=std::collections::HashSet::new();
     let mut successful=0_i64;
     for refund in list{
-        let reference=refund["cf_refund_id"].as_str().filter(|s|!s.is_empty()&&s.len()<=100)
+        let reference=refund["cf_refund_id"].as_str().map(str::to_owned)
+            .or_else(||refund["cf_refund_id"].as_u64().map(|n|n.to_string()))
+            .filter(|s|!s.is_empty()&&s.len()<=100&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'))
             .ok_or_else(||AppError::Conflict("Refund ID unavailable".into()))?;
         let amount=refund_minor(&refund["refund_amount"]).filter(|v|*v<=minor)
             .ok_or_else(||AppError::Conflict("Refund amount mismatch".into()))?;
-        if !seen.insert(reference) || refund["order_id"].as_str()!=Some(gateway.as_str())
+        if !seen.insert(reference.clone()) || refund["order_id"].as_str()!=Some(gateway.as_str())
             || payment_ref(&refund["cf_payment_id"]).as_deref()!=Some(payment.as_str())
             || refund["refund_currency"].as_str()!=Some("INR"){
             return Err(AppError::Conflict("Refund identity mismatch".into()));
@@ -442,6 +444,31 @@ pub async fn status(
         LEFT JOIN commercial_live_entitlements e ON e.order_id=o.id LEFT JOIN commercial_live_outbox m ON m.event_key='invoice/'||o.id::text
         WHERE o.id=$1").bind(id).fetch_one(&state.db).await?;
     Ok((crate::auth::NO_STORE,Json(value)))
+}
+
+/// Read-only purchase history survives the checkout kill switch.
+pub async fn history(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(plant): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',o.id,'sku',o.sku,'status',o.status,
+            'amount_minor',o.amount_minor,'invoice_number',i.invoice_number,
+            'email_status',m.state,'refund_review',COALESCE(e.refund_review,FALSE),
+            'refunds',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',provider_refund_id,
+                'amount_minor',amount_minor,'status',status)) FROM commercial_live_refunds
+                WHERE order_id=o.id),'[]'::jsonb))
+         FROM commercial_live_orders o LEFT JOIN commercial_live_invoices i ON i.order_id=o.id
+         LEFT JOIN commercial_live_entitlements e ON e.order_id=o.id
+         LEFT JOIN commercial_live_outbox m ON m.event_key='invoice/'||o.id::text
+         WHERE o.plant_id=$1 AND o.payer_id=$2 ORDER BY o.created_at DESC LIMIT 30",
+    )
+    .bind(plant)
+    .bind(user.user_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok((crate::auth::NO_STORE, Json(json!({"orders":rows}))))
 }
 
 /// Stored invoice retrieval does not depend on Cashfree availability, live
