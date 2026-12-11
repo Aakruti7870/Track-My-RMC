@@ -1,6 +1,7 @@
 //! Live merchant commercial checkout. Never uses sandbox credentials or
 //! physical-order payment routes. Collection is off until explicitly approved.
 pub mod refunds;
+mod razorpay;
 
 use super::{
     cashfree_sandbox,
@@ -40,10 +41,39 @@ fn live_keys(state: &AppState) -> Result<(String, String), AppError> {
     }
     let id = std::env::var("COMMERCIAL_LIVE_CLIENT_ID").unwrap_or_default();
     let secret = std::env::var("COMMERCIAL_LIVE_CLIENT_SECRET").unwrap_or_default();
-    if id.trim().is_empty() || secret.len() < 16 {
+    if !id.trim().is_empty() && secret.len() >= 16 {
+        return Ok((id, secret));
+    }
+    // Empty pair is an internal sentinel for Razorpay-only reconciliation.
+    // Every Cashfree network call checks the credential pair.
+    razorpay::keys()?;
+    Ok((String::new(), String::new()))
+}
+
+fn require_cashfree(keys: &(String, String)) -> Result<(), AppError> {
+    if keys.0.trim().is_empty() || keys.1.len() < 16 {
         return Err(blocked());
     }
-    Ok((id, secret))
+    Ok(())
+}
+
+fn selected_provider() -> Result<&'static str, AppError> {
+    match std::env::var("COMMERCIAL_PAYMENT_PROVIDER").as_deref() {
+        Ok("razorpay") => Ok("razorpay"),
+        Ok("cashfree") | Err(_) => Ok("cashfree"),
+        _ => Err(blocked()),
+    }
+}
+
+fn checkout_response(id: Uuid, gateway: &str, session: &str, minor: i64) -> Result<Value, AppError> {
+    if razorpay::is_order(gateway) {
+        Ok(json!({"id":id,"environment":"production","provider":"razorpay",
+            "amount_minor":minor,"currency":"INR","order_id":session,
+            "key_id":razorpay::checkout_key()?}))
+    } else {
+        Ok(json!({"id":id,"environment":"production","provider":"cashfree",
+            "amount_minor":minor,"payment_session_id":session}))
+    }
 }
 
 struct Merchant {
@@ -74,7 +104,12 @@ fn policy_url(name: &str) -> Result<String, AppError> {
 }
 
 fn merchant(state: &AppState) -> Result<Merchant, AppError> {
-    live_keys(state)?;
+    let keys = live_keys(state)?;
+    if selected_provider()? == "razorpay" {
+        razorpay::checkout_key()?;
+    } else {
+        require_cashfree(&keys)?;
+    }
     // Deliberately support ordinary invoices only for an accountant-approved
     // unregistered seller. Registered GST suppliers require the separate
     // GST/IRN/credit-note implementation, not a zero-tax fallback.
@@ -170,7 +205,8 @@ pub async fn context(
     .collect();
     let pending: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'sku',sku,
         'request_key',request_key,'status',status,'amount_minor',amount_minor,'catalog_version',catalog_version,
-        'terms_version',terms_version,'terms_url',terms_url,'refund_url',refund_url)
+        'terms_version',terms_version,'terms_url',terms_url,'refund_url',refund_url,
+        'provider',CASE WHEN gateway_order_id ~ '^rz[lr]_[0-9a-f]{32}$' THEN 'razorpay' ELSE 'cashfree' END)
         FROM commercial_live_orders WHERE plant_id=$1 AND payer_id=$2 AND status IN ('PENDING','REVIEW')")
         .bind(plant).bind(user.user_id).fetch_optional(&state.db).await?;
     let other_pending: bool = sqlx::query_scalar(
@@ -206,6 +242,7 @@ pub async fn context(
         "terms_url":seller.terms_url,"refund_url":seller.refund_url,"catalog_version":catalog.version,
         "packages":packages,"pending":pending,"other_pending":other_pending,"recent":recent,"promotion_cycle":cycle,
         "can_purchase":can_purchase,
+        "provider":selected_provider()?,
         "tax_minor":0,"tax_mode":"UNREGISTERED_APPROVED"})),
     ))
 }
@@ -235,7 +272,9 @@ fn payment_ref(value: &Value) -> Option<String> {
         .as_str()
         .map(str::to_owned)
         .or_else(|| value.as_u64().map(|n| n.to_string()))?;
-    (!id.is_empty() && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+    ((!id.is_empty() && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_digit()))
+        || ["pay_", "rfnd_", "disp_"].iter().any(|prefix| razorpay::provider_id(&id, prefix)))
+        .then_some(id)
 }
 
 fn order_matches(value: &Value, gateway: &str, minor: i64) -> bool {
@@ -245,6 +284,10 @@ fn order_matches(value: &Value, gateway: &str, minor: i64) -> bool {
 }
 
 async fn get(keys: &(String, String), gateway: &str, suffix: &str) -> Result<Value, AppError> {
+    if razorpay::is_order(gateway) {
+        return razorpay::get(gateway, suffix).await;
+    }
+    require_cashfree(keys)?;
     let response = cashfree_sandbox::http()?
         .get(format!("{API}/orders/{gateway}{suffix}"))
         .header("x-client-id", &keys.0)
@@ -292,7 +335,7 @@ pub async fn checkout(
         .ok_or_else(|| AppError::Forbidden("Approved plant payer required".into()))?;
     let unlinked: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM commercial_registration_orders o JOIN users u ON u.id=$1
-         WHERE o.billing_email=lower(u.email) AND o.billing_phone=u.phone AND o.status<>'LINKED')",
+         WHERE o.billing_email=lower(u.email) AND o.billing_phone=ltrim(u.phone,'+') AND o.status<>'LINKED')",
     )
     .bind(user.user_id)
     .fetch_one(&mut *tx)
@@ -361,7 +404,7 @@ pub async fn checkout(
             sku,amount_minor,seller_name,seller_address,tax_mode,billing_name,billing_address,billing_email,billing_phone,
             terms_version,terms_url,refund_url) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'UNREGISTERED_APPROVED',$11,$12,$13,$14,$15,$16,$17)")
             .bind(id).bind(input.plant_id).bind(user.user_id).bind(&input.idempotency_key)
-            .bind(format!("trmc_live_{}",id.simple())).bind(catalog.version).bind(&input.sku).bind(minor)
+            .bind(if selected_provider()? == "razorpay" { format!("rzl_{}",id.simple()) } else { format!("trmc_live_{}",id.simple()) }).bind(catalog.version).bind(&input.sku).bind(minor)
             .bind(&seller.seller).bind(&seller.address).bind(identity.get::<String,_>("name")).bind(address).bind(email)
             .bind(phone).bind(&seller.terms_version).bind(&seller.terms_url).bind(&seller.refund_url)
             .execute(&mut *tx).await.map_err(|e| if e.as_database_error().is_some_and(|d| d.is_unique_violation() || d.code().as_deref()==Some("23514")) {
@@ -381,8 +424,19 @@ pub async fn checkout(
     let gateway: String = row.get("gateway_order_id");
     let minor: i64 = row.get("amount_minor");
     let session = if let Some(session) = row.get::<Option<String>, _>("session_id") {
+        if razorpay::is_order(&gateway) {
+            razorpay::checkout_key()?;
+        } else {
+            require_cashfree(&keys)?;
+        }
+        session
+    } else if razorpay::is_order(&gateway) {
+        let session = razorpay::create_session(&gateway, minor).await?;
+        sqlx::query("UPDATE commercial_live_orders SET session_id=$2 WHERE id=$1")
+            .bind(id).bind(&session).execute(&mut *tx).await?;
         session
     } else {
+        require_cashfree(&keys)?;
         let response=cashfree_sandbox::http()?.post(format!("{API}/orders"))
             .header("x-client-id",&keys.0).header("x-client-secret",&keys.1).header("x-api-version",VERSION)
             .header("x-idempotency-key",id.to_string()).json(&json!({"order_id":gateway,"order_amount":minor as f64/100.0,
@@ -416,9 +470,7 @@ pub async fn checkout(
     tx.commit().await?;
     Ok((
         crate::auth::NO_STORE,
-        Json(
-            json!({"id":id,"environment":"production","amount_minor":minor,"payment_session_id":session}),
-        ),
+        Json(checkout_response(id, &gateway, &session, minor)?),
     ))
 }
 
@@ -592,12 +644,18 @@ async fn store_provider_exceptions(
 }
 
 async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Result<(), AppError> {
-    let row=sqlx::query("SELECT plant_id,gateway_order_id,amount_minor,provider_payment_id FROM commercial_live_orders WHERE id=$1")
+    let row=sqlx::query("SELECT plant_id,gateway_order_id,amount_minor,provider_payment_id,session_id FROM commercial_live_orders WHERE id=$1")
         .bind(id).fetch_one(&state.db).await?;
     let plant: Uuid = row.get("plant_id");
     let gateway: String = row.get("gateway_order_id");
     let minor: i64 = row.get("amount_minor");
     let mut payment: Option<String> = row.get("provider_payment_id");
+    if razorpay::is_order(&gateway) {
+        let Some(session) = row.get::<Option<String>, _>("session_id") else {
+            return Ok(());
+        };
+        razorpay::assert_session(&gateway, &session).await?;
+    }
     if payment.is_none() {
         let order = get(keys, &gateway, "").await?;
         if !order_matches(&order, &gateway, minor) {
@@ -891,7 +949,7 @@ pub async fn admin_review(
          'amount_minor',o.amount_minor,'status',o.status,'verified_at',o.verified_at)
          FROM commercial_registration_orders o JOIN plant_owner_registration_requests r ON r.id=o.registration_id
          JOIN rmc_plants p ON p.id=$1 JOIN users u ON u.id=p.owner_id
-         WHERE o.billing_email=lower(u.email) AND o.billing_phone=u.phone AND o.status<>'LINKED'
+         WHERE o.billing_email=lower(u.email) AND o.billing_phone=ltrim(u.phone,'+') AND o.status<>'LINKED'
          AND p.is_active AND u.is_active ORDER BY o.created_at DESC LIMIT 20",
     ).bind(plant).fetch_all(&state.db).await?;
     Ok((
@@ -1016,7 +1074,8 @@ async fn registration_summary(
     Ok(sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'sku',sku,'amount_minor',amount_minor,'status',status,
          'catalog_version',catalog_version,'terms_version',terms_version,'terms_url',terms_url,
-         'refund_url',refund_url,'verified_at',verified_at)
+         'refund_url',refund_url,'verified_at',verified_at,
+         'provider',CASE WHEN gateway_order_id ~ '^rzr_[0-9a-f]{32}$' THEN 'razorpay' ELSE 'cashfree' END)
          FROM commercial_registration_orders WHERE registration_id=$1",
     )
     .bind(registration)
@@ -1056,7 +1115,7 @@ pub async fn registration_context(
         crate::auth::NO_STORE,
         Json(json!({"environment":"production",
         "payment_available":available,"catalog_version":catalog.version,"packages":packages,
-        "merchant":seller,"order":existing,"account_activated":false})),
+        "merchant":seller,"order":existing,"provider":selected_provider()?,"account_activated":false})),
     ))
 }
 
@@ -1126,7 +1185,7 @@ pub async fn registration_checkout(
         sqlx::query("INSERT INTO commercial_registration_orders(id,registration_id,gateway_order_id,catalog_version,sku,amount_minor,
             seller_name,seller_address,billing_name,billing_address,billing_email,billing_phone,terms_version,terms_url,refund_url)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)")
-            .bind(id).bind(registration).bind(format!("trmc_reg_{}",id.simple())).bind(catalog.version)
+            .bind(id).bind(registration).bind(if selected_provider()? == "razorpay" { format!("rzr_{}",id.simple()) } else { format!("trmc_reg_{}",id.simple()) }).bind(catalog.version)
             .bind(&input.sku).bind(minor).bind(&seller.seller).bind(&seller.address)
             .bind(lead.get::<String,_>("business_name")).bind(lead.get::<String,_>("business_address"))
             .bind(lead.get::<String,_>("email")).bind(lead.get::<String,_>("whatsapp_number"))
@@ -1148,8 +1207,19 @@ pub async fn registration_checkout(
     let gateway: String = row.get("gateway_order_id");
     let minor: i64 = row.get("amount_minor");
     let session = if let Some(session) = row.get::<Option<String>, _>("session_id") {
+        if razorpay::is_order(&gateway) {
+            razorpay::checkout_key()?;
+        } else {
+            require_cashfree(&keys)?;
+        }
+        session
+    } else if razorpay::is_order(&gateway) {
+        let session = razorpay::create_session(&gateway, minor).await?;
+        sqlx::query("UPDATE commercial_registration_orders SET session_id=$2 WHERE id=$1")
+            .bind(id).bind(&session).execute(&mut *tx).await?;
         session
     } else {
+        require_cashfree(&keys)?;
         let response = cashfree_sandbox::http()?.post(format!("{API}/orders"))
             .header("x-client-id",&keys.0).header("x-client-secret",&keys.1).header("x-api-version",VERSION)
             .header("x-idempotency-key",id.to_string()).json(&json!({"order_id":gateway,"order_amount":minor as f64/100.0,
@@ -1183,9 +1253,7 @@ pub async fn registration_checkout(
     tx.commit().await?;
     Ok((
         crate::auth::NO_STORE,
-        Json(
-            json!({"id":id,"environment":"production","amount_minor":minor,"payment_session_id":session}),
-        ),
+        Json(checkout_response(id, &gateway, &session, minor)?),
     ))
 }
 
@@ -1194,13 +1262,19 @@ async fn reconcile_registration(
     id: Uuid,
     keys: &(String, String),
 ) -> Result<(), AppError> {
-    let row = sqlx::query("SELECT gateway_order_id,amount_minor,status,linked_order_id FROM commercial_registration_orders WHERE id=$1")
+    let row = sqlx::query("SELECT gateway_order_id,amount_minor,status,linked_order_id,session_id FROM commercial_registration_orders WHERE id=$1")
         .bind(id).fetch_one(&state.db).await?;
     if let Some(linked) = row.get::<Option<Uuid>, _>("linked_order_id") {
         return reconcile(state, linked, keys).await;
     }
     let gateway: String = row.get("gateway_order_id");
     let minor: i64 = row.get("amount_minor");
+    if razorpay::is_order(&gateway) {
+        let Some(session) = row.get::<Option<String>, _>("session_id") else {
+            return Ok(());
+        };
+        razorpay::assert_session(&gateway, &session).await?;
+    }
     let order = get(keys, &gateway, "").await?;
     if !order_matches(&order, &gateway, minor) {
         return Err(AppError::Conflict(
@@ -1342,7 +1416,7 @@ pub async fn admin_link_registration(
     let matched: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM commercial_registration_orders o
          JOIN rmc_plants p ON p.id=$1 JOIN users u ON u.id=p.owner_id
-         WHERE o.id=$2 AND o.billing_email=lower(u.email) AND o.billing_phone=u.phone
+         WHERE o.id=$2 AND o.billing_email=lower(u.email) AND o.billing_phone=ltrim(u.phone,'+')
          AND p.is_active AND u.is_active AND u.work_email_verified_at IS NOT NULL
          AND u.role IN ('owner','plant_owner')
          AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED'))",
@@ -1366,7 +1440,7 @@ pub async fn admin_link_registration(
     let order = sqlx::query(
         "SELECT o.id,o.status,o.linked_order_id,o.registration_id FROM commercial_registration_orders o
          JOIN users u ON u.id=$2 WHERE o.id=$1 AND o.billing_email=lower(u.email)
-         AND o.billing_phone=u.phone FOR UPDATE OF o",
+         AND o.billing_phone=ltrim(u.phone,'+') FOR UPDATE OF o",
     ).bind(input.order_id).bind(owner).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::NotFound("Registration payment does not match this owner".into()))?;
     if let Some(linked) = order.get::<Option<Uuid>, _>("linked_order_id") {
@@ -1461,6 +1535,7 @@ pub async fn webhook(
     body: Bytes,
 ) -> Result<Json<Value>, AppError> {
     let keys = live_keys(&state)?;
+    require_cashfree(&keys)?;
     let timestamp = headers
         .get("x-webhook-timestamp")
         .and_then(|v| v.to_str().ok())
@@ -1480,6 +1555,9 @@ pub async fn webhook(
         .or_else(|| event["data"]["dispute"]["order_details"]["order_id"].as_str())
         .or_else(|| event["data"]["order_details"]["order_id"].as_str())
         .ok_or_else(|| AppError::BadRequest("Missing provider order ID".into()))?;
+    if razorpay::is_order(gateway) {
+        return Err(AppError::BadRequest("Provider order mismatch".into()));
+    }
     let id: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM commercial_live_orders WHERE gateway_order_id=$1")
             .bind(gateway)
