@@ -51,7 +51,9 @@ fn enabled(state: &AppState, gateway: &str) -> bool {
         && if razorpay::is_order(gateway) {
             flag("RAZORPAY_LIVE_REFUNDS_ENABLED") && razorpay::keys().is_ok()
         } else {
-            live_keys(state).and_then(|keys| require_cashfree(&keys)).is_ok()
+            live_keys(state)
+                .and_then(|keys| require_cashfree(&keys))
+                .is_ok()
         }
 }
 
@@ -248,7 +250,13 @@ async fn validate_remaining(
 ) -> Result<(), AppError> {
     let payment = t.verified()?;
     if razorpay::is_order(&t.gateway) {
-        razorpay::assert_session(&t.gateway,t.session.as_deref().ok_or_else(|| AppError::Conflict("Missing provider order".into()))?).await?;
+        razorpay::assert_session(
+            &t.gateway,
+            t.session
+                .as_deref()
+                .ok_or_else(|| AppError::Conflict("Missing provider order".into()))?,
+        )
+        .await?;
     }
     let order = get(keys, &t.gateway, "").await?;
     if !order_matches(&order, &t.gateway, t.minor) || order["order_status"].as_str() != Some("PAID")
@@ -624,7 +632,13 @@ pub async fn refresh(
         let reference: String = row.get("merchant_refund_id");
         let payment: String = row.get("payment_id");
         if razorpay::is_order(&t.gateway) {
-            razorpay::assert_session(&t.gateway,t.session.as_deref().ok_or_else(|| AppError::Conflict("Missing provider order".into()))?).await?;
+            razorpay::assert_session(
+                &t.gateway,
+                t.session
+                    .as_deref()
+                    .ok_or_else(|| AppError::Conflict("Missing provider order".into()))?,
+            )
+            .await?;
         }
         let value = get(&keys, &t.gateway, &format!("/refunds/{reference}")).await?;
         sync_from_list(&mut tx, &t.gateway, &payment, &json!([value])).await?;
