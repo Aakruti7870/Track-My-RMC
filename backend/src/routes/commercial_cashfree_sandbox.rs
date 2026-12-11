@@ -140,6 +140,18 @@ pub async fn context(
         FROM commercial_cashfree_sandbox_orders o LEFT JOIN commercial_cashfree_sandbox_receipts r ON r.order_id=o.id
         WHERE o.plant_id=$1 AND o.payer_id=$2 AND o.status='VERIFIED' ORDER BY o.verified_at DESC LIMIT 10")
         .bind(plant).bind(user.user_id).fetch_all(&state.db).await?;
+    let cycle: Value = sqlx::query_scalar("SELECT commercial_sandbox_cycle($1)")
+        .bind(plant)
+        .fetch_one(&state.db)
+        .await?;
+    let periods: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object(
+        'sku',sku,'starts_at',starts_at,'ends_at',ends_at,
+        'status',CASE WHEN starts_at>NOW() THEN 'SCHEDULED' WHEN ends_at<=NOW() THEN 'EXPIRED' ELSE 'ACTIVE' END,
+        'cycle_number',cycle_number,'promotion_days',promotion_days,
+        'multi_role_accounts',multi_role_accounts)
+        FROM commercial_sandbox_entitlements WHERE plant_id=$1
+        ORDER BY ends_at DESC,order_id LIMIT 30")
+        .bind(plant).fetch_all(&state.db).await?;
     let packages: Vec<Value> = [
         ("ESSENTIAL_1M", "Essential Monthly"),
         ("PROFESSIONAL_3M", "Professional Quarterly"),
@@ -156,6 +168,7 @@ pub async fn context(
         crate::auth::NO_STORE,
         Json(json!({"environment":"sandbox","terms_version":TERMS,
         "plant_id":plant,"packages":packages,"pending":pending,"other_pending":other_pending,"recent":recent,
+        "test_cycle":cycle,"test_periods":periods,
         "terms_text":"Test mode only. No real funds, tax invoice, promotion or subscription access. Use Cashfree test payment details. Test receipts may be emailed only to the configured test mailbox. Do not enter real card or bank information."})),
     ))
 }
@@ -213,7 +226,9 @@ pub async fn checkout(
         .bind(new_id).bind(input.plant_id).bind(user.user_id).bind(&input.idempotency_key)
         .bind(gateway).bind(&input.sku).bind(minor).bind(TERMS).bind(name).bind(&email)
         .execute(&mut *tx).await.map_err(|e| {
-            if e.as_database_error().is_some_and(|d| d.is_unique_violation()) {
+            if e.as_database_error().is_some_and(|d| d.code().as_deref() == Some("23514")) {
+                AppError::Conflict("This test promotion package has already been used in the current cycle".into())
+            } else if e.as_database_error().is_some_and(|d| d.is_unique_violation()) {
                 AppError::Conflict("A plant checkout is pending; reconcile it before retrying".into())
             } else { e.into() }
         })?;
@@ -320,17 +335,31 @@ async fn reconcile(
             payment_id = matched.pop();
         }
         let mut tx = state.db.begin().await?;
+        // Match the checkout lock order: plant first, then payment intent.
+        sqlx::query("SELECT id FROM rmc_plants WHERE id=$1 FOR UPDATE")
+            .bind(keys.2)
+            .execute(&mut *tx)
+            .await?;
         let locked = sqlx::query("SELECT status,business_name,billing_email,sku,terms_version FROM commercial_cashfree_sandbox_orders WHERE id=$1 FOR UPDATE")
             .bind(id).fetch_one(&mut *tx).await?;
         if locked.get::<String, _>("status") != "VERIFIED" {
             if let Some(payment) = payment_id {
-                let receipt = json!({"document_type":"SANDBOX_TEST_RECEIPT","seller":"TrackMyRMC (test only)",
+                let mut receipt = json!({"document_type":"SANDBOX_TEST_RECEIPT","seller":"TrackMyRMC (test only)",
                     "business_name":locked.get::<String,_>("business_name"),"billing_email":locked.get::<String,_>("billing_email"),
                     "sku":locked.get::<String,_>("sku"),"order_id":gateway,"payment_id":payment,
                     "currency":"INR","total_minor":minor,"terms_version":locked.get::<String,_>("terms_version"),
                     "not_a_tax_invoice":true,"entitlement_activated":false});
                 sqlx::query("UPDATE commercial_cashfree_sandbox_orders SET status='VERIFIED',provider_payment_id=$2,verified_at=NOW() WHERE id=$1")
                     .bind(id).bind(&payment).execute(&mut *tx).await?;
+                let fulfillment: Value = sqlx::query_scalar(
+                    "SELECT jsonb_build_object('sku',sku,'starts_at',starts_at,'ends_at',ends_at,
+                        'cycle_number',cycle_number,'promotion_days',promotion_days,'multi_role_accounts',multi_role_accounts)
+                     FROM commercial_sandbox_entitlements WHERE order_id=$1",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+                receipt["test_fulfillment"] = fulfillment;
                 sqlx::query("INSERT INTO commercial_cashfree_sandbox_receipts(order_id,receipt_number,receipt_snapshot)
                     VALUES($1,$2,$3)")
                     .bind(id).bind(format!("TEST-{}",id.simple())).bind(receipt).execute(&mut *tx).await?;
