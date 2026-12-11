@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { View } from "react-native";
+import { useRouter } from "expo-router";
 import { apiPublicGet } from "@/src/api/client";
 import { AppText } from "@/src/components/ui/AppText";
 import { Card } from "@/src/components/ui/Card";
@@ -18,6 +19,7 @@ function price(minor: number) {
 /** Public informational pricing only; never launches a payment or grants access. */
 export function PlantPlanInformation({ promotions = false }: { promotions?: boolean }) {
   const { colors } = useTheme();
+  const router = useRouter();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -48,6 +50,18 @@ export function PlantPlanInformation({ promotions = false }: { promotions?: bool
         <AppText variant="bodyMuted">Standard plant modules and individual staff role access.</AppText>
         {plan.multi_role_accounts > 0 ? <AppText variant="label">Planned annual benefit: up to {plan.multi_role_accounts} owner-authorized multi-role staff accounts.</AppText> : null}
       </Card>)}
+      <Card style={{ gap: spacing.sm }}>
+        <AppText variant="heading">Billing and payment information</AppText>
+        <AppText variant="bodyMuted">The listed amounts are prepaid package prices per plant. Manual renewals only; no automatic debit mandate is requested. Final tax treatment, merchant invoice information and commercial refund terms must be confirmed before live checkout is enabled.</AppText>
+        <AppText variant="bodyMuted">New owner access requires onboarding approval. The planned onboarding target is 2 hours after verified payment, subject to verification. Existing plant records remain registered after expiry.</AppText>
+        <AppText variant="bodyMuted">Payment screenshots, redirects and pending payment messages do not confirm a successful payment. The backend must verify the transaction with the payment provider.</AppText>
+        <Button label="Terms & Conditions" variant="outline" onPress={() => router.push("/terms")} />
+        <Button label="Privacy Policy" variant="outline" onPress={() => router.push("/privacy")} />
+        <AppText variant="label">Billing support</AppText>
+        <AppText variant="body">+91 74982 86760</AppText>
+        <AppText variant="body">support@trackmyrmc.com</AppText>
+        <AppText variant="caption">Live commercial payments are not yet available. No payment is requested from this information card.</AppText>
+      </Card>
       {promotions ? <>
         <AppText variant="heading">Plant visibility promotions</AppText>
         {catalog.promotions.map(p => <Card key={p.sku} style={{ gap: spacing.xs }}>
