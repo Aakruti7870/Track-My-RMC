@@ -428,25 +428,43 @@ pub async fn get_lifecycle(
     ))
 }
 
-// Commercial catalog is authoritative for the isolated checkout adapter.
-pub(super) fn commercial_price_minor(sku: &str) -> Option<i64> {
-    match sku {
-        "ESSENTIAL_1M" => Some(999900),
-        "PROFESSIONAL_3M" => Some(2599900),
-        "BUSINESS_6M" => Some(4499900),
-        "ENTERPRISE_12M" => Some(7999900),
-        "PROMOTION_7D" => Some(49900),
-        "PROMOTION_15D" => Some(89900),
-        "PROMOTION_30D" => Some(149900),
-        _ => None,
+// Commercial catalog is authoritative for display and isolated test checkout.
+#[derive(sqlx::FromRow)]
+pub(super) struct CommercialCatalog {
+    pub version: i64,
+    pub prices: Vec<i64>,
+}
+
+impl CommercialCatalog {
+    pub fn price(&self, sku: &str) -> Option<i64> {
+        let index = match sku {
+            "ESSENTIAL_1M" => 0,
+            "PROFESSIONAL_3M" => 1,
+            "BUSINESS_6M" => 2,
+            "ENTERPRISE_12M" => 3,
+            "PROMOTION_7D" => 4,
+            "PROMOTION_15D" => 5,
+            "PROMOTION_30D" => 6,
+            _ => return None,
+        };
+        self.prices.get(index).copied()
     }
 }
 
-/// Proposed launch price display, not an authorization to collect money.
-/// Prices in integer paise; no free commercial SKU or reviewer exemption here.
-/// Replace with a versioned admin-approved price catalog before enabling checkout.
-pub async fn get_launch_catalog() -> impl IntoResponse {
-    let monthly_minor = commercial_price_minor("ESSENTIAL_1M").expect("monthly SKU");
+pub(super) async fn read_catalog(state: &AppState) -> Result<CommercialCatalog, AppError> {
+    Ok(sqlx::query_as(
+        "SELECT version,prices FROM commercial_catalog_versions ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_one(&state.db)
+    .await?)
+}
+
+/// Published display prices are not an authorization to collect money.
+pub async fn get_launch_catalog(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, AppError> {
+    let catalog = read_catalog(&state).await?;
+    let monthly_minor = catalog.price("ESSENTIAL_1M").expect("validated catalog");
     let plans: Vec<_> = [
         ("ESSENTIAL_1M", "Essential Monthly", "1 month", 1_i64, 0),
         (
@@ -467,7 +485,7 @@ pub async fn get_launch_catalog() -> impl IntoResponse {
     ]
     .into_iter()
     .map(|(sku, name, duration, months, multi_role_accounts)| {
-        let amount_minor = commercial_price_minor(sku).expect("catalog SKU");
+        let amount_minor = catalog.price(sku).expect("catalog SKU");
         let reference_minor = monthly_minor * months;
         let savings_minor = reference_minor - amount_minor;
         json!({
@@ -481,19 +499,97 @@ pub async fn get_launch_catalog() -> impl IntoResponse {
         })
     })
     .collect();
-    (
+    Ok((
         crate::auth::NO_STORE,
         Json(json!({
+            "catalog_version": catalog.version,
             "currency": "INR",
             "checkout_available": false,
             "price_basis": "PER_PLANT_PREPAID",
             "tax_policy": "ADDITIONAL_WHERE_APPLICABLE",
             "plans": plans,
             "promotions": [
-                {"sku":"PROMOTION_7D","days":7,"amount_minor":commercial_price_minor("PROMOTION_7D")},
-                {"sku":"PROMOTION_15D","days":15,"amount_minor":commercial_price_minor("PROMOTION_15D")},
-                {"sku":"PROMOTION_30D","days":30,"amount_minor":commercial_price_minor("PROMOTION_30D")}
+                {"sku":"PROMOTION_7D","days":7,"amount_minor":catalog.price("PROMOTION_7D")},
+                {"sku":"PROMOTION_15D","days":15,"amount_minor":catalog.price("PROMOTION_15D")},
+                {"sku":"PROMOTION_30D","days":30,"amount_minor":catalog.price("PROMOTION_30D")}
             ]
         })),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishCommercialCatalog {
+    expected_version: i64,
+    prices: [i64; 7],
+    reason: String,
+}
+
+pub async fn publish_catalog(
+    State(state): State<AppState>,
+    admin: crate::auth::control_center::WebAdmin,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<PublishCommercialCatalog>,
+) -> Result<impl IntoResponse, AppError> {
+    admin.require("plant_owners.manage")?;
+    admin.require("plant.view")?;
+    super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    let reason = body.reason.trim();
+    if !(10..=500).contains(&reason.chars().count())
+        || reason.chars().any(char::is_control)
+        || body.expected_version < 1
+        || body.prices.iter().any(|p| !(100..=100_000_000).contains(p))
+        || !(body.prices[0]..=body.prices[0] * 3).contains(&body.prices[1])
+        || !(body.prices[1]..=body.prices[0] * 6).contains(&body.prices[2])
+        || !(body.prices[2]..=body.prices[0] * 12).contains(&body.prices[3])
+        || body.prices[5] < body.prices[4]
+        || body.prices[6] < body.prices[5]
+    {
+        return Err(AppError::BadRequest(
+            "Invalid prices, version or audit reason".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(184,20261211)")
+        .execute(&mut *tx)
+        .await?;
+    let current: CommercialCatalog = sqlx::query_as(
+        "SELECT version,prices FROM commercial_catalog_versions ORDER BY version DESC LIMIT 1",
     )
+    .fetch_one(&mut *tx)
+    .await?;
+    if current.version != body.expected_version {
+        return Err(AppError::Conflict(
+            "Pricing changed. Reload the current catalog.".into(),
+        ));
+    }
+    let next = current
+        .version
+        .checked_add(1)
+        .ok_or_else(|| AppError::Conflict("Catalog version limit reached".into()))?;
+    sqlx::query(
+        "INSERT INTO commercial_catalog_versions(version,prices,created_by,reason)
+         VALUES($1,$2,$3,$4)",
+    )
+    .bind(next)
+    .bind(body.prices.as_slice())
+    .bind(admin.user_id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+         VALUES($1,'commercial_catalog.publish','commercial_catalog',$2,$3)",
+    )
+    .bind(admin.user_id)
+    .bind(next.to_string())
+    .bind(json!({"previous_version":current.version,"previous_prices":current.prices,
+        "new_prices":body.prices,"reason":reason,"checkout_available":false}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({"catalog_version":next,"checkout_available":false})),
+    ))
 }
