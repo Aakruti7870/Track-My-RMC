@@ -24,10 +24,18 @@ async fn reserve(
     key: &str,
 ) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
+    let amount = match sku {
+        "ESSENTIAL_1M" => 999900_i64,
+        "ENTERPRISE_12M" => 7999900,
+        "PROMOTION_7D" => 49900,
+        "PROMOTION_15D" => 89900,
+        "PROMOTION_30D" => 149900,
+        _ => unreachable!("Unsupported test fixture SKU"),
+    };
     sqlx::query_scalar(
         "INSERT INTO commercial_cashfree_sandbox_orders
          (id,plant_id,payer_id,request_key,gateway_order_id,sku,amount_minor,terms_version,business_name,billing_email)
-         VALUES($1,$2,$3,$4,$5,$6,49900,'test','Fixture','test@example.invalid') RETURNING id",
+         VALUES($1,$2,$3,$4,$5,$6,$7,'test','Fixture','test@example.invalid') RETURNING id",
     )
     .bind(id)
     .bind(plant_id)
@@ -35,6 +43,7 @@ async fn reserve(
     .bind(key)
     .bind(format!("test-{id}"))
     .bind(sku)
+    .bind(amount)
     .fetch_one(db)
     .await
 }
@@ -96,11 +105,15 @@ async fn sandbox_payment_fulfillment_is_isolated_and_atomic(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(cycle(&db, a).await["used_days"], json!([]));
-    assert!(reserve(&db, a, owner, "PROMOTION_7D", "busy").await.is_err());
+    assert!(reserve(&db, a, owner, "PROMOTION_7D", "busy")
+        .await
+        .is_err());
     verify(&db, first, paid_at).await;
     verify(&db, first, paid_at).await;
     assert_eq!(cycle(&db, a).await["available_days"], json!([7, 30]));
-    assert!(reserve(&db, a, owner, "PROMOTION_15D", "repeat").await.is_err());
+    assert!(reserve(&db, a, owner, "PROMOTION_15D", "repeat")
+        .await
+        .is_err());
     assert_eq!(cycle(&db, b).await["available_days"], json!([7, 15, 30]));
 
     let second = reserve(&db, a, owner, "PROMOTION_30D", "second")
@@ -134,11 +147,13 @@ async fn sandbox_payment_fulfillment_is_isolated_and_atomic(db: PgPool) {
     assert_eq!(period(&db, annual).await.2, 3);
     assert_eq!(cycle(&db, a).await["used_days"], json!([]));
 
-    assert!(sqlx::query("UPDATE commercial_cashfree_sandbox_orders SET sku='PROMOTION_7D' WHERE id=$1")
-        .bind(annual)
-        .execute(&db)
-        .await
-        .is_err());
+    assert!(sqlx::query(
+        "UPDATE commercial_cashfree_sandbox_orders SET sku='PROMOTION_7D' WHERE id=$1"
+    )
+    .bind(annual)
+    .execute(&db)
+    .await
+    .is_err());
     let live: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT COUNT(*) FROM plant_plan_payments WHERE plant_id=$1),
                 (SELECT COUNT(*) FROM plant_plan_subscriptions WHERE plant_id=$1),
@@ -149,4 +164,13 @@ async fn sandbox_payment_fulfillment_is_isolated_and_atomic(db: PgPool) {
     .await
     .unwrap();
     assert_eq!(live, (0, 0, 0));
+    assert!(sqlx::query("UPDATE commercial_catalog_versions SET prices=ARRAY[1]::bigint[] WHERE version=1")
+        .execute(&db)
+        .await
+        .is_err());
+    assert!(sqlx::query("UPDATE commercial_cashfree_sandbox_orders SET catalog_version=2 WHERE id=$1")
+        .bind(annual)
+        .execute(&db)
+        .await
+        .is_err());
 }
