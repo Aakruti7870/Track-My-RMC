@@ -77,6 +77,7 @@ fn merchant(state: &AppState) -> Result<Merchant, AppError> {
     // unregistered seller. Registered GST suppliers require the separate
     // GST/IRN/credit-note implementation, not a zero-tax fallback.
     if !flag("COMMERCIAL_LIVE_CHECKOUT_ENABLED")
+        || !flag("COMMERCIAL_LIVE_REQUIRE_ANNUAL")
         || !flag("COMMERCIAL_LIVE_MERCHANT_APPROVED")
         || !flag("COMMERCIAL_LIVE_EMAIL_ENABLED")
         || std::env::var("COMMERCIAL_LIVE_TAX_MODE").ok().as_deref()
