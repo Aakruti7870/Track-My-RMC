@@ -487,16 +487,20 @@ async fn live_provider_binding_rejects_cross_gateway_payments(db: PgPool) {
     assert_eq!(snapshot["provider_order_id"], "order_Fixture1");
     assert_eq!(snapshot["payment_id"], "pay_Fixture1");
     assert_eq!(snapshot["total_minor"], 999900);
-    assert!(sqlx::query("UPDATE commercial_live_orders SET session_id='order_Other' WHERE id=$1")
-        .bind(id)
-        .execute(&db)
-        .await
-        .is_err());
-    assert!(sqlx::query("UPDATE commercial_live_orders SET gateway_order_id='trmc_live_other' WHERE id=$1")
-        .bind(id)
-        .execute(&db)
-        .await
-        .is_err());
+    assert!(
+        sqlx::query("UPDATE commercial_live_orders SET session_id='order_Other' WHERE id=$1")
+            .bind(id)
+            .execute(&db)
+            .await
+            .is_err()
+    );
+    assert!(sqlx::query(
+        "UPDATE commercial_live_orders SET gateway_order_id='trmc_live_other' WHERE id=$1"
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .is_err());
     let refund_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO commercial_refund_requests
