@@ -31,16 +31,22 @@ function date(value: string | null) {
 
 // The selected plant is the scope, never a user-entered payer identifier.
 // Loading is explicit because the existing endpoint requires fresh MFA.
-export function CommercialPayments({ plantId }: { plantId: string }) {
+export function CommercialPayments({ plantId, canReconcile }: { plantId: string; canReconcile: boolean }) {
   const [orders, setOrders] = useState<Payment[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [selectedOrder, setSelectedOrder] = useState<string | null>(null);
+  const [reason, setReason] = useState('');
+  const [notice, setNotice] = useState('');
   const generation = useRef(0);
   useEffect(() => {
     generation.current++;
     setOrders(null);
     setBusy(false);
     setError('');
+    setSelectedOrder(null);
+    setReason('');
+    setNotice('');
     return () => { generation.current++; };
   }, [plantId]);
 
@@ -62,11 +68,34 @@ export function CommercialPayments({ plantId }: { plantId: string }) {
     }
   };
 
+  const reconcile = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy || !canReconcile || !selectedOrder || reason.trim().length < 10 || reason.trim().length > 500) return;
+    const current = ++generation.current;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiClient.post('/api/control-center/plants/' + encodeURIComponent(plantId) + '/commercial-payments/' + encodeURIComponent(selectedOrder) + '/reconcile', {reason:reason.trim()});
+      if (generation.current !== current) return;
+      setNotice('Provider reconciliation completed. Review the returned payment and refund status; this is not a refund approval.');
+      setSelectedOrder(null);
+      setReason('');
+      const { data } = await apiClient.get<{orders: Payment[]}>('/api/control-center/plants/' + encodeURIComponent(plantId) + '/commercial-payments');
+      if (generation.current === current) setOrders(data.orders);
+    } catch {
+      if (generation.current === current) setError('Provider reconciliation or refresh unavailable. No manual payment or refund was approved.');
+    } finally {
+      if (generation.current === current) setBusy(false);
+    }
+  };
+
   return <section aria-label="Plant commercial payments" style={{marginTop:14,padding:14,border:'1px solid var(--tm-border)',borderRadius:10}}>
     <h3 style={{margin:'0 0 8px'}}>Commercial payments</h3>
-    <p style={{fontSize:13,color:'var(--tm-muted)'}}>Plant-specific subscriptions, promotions, invoices, delivery status and reconciled refunds. Read-only financial review; no manual payment approval or refund execution.</p>
+    <p style={{fontSize:13,color:'var(--tm-muted)'}}>Plant-specific subscriptions, promotions, invoices, delivery status and reconciled refunds. Financial review and independent provider reconciliation; no manual payment approval or refund execution.</p>
     <button type="button" onClick={()=>void load()} disabled={busy} aria-busy={busy}>{busy ? 'Loading…' : 'Load or refresh payments'}</button>
     {error && <p role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
     {orders !== null && <p role="status">{orders.length === 0 ? 'No commercial payment records.' : orders.length + ' most recent commercial orders.'}</p>}
     {orders?.map(order=><article key={order.id} style={{marginTop:10,padding:12,border:'1px solid var(--tm-border)',borderRadius:8,overflowWrap:'anywhere'}}>
       <strong>{order.sku} · {money(order.amount_minor)}</strong>
@@ -74,6 +103,14 @@ export function CommercialPayments({ plantId }: { plantId: string }) {
       <p style={{fontSize:12,margin:'4px 0'}}>Order: {order.id}</p>
       <p style={{fontSize:12,margin:'4px 0'}}>Created: {date(order.created_at)} · Verified: {date(order.verified_at)}</p>
       {(order.refund_review || order.status === 'REVIEW') && <p role="status" style={{fontWeight:600}}>Financial review required. Reconcile with the provider before taking any action.</p>}
+      {canReconcile && selectedOrder !== order.id && <button type="button" disabled={busy} onClick={()=>{setSelectedOrder(order.id);setReason('');setNotice('');}}>Reconcile with provider</button>}
+      {canReconcile && selectedOrder === order.id && <form onSubmit={reconcile} style={{display:'grid',gap:8,marginTop:10}}>
+        <label style={{display:'grid',gap:4}}>Reason for provider reconciliation
+          <textarea required minLength={10} maxLength={500} rows={2} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)} />
+        </label>
+        <button type="submit" disabled={busy||reason.trim().length<10}>Confirm provider reconciliation</button>
+        <button type="button" disabled={busy} onClick={()=>{setSelectedOrder(null);setReason('');}}>Cancel</button>
+      </form>}
       {order.refunds.map(refund=><div key={refund.id} style={{borderTop:'1px solid var(--tm-border)',paddingTop:8,marginTop:8,fontSize:12}}>
         <strong>Refund · {money(refund.amount_minor)} · {refund.status}</strong>
         <p>Provider reference: {refund.id} · Last checked: {date(refund.last_checked_at)}</p>
