@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import apiClient from './api';
+import { CommercialRefunds } from './CommercialRefunds';
 
 type Refund = {
   id: string;
@@ -125,7 +126,7 @@ export function CommercialPayments({ plantId, canReconcile }: { plantId: string;
 
   return <section aria-label="Plant commercial payments" style={{marginTop:14,padding:14,border:'1px solid var(--tm-border)',borderRadius:10}}>
     <h3 style={{margin:'0 0 8px'}}>Commercial payments</h3>
-    <p style={{fontSize:13,color:'var(--tm-muted)'}}>Plant-specific subscriptions, promotions, invoices, delivery status and reconciled refunds. Financial review and independent provider reconciliation; no manual payment approval or refund execution.</p>
+    <p style={{fontSize:13,color:'var(--tm-muted)'}}>Plant-specific subscriptions, promotions, invoices, delivery status and reconciled refunds. Financial review, independent provider reconciliation and separately approved refunds to the original payment method.</p>
     <button type="button" onClick={()=>void load()} disabled={busy} aria-busy={busy}>{busy ? 'Loading…' : 'Load or refresh payments'}</button>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
@@ -156,6 +157,7 @@ export function CommercialPayments({ plantId, canReconcile }: { plantId: string;
         <button type="submit" disabled={busy||reason.trim().length<10}>Confirm provider reconciliation</button>
         <button type="button" disabled={busy} onClick={()=>{setSelectedOrder(null);setReason('');}}>Cancel</button>
       </form>}
+      <CommercialRefunds kind="plant" scope={plantId} orderId={order.id} canManage={canReconcile}/>
       {order.refunds.map(refund=><div key={refund.id} style={{borderTop:'1px solid var(--tm-border)',paddingTop:8,marginTop:8,fontSize:12}}>
         <strong>Refund · {money(refund.amount_minor)} · {refund.status}</strong>
         <p>Provider reference: {refund.id} · Last checked: {date(refund.last_checked_at)}</p>
