@@ -24,7 +24,7 @@ type Invoice = { document_type: string; invoice_number: string; issued_at: strin
 type CashfreeFactory = (options: { mode: "production" }) => { checkout(options: { paymentSessionId: string; redirectTarget: "_modal" }): Promise<unknown> };
 let scriptPromise: Promise<CashfreeFactory> | null = null;
 
-function cashfreeFactory(): Promise<CashfreeFactory> {
+export function cashfreeFactory(): Promise<CashfreeFactory> {
   const browser = window as unknown as { Cashfree?: CashfreeFactory };
   if (typeof browser.Cashfree === "function") return Promise.resolve(browser.Cashfree);
   if (scriptPromise) return scriptPromise;
