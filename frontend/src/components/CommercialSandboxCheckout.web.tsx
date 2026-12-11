@@ -1,0 +1,152 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Pressable, View } from "react-native";
+import { apiErrorDetail, apiPost } from "@/src/api/client";
+import { useAuth } from "@/src/auth/AuthContext";
+import { useGet } from "@/src/hooks/useApi";
+import { AppText } from "@/src/components/ui/AppText";
+import { Button } from "@/src/components/ui/Button";
+import { Card } from "@/src/components/ui/Card";
+import { useTheme } from "@/src/theme/ThemeProvider";
+import { spacing } from "@/src/theme/tokens";
+
+const BASE = "/payments/cashfree/commercial-sandbox";
+type Package = { sku: string; name: string; amount_minor: number };
+type Order = { id: string; sku: string; request_key: string; status: string; amount_minor: number };
+type Receipt = { id: string; sku: string; amount_minor: number; receipt_number: string; email_status: string };
+type Context = { environment: string; terms_version: string; terms_text: string; plant_id: string; packages: Package[];
+  pending: Order | null; other_pending: boolean; recent: Receipt[] };
+type Created = { id: string; environment: string; payment_session_id: string; amount_minor: number };
+type Result = { status: string; environment: string; receipt_number: string | null; email_status: string | null; entitlement_activated: boolean };
+type CashfreeFactory = (options: { mode: "sandbox" }) => { checkout(options: { paymentSessionId: string; redirectTarget: "_modal" }): Promise<unknown> };
+let scriptPromise: Promise<CashfreeFactory> | null = null;
+
+function cashfreeFactory(): Promise<CashfreeFactory> {
+  const browser = window as unknown as { Cashfree?: CashfreeFactory };
+  if (typeof browser.Cashfree === "function") return Promise.resolve(browser.Cashfree);
+  if (scriptPromise) return scriptPromise;
+  scriptPromise = new Promise<CashfreeFactory>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://sdk.cashfree.com/js/v3/cashfree.js";
+    script.async = true;
+    const fail = () => { script.remove(); reject(new Error("Cashfree test checkout could not load")); };
+    script.onload = () => typeof browser.Cashfree === "function" ? resolve(browser.Cashfree) : fail();
+    script.onerror = fail;
+    document.head.appendChild(script);
+  }).catch(error => { scriptPromise = null; throw error; });
+  return scriptPromise;
+}
+function money(minor: number) {
+  return "₹" + (minor / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// Web-only staging harness. Server independently requires a dedicated test
+// plant, authorized membership, sandbox credentials and non-production config.
+export function CommercialSandboxCheckout({ plantId }: { plantId: string }) {
+  const { token, user } = useAuth();
+  if (process.env.EXPO_PUBLIC_COMMERCIAL_CASHFREE_SANDBOX !== "true" || !token || !user) return null;
+  return <Checkout key={user.id + ":" + plantId} plantId={plantId} token={token} />;
+}
+
+function Checkout({ plantId, token }: { plantId: string; token: string }) {
+  const { colors } = useTheme();
+  const { data, refetch } = useGet<Context>(BASE + "/plants/" + encodeURIComponent(plantId));
+  const [sku, setSku] = useState("");
+  const [accepted, setAccepted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [result, setResult] = useState<Result | null>(null);
+  const inFlight = useRef(false);
+  const retryKey = useRef<{ sku: string; key: string } | null>(null);
+  const active = useRef(true);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  useEffect(() => { setAccepted(false); }, [data?.terms_version, data?.pending?.id]);
+  if (!data || data.environment !== "sandbox" || data.plant_id !== plantId) return null;
+  const context = data;
+  const selected = context.packages.find(p => p.sku === (context.pending?.sku || retryKey.current?.sku || sku)) || context.packages[0];
+  const reconcile = async (id: string) => {
+    const verified = await apiPost<Result>(BASE + "/orders/" + encodeURIComponent(id) + "/reconcile", token);
+    if (verified.environment !== "sandbox" || verified.entitlement_activated) throw new Error("Unexpected payment response");
+    if (active.current) {
+      setResult(verified);
+      setNotice(verified.status === "VERIFIED" ? "Test payment verified by Cashfree." :
+        verified.status === "REVIEW" ? "Provider order requires reconciliation. Do not create a new test order." : "Payment not verified. Check status again.");
+    }
+  };
+  const run = async (reconcileOnly = false) => {
+    if (inFlight.current || context.other_pending || !selected || (!reconcileOnly && !accepted)) return;
+    inFlight.current = true;
+    setBusy(true);
+    setNotice("");
+    try {
+      if (reconcileOnly && context.pending) await reconcile(context.pending.id);
+      else {
+        // Retain the same request key if provider creation times out.
+        const key = context.pending?.request_key || retryKey.current?.key || window.crypto.randomUUID();
+        retryKey.current = { sku: selected.sku, key };
+        const created = await apiPost<Created>(BASE + "/checkout", token, {
+          plant_id: plantId, sku: selected.sku, idempotency_key: key,
+          terms_version: context.terms_version, accepted: true
+        });
+        if (created.environment !== "sandbox" || created.amount_minor !== selected.amount_minor || !created.payment_session_id) {
+          throw new Error("Unexpected checkout response");
+        }
+        if (!active.current) return;
+        const factory = await cashfreeFactory();
+        if (!active.current) return;
+        try {
+          await factory({ mode: "sandbox" }).checkout({
+            paymentSessionId: created.payment_session_id, redirectTarget: "_modal"
+          });
+        } finally {
+          // The SDK result is never considered proof of payment.
+          if (active.current) await reconcile(created.id);
+        }
+      }
+    } catch (error) {
+      if (active.current) setNotice(apiErrorDetail(error, "Test payment status uncertain. Refresh and reconcile before retrying."));
+    } finally {
+      inFlight.current = false;
+      if (active.current) {
+        setBusy(false);
+        setAccepted(false);
+        void refetch();
+      }
+    }
+  };
+  return <Card variant="muted" style={{ gap: spacing.sm }} testID="commercial-cashfree-sandbox">
+    <AppText variant="heading">Cashfree · staging test only</AppText>
+    <AppText variant="caption" color={colors.warning}>No real funds or account activation. This panel is unavailable in production.</AppText>
+    {context.other_pending ? <AppText variant="bodyMuted">Another authorized payer has a pending test order for this plant. Reconcile that order first.</AppText> : null}
+    {context.pending ? <AppText variant="label">Existing test order: {context.pending.status}</AppText> : null}
+    {context.packages.map(p => <Pressable key={p.sku} accessibilityRole="radio"
+      accessibilityState={{ checked: selected?.sku === p.sku, disabled: busy || !!context.pending || !!retryKey.current }}
+      disabled={busy || !!context.pending || !!retryKey.current}
+      onPress={() => { setSku(p.sku); setAccepted(false); setResult(null); }}
+      style={{ padding: spacing.sm, borderWidth: 1, borderColor: selected?.sku === p.sku ? colors.brand : colors.border, borderRadius: 8 }}>
+      <AppText variant="label">{p.name} · {money(p.amount_minor)}</AppText>
+    </Pressable>)}
+    {selected ? <View style={{ gap: spacing.xs }}>
+      <AppText variant="label">Test payable amount · INR</AppText>
+      <AppText variant="title">{money(selected.amount_minor)}</AppText>
+      <AppText variant="caption">No GST collected in this sandbox test.</AppText>
+    </View> : null}
+    <AppText variant="bodyMuted">{context.terms_text}</AppText>
+    <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: accepted, disabled: busy }}
+      disabled={busy} onPress={() => setAccepted(v => !v)} style={{ paddingVertical: spacing.sm }}>
+      <AppText variant="label">{accepted ? "☑" : "☐"} I accept the sandbox test terms ({context.terms_version}).</AppText>
+    </Pressable>
+    <Button label={context.pending ? "Resume test checkout" : "Open Cashfree test checkout"} disabled={!accepted || !selected || context.other_pending || context.pending?.status === "REVIEW"} loading={busy} onPress={() => { void run(); }} />
+    {context.pending ? <Button label="Verify test payment status" variant="outline" disabled={busy} onPress={() => { void run(true); }} /> : null}
+    <Button label="Refresh test orders" variant="ghost" disabled={busy} onPress={() => { void refetch(); }} />
+    {notice ? <AppText variant="bodyMuted">{notice}</AppText> : null}
+    {result?.receipt_number ? <View style={{ gap: spacing.xs }}>
+      <AppText variant="label">Test receipt: {result.receipt_number}</AppText>
+      <AppText variant="caption">Email: {result.email_status || "Not queued"} · Not a tax invoice</AppText>
+      <Button label="Start another test" variant="outline" disabled={busy} onPress={() => { retryKey.current = null; setSku(""); setAccepted(false); setResult(null); setNotice(""); void refetch(); }} />
+    </View> : null}
+    {context.recent.map(r => <View key={r.id} style={{ gap: spacing.xs }}>
+      <AppText variant="label">{r.receipt_number} · {money(r.amount_minor)}</AppText>
+      <AppText variant="caption">{r.sku} · Verified test · Email: {r.email_status}</AppText>
+    </View>)}
+  </Card>;
+}
