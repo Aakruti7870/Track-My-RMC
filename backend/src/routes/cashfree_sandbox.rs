@@ -27,7 +27,7 @@ const SANDBOX_API: &str = "https://sandbox.cashfree.com/pg";
 const MAX_WEBHOOK_BYTES: usize = 65_536;
 type HmacSha256 = Hmac<Sha256>;
 
-fn enabled() -> Result<(String, String), AppError> {
+pub(super) fn enabled() -> Result<(String, String), AppError> {
     // A merge to main triggers an automatic AWS production deployment. Refuse
     // sandbox intent writes even if sandbox credentials are accidentally enabled.
     if env::var("APP_ENV")
@@ -54,14 +54,14 @@ fn enabled() -> Result<(String, String), AppError> {
     Ok((id, secret))
 }
 
-fn http() -> Result<Client, AppError> {
+pub(super) fn http() -> Result<Client, AppError> {
     Client::builder()
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|_| AppError::InternalError("Payment client initialization failed".into()))
 }
 
-fn ensure_key(key: &str) -> Result<(), AppError> {
+pub(super) fn ensure_key(key: &str) -> Result<(), AppError> {
     if !(8..=100).contains(&key.len())
         || !key
             .bytes()
@@ -72,7 +72,7 @@ fn ensure_key(key: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn verify_signature(secret: &str, timestamp: &str, signature: &str, body: &[u8]) -> bool {
+pub(super) fn verify_signature(secret: &str, timestamp: &str, signature: &str, body: &[u8]) -> bool {
     if body.is_empty() || body.len() > MAX_WEBHOOK_BYTES || timestamp.len() > 16 {
         return false;
     }
