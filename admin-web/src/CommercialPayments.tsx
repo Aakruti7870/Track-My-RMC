@@ -37,11 +37,11 @@ export function CommercialPayments({ plantId }: { plantId: string }) {
   const [error, setError] = useState('');
   const generation = useRef(0);
   useEffect(() => {
-    const current = ++generation.current;
+    generation.current++;
     setOrders(null);
     setBusy(false);
     setError('');
-    return () => { if (generation.current === current) generation.current++; };
+    return () => { generation.current++; };
   }, [plantId]);
 
   const load = async () => {
