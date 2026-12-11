@@ -489,11 +489,12 @@ pub async fn admin_activate(
 
     let mut tx = state.db.begin().await?;
 
-    let plant_row = sqlx::query("SELECT id, name, owner_id FROM rmc_plants WHERE id = $1 FOR UPDATE")
-        .bind(payload.plant_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| AppError::NotFound("Plant not found".into()))?;
+    let plant_row =
+        sqlx::query("SELECT id, name, owner_id FROM rmc_plants WHERE id = $1 FOR UPDATE")
+            .bind(payload.plant_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Plant not found".into()))?;
 
     let paid_period: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM commercial_live_entitlements
