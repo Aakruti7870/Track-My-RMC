@@ -266,6 +266,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Separate production commercial workers. Checkout can be disabled without
+    // stopping reconciliation or delivery for payments already accepted.
+    if config.environment.eq_ignore_ascii_case("production")
+        && (std::env::var("COMMERCIAL_LIVE_RECONCILE_ENABLED")
+            .ok()
+            .as_deref()
+            == Some("true")
+            || std::env::var("COMMERCIAL_LIVE_EMAIL_ENABLED")
+                .ok()
+                .as_deref()
+                == Some("true")
+            || std::env::var("COMMERCIAL_LIVE_REMINDERS_ENABLED")
+                .ok()
+                .as_deref()
+                == Some("true"))
+    {
+        let commercial_state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+            loop {
+                interval.tick().await;
+                use trackmyrmc_backend::services::commercial_live_notifications;
+                if trackmyrmc_backend::routes::commercial_cashfree_live::tick_reconcile(
+                    &commercial_state,
+                )
+                .await
+                .is_err()
+                {
+                    tracing::warn!("Commercial live payment reconciliation requires review");
+                }
+                if commercial_live_notifications::enqueue_reminders(&commercial_state)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("Commercial renewal reminder queue failed");
+                }
+                if commercial_live_notifications::tick_email(&commercial_state)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("Commercial live email queue failed");
+                }
+            }
+        });
+    }
+
     // Disabled until real-device and Firebase provider acceptance.
     if std::env::var("PUSH_NOTIFICATIONS_ENABLED").ok().as_deref() == Some("true") {
         let mut worker =
