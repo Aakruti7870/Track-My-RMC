@@ -6,12 +6,18 @@ use uuid::Uuid;
 
 fn enabled(state: &AppState) -> bool {
     state.config.environment.eq_ignore_ascii_case("production")
-        && std::env::var("COMMERCIAL_LIVE_EMAIL_ENABLED").ok().as_deref() == Some("true")
+        && std::env::var("COMMERCIAL_LIVE_EMAIL_ENABLED")
+            .ok()
+            .as_deref()
+            == Some("true")
 }
 
 pub async fn enqueue_reminders(state: &AppState) -> Result<(), AppError> {
     if !state.config.environment.eq_ignore_ascii_case("production")
-        || std::env::var("COMMERCIAL_LIVE_REMINDERS_ENABLED").ok().as_deref() != Some("true")
+        || std::env::var("COMMERCIAL_LIVE_REMINDERS_ENABLED")
+            .ok()
+            .as_deref()
+            != Some("true")
     {
         return Ok(());
     }
