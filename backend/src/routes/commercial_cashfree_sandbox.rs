@@ -2,7 +2,7 @@
 //! Sandbox only, explicitly allowlisted staging plant. Never creates live entitlements.
 use super::{cashfree_sandbox, plant_plans_routes::commercial_price_minor};
 use crate::{auth::AuthUser, error::AppError, state::AppState};
-use axum::{body::Bytes, extract::{Path, State}, http::HeaderMap, Json};
+use axum::{body::Bytes, extract::{Path, State}, http::HeaderMap, response::IntoResponse, Json};
 use bigdecimal::BigDecimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -76,7 +76,7 @@ pub struct Checkout {
     accepted: bool,
 }
 
-pub async fn checkout(State(state): State<AppState>, user: AuthUser, Json(input): Json<Checkout>) -> Result<Json<Value>, AppError> {
+pub async fn checkout(State(state): State<AppState>, user: AuthUser, Json(input): Json<Checkout>) -> Result<impl IntoResponse, AppError> {
     let keys = configured(&state)?;
     if !role_allowed(&user.role) || input.plant_id != keys.2 {
         return Err(AppError::Forbidden("Sandbox plant access denied".into()));
@@ -144,8 +144,8 @@ pub async fn checkout(State(state): State<AppState>, user: AuthUser, Json(input)
         session
     };
     tx.commit().await?;
-    Ok(Json(json!({"id":id,"gateway_order_id":gateway,"payment_session_id":session,"amount_minor":minor,
-        "environment":"sandbox","status":"PENDING","entitlement_activated":false})))
+    Ok((crate::auth::NO_STORE, Json(json!({"id":id,"gateway_order_id":gateway,"payment_session_id":session,"amount_minor":minor,
+        "environment":"sandbox","status":"PENDING","entitlement_activated":false}))))
 }
 
 async fn reconcile(state: &AppState, id: Uuid, keys: &(String,String,Uuid)) -> Result<Value, AppError> {
@@ -192,15 +192,15 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String,String,Uuid)) -> R
         }
         tx.commit().await?;
     }
-    let current = sqlx::query("SELECT o.status,r.receipt_number,r.receipt_snapshot FROM commercial_cashfree_sandbox_orders o
+    let current = sqlx::query("SELECT o.status,r.receipt_number,r.receipt_snapshot,r.email_status FROM commercial_cashfree_sandbox_orders o
         LEFT JOIN commercial_cashfree_sandbox_receipts r ON r.order_id=o.id WHERE o.id=$1")
         .bind(id).fetch_one(&state.db).await?;
     Ok(json!({"id":id,"status":current.get::<String,_>("status"),"environment":"sandbox",
         "receipt_number":current.get::<Option<String>,_>("receipt_number"),
-        "receipt":current.get::<Option<Value>,_>("receipt_snapshot"),"entitlement_activated":false}))
+        "receipt":current.get::<Option<Value>,_>("receipt_snapshot"),"email_status":current.get::<Option<String>,_>("email_status"),"entitlement_activated":false}))
 }
 
-pub async fn status(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> Result<Json<Value>, AppError> {
+pub async fn status(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> Result<impl IntoResponse, AppError> {
     let keys = configured(&state)?;
     let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commercial_cashfree_sandbox_orders o
         JOIN rmc_plants p ON p.id=o.plant_id WHERE o.id=$1 AND o.payer_id=$2 AND p.id=$3 AND p.is_active
@@ -208,7 +208,7 @@ pub async fn status(State(state): State<AppState>, user: AuthUser, Path(id): Pat
             WHERE ps.plant_id=p.id AND ps.user_id=$2 AND ps.role=$4 AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE')))")
         .bind(id).bind(user.user_id).bind(keys.2).bind(&user.role).fetch_one(&state.db).await?;
     if !role_allowed(&user.role) || !allowed { return Err(AppError::NotFound("Order not found".into())); }
-    Ok(Json(reconcile(&state,id,&keys).await?))
+    Ok((crate::auth::NO_STORE, Json(reconcile(&state,id,&keys).await?)))
 }
 
 pub async fn webhook(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Result<Json<Value>, AppError> {
@@ -224,6 +224,55 @@ pub async fn webhook(State(state): State<AppState>, headers: HeaderMap, body: By
         .bind(gateway).bind(keys.2).fetch_optional(&state.db).await?;
     if let Some(id) = id { reconcile(&state,id,&keys).await?; }
     Ok(Json(json!({"accepted":true})))
+}
+
+/// Durable test email delivery, limited to a separately configured mailbox.
+pub async fn tick_email(state: &AppState) -> Result<(), AppError> {
+    let Ok(keys) = configured(state) else { return Ok(()); };
+    let Some(recipient) = std::env::var("COMMERCIAL_CASHFREE_TEST_EMAIL").ok()
+        .filter(|v| !v.is_empty() && v.contains('@') && !v.chars().any(char::is_whitespace))
+        else { return Ok(()); };
+    let email = crate::services::email_service::EmailService::new(
+        state.config.email_api_key.clone(), state.config.email_from_address.clone());
+    if email.validate_config().is_err() { return Ok(()); }
+    // The provider's 24h idempotency retention must not be exceeded.
+    sqlx::query("UPDATE commercial_cashfree_sandbox_receipts r SET email_status='UNCERTAIN'
+        FROM commercial_cashfree_sandbox_orders o WHERE o.id=r.order_id AND o.plant_id=$1
+        AND r.email_status IN ('PENDING','SENDING') AND r.email_available_at<=NOW()
+        AND (r.email_attempts>=6 OR r.first_email_attempt_at<=NOW()-INTERVAL '23 hours')")
+        .bind(keys.2).execute(&state.db).await?;
+    let claimed = sqlx::query("WITH due AS (
+        SELECT r.order_id FROM commercial_cashfree_sandbox_receipts r
+        JOIN commercial_cashfree_sandbox_orders o ON o.id=r.order_id
+        WHERE o.plant_id=$1 AND o.status='VERIFIED' AND lower(o.billing_email)=lower($2)
+        AND r.email_status IN ('PENDING','SENDING') AND r.email_available_at<=NOW() AND r.email_attempts<6
+        AND (r.first_email_attempt_at IS NULL OR r.first_email_attempt_at>NOW()-INTERVAL '23 hours')
+        ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+        ) UPDATE commercial_cashfree_sandbox_receipts r SET email_status='SENDING',
+        email_attempts=r.email_attempts+1,email_available_at=NOW()+INTERVAL '2 minutes',
+        first_email_attempt_at=COALESCE(r.first_email_attempt_at,NOW())
+        FROM due WHERE r.order_id=due.order_id
+        RETURNING r.order_id,r.receipt_number,r.receipt_snapshot,r.email_attempts")
+        .bind(keys.2).bind(&recipient).fetch_optional(&state.db).await?;
+    let Some(row) = claimed else { return Ok(()); };
+    let id: Uuid = row.get("order_id");
+    let attempt: i32 = row.get("email_attempts");
+    let receipt: Value = row.get("receipt_snapshot");
+    let minor = receipt["total_minor"].as_i64().unwrap_or_default();
+    let text = format!("SANDBOX TEST — no real payment, no tax invoice, no access activation.\nReceipt: {}\nPackage: {}\nTest amount: INR {}.{:02}\nProvider order: {}\nProvider payment: {}\nSupport: +91 74982 86760 / support@trackmyrmc.com",
+        row.get::<String,_>("receipt_number"), receipt["sku"].as_str().unwrap_or("Unknown"),
+        minor / 100, minor % 100, receipt["order_id"].as_str().unwrap_or(""),
+        receipt["payment_id"].as_str().unwrap_or(""));
+    let (status, provider) = match email.send_commercial_sandbox_receipt(&recipient,id,&text).await {
+        Ok(id) => ("ACCEPTED",Some(id)),
+        Err("provider_rejected") => ("FAILED",None),
+        Err(_) if attempt>=6 => ("UNCERTAIN",None),
+        Err(_) => ("PENDING",None)
+    };
+    sqlx::query("UPDATE commercial_cashfree_sandbox_receipts SET email_status=$3,email_provider_id=$4,
+        email_available_at=NOW()+INTERVAL '2 minutes' WHERE order_id=$1 AND email_attempts=$2 AND email_status='SENDING'")
+        .bind(id).bind(attempt).bind(status).bind(provider).execute(&state.db).await?;
+    Ok(())
 }
 
 #[cfg(test)]
