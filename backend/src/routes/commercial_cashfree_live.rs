@@ -242,7 +242,7 @@ pub async fn checkout(
     cashfree_sandbox::ensure_key(&input.idempotency_key)?;
     let mut tx = state.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(184,20261211)").execute(&mut *tx).await?;
-    let identity = sqlx::query("SELECT p.name,p.address_line,u.email,u.phone FROM rmc_plants p JOIN users u ON u.id=$2
+    let identity = sqlx::query("SELECT p.name,concat_ws(', ',p.address_line,p.city,p.state,p.pincode) AS address_line,u.email,u.phone FROM rmc_plants p JOIN users u ON u.id=$2
         WHERE p.id=$1 AND p.is_active AND u.is_active AND u.role=$3 AND u.work_email_verified_at IS NOT NULL
         AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED')
         AND NOT EXISTS(SELECT 1 FROM play_review_fixtures f WHERE f.plant_id=p.id OR f.user_id=u.id)
@@ -398,7 +398,17 @@ async fn reconcile(state: &AppState,id: Uuid,keys: &(String,String)) -> Result<(
             .bind(reference).bind(id).bind(&payment).bind(amount).bind(status).execute(&mut *tx).await?;
         if result.rows_affected()!=1{return Err(AppError::Conflict("Refund identity already bound".into()));}
     }
-    if review{
+    let stored_total: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_minor),0)::bigint FROM commercial_live_refunds
+         WHERE order_id=$1 AND status='SUCCESS'",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if stored_total > minor {
+        return Err(AppError::Conflict("Recorded refunds exceed verified payment".into()));
+    }
+    if review || stored_total > 0 {
         // Preserve invoices, cycle history, individual role access, and operational records.
         // A financial reviewer must resolve credit notes and unused service periods.
         sqlx::query("UPDATE commercial_live_entitlements SET refund_review=TRUE WHERE order_id=$1")
@@ -432,6 +442,55 @@ pub async fn status(
         LEFT JOIN commercial_live_entitlements e ON e.order_id=o.id LEFT JOIN commercial_live_outbox m ON m.event_key='invoice/'||o.id::text
         WHERE o.id=$1").bind(id).fetch_one(&state.db).await?;
     Ok((crate::auth::NO_STORE,Json(value)))
+}
+
+/// Stored invoice retrieval does not depend on Cashfree availability, live
+/// checkout flags, or continued employment at the plant. Only the payer
+/// holding a valid authenticated account may retrieve the immutable record.
+pub async fn invoice(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    let invoice: Value = sqlx::query_scalar(
+        "SELECT i.snapshot FROM commercial_live_invoices i JOIN commercial_live_orders o ON o.id=i.order_id
+         WHERE o.id=$1 AND o.payer_id=$2",
+    )
+    .bind(id)
+    .bind(user.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Invoice not found".into()))?;
+    Ok((crate::auth::NO_STORE, Json(invoice)))
+}
+
+/// Financial review is read-only; a refund event never directly transfers
+/// funds, edits an invoice or deletes operational history.
+pub async fn admin_review(
+    State(state): State<AppState>,
+    admin: crate::auth::control_center::WebAdmin,
+    headers: HeaderMap,
+    Path(plant): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    admin.require("plant.view")?;
+    admin.require("payment.view")?;
+    super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    let orders: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',o.id,'status',o.status,'sku',o.sku,'amount_minor',o.amount_minor,
+            'created_at',o.created_at,'verified_at',o.verified_at,'invoice_number',i.invoice_number,
+            'refund_review',COALESCE(e.refund_review,FALSE),'email_status',m.state,
+            'refunds',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',provider_refund_id,
+               'amount_minor',amount_minor,'status',status,'last_checked_at',last_checked_at))
+               FROM commercial_live_refunds WHERE order_id=o.id),'[]'::jsonb))
+         FROM commercial_live_orders o LEFT JOIN commercial_live_invoices i ON i.order_id=o.id
+         LEFT JOIN commercial_live_entitlements e ON e.order_id=o.id
+         LEFT JOIN commercial_live_outbox m ON m.event_key='invoice/'||o.id::text
+         WHERE o.plant_id=$1 ORDER BY o.created_at DESC LIMIT 100",
+    )
+    .bind(plant)
+    .fetch_all(&state.db)
+    .await?;
+    Ok((crate::auth::NO_STORE, Json(json!({"orders":orders}))))
 }
 
 pub async fn webhook(State(state): State<AppState>,headers:HeaderMap,body:Bytes)->Result<Json<Value>,AppError>{
