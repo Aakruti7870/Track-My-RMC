@@ -7,6 +7,7 @@ import { Card } from "@/src/components/ui/Card";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { spacing } from "@/src/theme/tokens";
 import { cashfreeFactory } from "./CommercialLiveCheckout.web";
+import { openRazorpayLive, type RazorpayLiveOrder } from "./RazorpayStandardCheckout.web";
 
 const BASE = "/payments/cashfree/commercial-registration";
 const WEBSITE = "https://trackmyrmc.com";
@@ -17,10 +18,11 @@ const names: Record<string,string> = {
   ENTERPRISE_12M:"Enterprise 360 Annual",
 };
 type Package = {sku:string;amount_minor:number};
-type Order = Package & {id:string;status:string;catalog_version:number;terms_version:string;terms_url:string;refund_url:string};
-type Context = {environment:string;payment_available:boolean;catalog_version:number;packages:Package[];
+type Provider = "cashfree" | "razorpay";
+type Order = Package & {provider?:Provider;id:string;status:string;catalog_version:number;terms_version:string;terms_url:string;refund_url:string};
+type Context = {provider?:Provider;environment:string;payment_available:boolean;catalog_version:number;packages:Package[];
   merchant:{name:string;address:string;terms_version:string;terms_url:string;refund_url:string}|null;order:Order|null;account_activated:boolean};
-type Created = {id:string;environment:string;amount_minor:number;payment_session_id:string};
+type Created = RazorpayLiveOrder | {provider?:"cashfree";id:string;environment:string;amount_minor:number;payment_session_id:string};
 
 function policy(value:string) {
   try { return new URL(value).origin===WEBSITE; } catch { return false; }
@@ -73,13 +75,25 @@ function Checkout({token}:{token:string}) {
     inFlight.current=true;setBusy(true);setNotice("");
     try{
       const created=await apiPublicPost<Created>(BASE+"/checkout",{token,sku:selected.sku,catalog_version:version,terms_version:terms,accepted:true});
-      if(created.environment!=="production"||created.amount_minor!==selected.amount_minor||!created.payment_session_id)
+      if(created.environment!=="production"||created.amount_minor!==selected.amount_minor)
         throw new Error("Unexpected payment response");
       if(!active.current)return;
-      const factory=await cashfreeFactory();
-      if(!active.current)return;
-      try{await factory({mode:"production"}).checkout({paymentSessionId:created.payment_session_id,redirectTarget:"_modal"});}
-      finally{
+      if(created.provider==="razorpay"){
+        const proof=await openRazorpayLive(created,()=>{if(active.current)setNotice("Payment failed. Resume the same registration order.");},()=>active.current);
+        if(!active.current)return;
+        if(proof){
+          const verified=await apiPublicPost<{id:string;signature_verified:boolean;payment_verified:boolean;account_activated:boolean}>(
+            "/payments/razorpay/commercial-registration/verify-payment",{token,id:created.id,...proof});
+          if(verified.id!==created.id||!verified.signature_verified||verified.account_activated)
+            throw new Error("Unexpected registration verification");
+        }
+      }else{
+        if(!created.payment_session_id)throw new Error("Unexpected Cashfree session");
+        const factory=await cashfreeFactory();
+        if(!active.current)return;
+        await factory({mode:"production"}).checkout({paymentSessionId:created.payment_session_id,redirectTarget:"_modal"});
+      }
+      {
         if(active.current){
           const result=await apiPublicPost<{order:Order|null;account_activated:boolean}>(BASE+"/status",{token});
           if(result.account_activated||result.order?.id!==created.id)throw new Error("Unexpected registration order");
@@ -116,7 +130,7 @@ function Checkout({token}:{token:string}) {
         onPress={()=>setAccepted(v=>!v)}>
         <AppText variant="label">{accepted?"☑":"☐"} I accept the package, price, terms and cancellation/refund policy ({terms}).</AppText>
       </Pressable>
-      <Button label={order?"Resume secure payment":"Pay with Cashfree"} disabled={!canPay||!accepted||busy} loading={busy} onPress={()=>void pay()}/>
+      <Button label={order?"Resume secure payment":(context.provider==="razorpay"?"Pay with Razorpay":"Pay with Cashfree")} disabled={!canPay||!accepted||busy} loading={busy} onPress={()=>void pay()}/>
     </View>:null}
     {context&&!context.payment_available?<AppText variant="bodyMuted">New registration payments are not available. Existing records can still be checked.</AppText>:null}
     {notice?<AppText variant="bodyMuted">{notice}</AppText>:null}
