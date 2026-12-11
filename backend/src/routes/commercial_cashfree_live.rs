@@ -887,7 +887,10 @@ pub async fn admin_review(
          WHERE o.billing_email=lower(u.email) AND o.billing_phone=u.phone AND o.status<>'LINKED'
          AND p.is_active AND u.is_active ORDER BY o.created_at DESC LIMIT 20",
     ).bind(plant).fetch_all(&state.db).await?;
-    Ok((crate::auth::NO_STORE, Json(json!({"orders":orders,"registrations":registrations}))))
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({"orders":orders,"registrations":registrations})),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -977,7 +980,9 @@ pub struct RegistrationCheckout {
 
 fn registration_digest(token: &str) -> Result<String, AppError> {
     if token.len() != 48 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(AppError::Unauthorized("Verify your registration email again".into()));
+        return Err(AppError::Unauthorized(
+            "Verify your registration email again".into(),
+        ));
     }
     Ok(crate::services::auth_service::challenge_digest(token))
 }
@@ -997,7 +1002,10 @@ async fn registration_id(state: &AppState, token: &str) -> Result<Uuid, AppError
     .ok_or_else(|| AppError::Unauthorized("Verify your registration email again".into()))
 }
 
-async fn registration_summary(state: &AppState, registration: Uuid) -> Result<Option<Value>, AppError> {
+async fn registration_summary(
+    state: &AppState,
+    registration: Uuid,
+) -> Result<Option<Value>, AppError> {
     Ok(sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'sku',sku,'amount_minor',amount_minor,'status',status,
          'catalog_version',catalog_version,'terms_version',terms_version,'terms_url',terms_url,
@@ -1018,19 +1026,31 @@ pub async fn registration_context(
     let id = registration_id(&state, &input.token).await?;
     let existing = registration_summary(&state, id).await?;
     let catalog = read_catalog(&state).await?;
-    let packages: Vec<Value> = ["ESSENTIAL_1M","PROFESSIONAL_3M","BUSINESS_6M","ENTERPRISE_12M"]
-        .iter().map(|sku| json!({"sku":sku,"amount_minor":catalog.price(sku)})).collect();
+    let packages: Vec<Value> = [
+        "ESSENTIAL_1M",
+        "PROFESSIONAL_3M",
+        "BUSINESS_6M",
+        "ENTERPRISE_12M",
+    ]
+    .iter()
+    .map(|sku| json!({"sku":sku,"amount_minor":catalog.price(sku)}))
+    .collect();
     let merchant = if flag("COMMERCIAL_REGISTRATION_CHECKOUT_ENABLED") {
         merchant(&state).ok()
     } else {
         None
     };
     let available = merchant.is_some();
-    let seller = merchant.map(|m| json!({"name":m.seller,"address":m.address,
-        "terms_version":m.terms_version,"terms_url":m.terms_url,"refund_url":m.refund_url}));
-    Ok((crate::auth::NO_STORE, Json(json!({"environment":"production",
+    let seller = merchant.map(|m| {
+        json!({"name":m.seller,"address":m.address,
+        "terms_version":m.terms_version,"terms_url":m.terms_url,"refund_url":m.refund_url})
+    });
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({"environment":"production",
         "payment_available":available,"catalog_version":catalog.version,"packages":packages,
-        "merchant":seller,"order":existing,"account_activated":false}))))
+        "merchant":seller,"order":existing,"account_activated":false})),
+    ))
 }
 
 pub async fn registration_checkout(
@@ -1047,7 +1067,8 @@ pub async fn registration_checkout(
     let digest = registration_digest(&input.token)?;
     let mut tx = state.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(184,20261211)")
-        .execute(&mut *tx).await?;
+        .execute(&mut *tx)
+        .await?;
     let lead = sqlx::query(
         "SELECT r.id,r.email,r.whatsapp_number,r.business_name,r.business_address
          FROM commercial_onboarding_sessions s JOIN plant_owner_registration_requests r ON r.id=s.registration_id
@@ -1058,25 +1079,42 @@ pub async fn registration_checkout(
     ).bind(digest).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Unauthorized("Verify your registration email again".into()))?;
     let registration: Uuid = lead.get("id");
-    let existing = sqlx::query("SELECT * FROM commercial_registration_orders WHERE registration_id=$1 FOR UPDATE")
-        .bind(registration).fetch_optional(&mut *tx).await?;
+    let existing = sqlx::query(
+        "SELECT * FROM commercial_registration_orders WHERE registration_id=$1 FOR UPDATE",
+    )
+    .bind(registration)
+    .fetch_optional(&mut *tx)
+    .await?;
     let id = if let Some(row) = existing {
-        if row.get::<String,_>("status") != "PENDING"
-            || row.get::<String,_>("sku") != input.sku
-            || row.get::<i64,_>("catalog_version") != input.catalog_version
-            || row.get::<String,_>("terms_version") != input.terms_version {
-            return Err(AppError::Conflict("Resume the original registration order or contact support".into()));
+        if row.get::<String, _>("status") != "PENDING"
+            || row.get::<String, _>("sku") != input.sku
+            || row.get::<i64, _>("catalog_version") != input.catalog_version
+            || row.get::<String, _>("terms_version") != input.terms_version
+        {
+            return Err(AppError::Conflict(
+                "Resume the original registration order or contact support".into(),
+            ));
         }
-        row.get::<Uuid,_>("id")
+        row.get::<Uuid, _>("id")
     } else {
         let catalog: CommercialCatalog = sqlx::query_as(
             "SELECT version,prices FROM commercial_catalog_versions ORDER BY version DESC LIMIT 1",
-        ).fetch_one(&mut *tx).await?;
-        if !matches!(input.sku.as_str(),"ESSENTIAL_1M"|"PROFESSIONAL_3M"|"BUSINESS_6M"|"ENTERPRISE_12M")
-            || catalog.version != input.catalog_version || seller.terms_version != input.terms_version {
-            return Err(AppError::Conflict("Refresh the current registration package and terms".into()));
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !matches!(
+            input.sku.as_str(),
+            "ESSENTIAL_1M" | "PROFESSIONAL_3M" | "BUSINESS_6M" | "ENTERPRISE_12M"
+        ) || catalog.version != input.catalog_version
+            || seller.terms_version != input.terms_version
+        {
+            return Err(AppError::Conflict(
+                "Refresh the current registration package and terms".into(),
+            ));
         }
-        let minor = catalog.price(&input.sku).ok_or_else(|| AppError::BadRequest("Unknown registration package".into()))?;
+        let minor = catalog
+            .price(&input.sku)
+            .ok_or_else(|| AppError::BadRequest("Unknown registration package".into()))?;
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO commercial_registration_orders(id,registration_id,gateway_order_id,catalog_version,sku,amount_minor,
             seller_name,seller_address,billing_name,billing_address,billing_email,billing_phone,terms_version,terms_url,refund_url)
@@ -1092,13 +1130,17 @@ pub async fn registration_checkout(
     tx.commit().await?;
     let mut tx = state.db.begin().await?;
     let row = sqlx::query("SELECT * FROM commercial_registration_orders WHERE id=$1 FOR UPDATE")
-        .bind(id).fetch_one(&mut *tx).await?;
-    if row.get::<String,_>("status") != "PENDING" {
-        return Err(AppError::Conflict("Registration order requires reconciliation".into()));
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if row.get::<String, _>("status") != "PENDING" {
+        return Err(AppError::Conflict(
+            "Registration order requires reconciliation".into(),
+        ));
     }
     let gateway: String = row.get("gateway_order_id");
     let minor: i64 = row.get("amount_minor");
-    let session = if let Some(session) = row.get::<Option<String>,_>("session_id") {
+    let session = if let Some(session) = row.get::<Option<String>, _>("session_id") {
         session
     } else {
         let response = cashfree_sandbox::http()?.post(format!("{API}/orders"))
@@ -1108,52 +1150,86 @@ pub async fn registration_checkout(
             "customer_phone":row.get::<String,_>("billing_phone"),"customer_email":row.get::<String,_>("billing_email")}}))
             .send().await.map_err(|_| AppError::Conflict("Provider response uncertain; resume the same registration order".into()))?;
         if !response.status().is_success() {
-            return Err(AppError::Conflict("Provider order unavailable; reconcile before retrying".into()));
+            return Err(AppError::Conflict(
+                "Provider order unavailable; reconcile before retrying".into(),
+            ));
         }
-        let value: Value = response.json().await.map_err(|_| AppError::Conflict("Invalid provider order response".into()))?;
-        if !order_matches(&value,&gateway,minor) {
+        let value: Value = response
+            .json()
+            .await
+            .map_err(|_| AppError::Conflict("Invalid provider order response".into()))?;
+        if !order_matches(&value, &gateway, minor) {
             return Err(AppError::Conflict("Provider order mismatch".into()));
         }
-        let session = value["payment_session_id"].as_str().filter(|s| !s.is_empty() && s.len()<=2048)
-            .ok_or_else(|| AppError::Conflict("Hosted checkout session unavailable".into()))?.to_owned();
+        let session = value["payment_session_id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 2048)
+            .ok_or_else(|| AppError::Conflict("Hosted checkout session unavailable".into()))?
+            .to_owned();
         sqlx::query("UPDATE commercial_registration_orders SET session_id=$2 WHERE id=$1")
-            .bind(id).bind(&session).execute(&mut *tx).await?;
+            .bind(id)
+            .bind(&session)
+            .execute(&mut *tx)
+            .await?;
         session
     };
     tx.commit().await?;
-    Ok((crate::auth::NO_STORE, Json(json!({"id":id,"environment":"production","amount_minor":minor,"payment_session_id":session}))))
+    Ok((
+        crate::auth::NO_STORE,
+        Json(
+            json!({"id":id,"environment":"production","amount_minor":minor,"payment_session_id":session}),
+        ),
+    ))
 }
 
-async fn reconcile_registration(state: &AppState, id: Uuid, keys: &(String,String)) -> Result<(), AppError> {
+async fn reconcile_registration(
+    state: &AppState,
+    id: Uuid,
+    keys: &(String, String),
+) -> Result<(), AppError> {
     let row = sqlx::query("SELECT gateway_order_id,amount_minor,status,linked_order_id FROM commercial_registration_orders WHERE id=$1")
         .bind(id).fetch_one(&state.db).await?;
-    if let Some(linked) = row.get::<Option<Uuid>,_>("linked_order_id") {
-        return reconcile(state,linked,keys).await;
+    if let Some(linked) = row.get::<Option<Uuid>, _>("linked_order_id") {
+        return reconcile(state, linked, keys).await;
     }
     let gateway: String = row.get("gateway_order_id");
     let minor: i64 = row.get("amount_minor");
-    let order = get(keys,&gateway,"").await?;
-    if !order_matches(&order,&gateway,minor) {
-        return Err(AppError::Conflict("Registration provider order mismatch".into()));
+    let order = get(keys, &gateway, "").await?;
+    if !order_matches(&order, &gateway, minor) {
+        return Err(AppError::Conflict(
+            "Registration provider order mismatch".into(),
+        ));
     }
-    if order["order_status"].as_str()!=Some("PAID") {
-        if order["order_status"].as_str()==Some("EXPIRED") {
+    if order["order_status"].as_str() != Some("PAID") {
+        if order["order_status"].as_str() == Some("EXPIRED") {
             sqlx::query("UPDATE commercial_registration_orders SET status='REVIEW' WHERE id=$1 AND status='PENDING'")
                 .bind(id).execute(&state.db).await?;
         }
         return Ok(());
     }
-    let payments = get(keys,&gateway,"/payments").await?;
-    let mut matches: Vec<_> = payments.as_array().ok_or_else(|| AppError::Conflict("Payment list unavailable".into()))?
-        .iter().filter(|p| p["order_id"].as_str()==Some(gateway.as_str())
-            && p["payment_status"].as_str()==Some("SUCCESS") && p["payment_currency"].as_str()==Some("INR")
-            && amount_matches(&p["payment_amount"],minor))
-        .filter_map(|p| payment_ref(&p["cf_payment_id"])).collect();
-    matches.sort(); matches.dedup();
-    if matches.len()!=1 {
-        return Err(AppError::Conflict("Registration payment identity requires review".into()));
+    let payments = get(keys, &gateway, "/payments").await?;
+    let mut matches: Vec<_> = payments
+        .as_array()
+        .ok_or_else(|| AppError::Conflict("Payment list unavailable".into()))?
+        .iter()
+        .filter(|p| {
+            p["order_id"].as_str() == Some(gateway.as_str())
+                && p["payment_status"].as_str() == Some("SUCCESS")
+                && p["payment_currency"].as_str() == Some("INR")
+                && amount_matches(&p["payment_amount"], minor)
+        })
+        .filter_map(|p| payment_ref(&p["cf_payment_id"]))
+        .collect();
+    matches.sort();
+    matches.dedup();
+    if matches.len() != 1 {
+        return Err(AppError::Conflict(
+            "Registration payment identity requires review".into(),
+        ));
     }
-    let payment = matches.pop().ok_or_else(|| AppError::Conflict("Registration payment unavailable".into()))?;
+    let payment = matches
+        .pop()
+        .ok_or_else(|| AppError::Conflict("Registration payment unavailable".into()))?;
     // Any non-terminal or successful refund or unresolved dispute is held.
     let refunds = get(keys, &gateway, "/refunds").await?;
     let disputes = get(keys, &gateway, "/disputes").await?;
@@ -1161,14 +1237,24 @@ async fn reconcile_registration(state: &AppState, id: Uuid, keys: &(String,Strin
     let mut tx = state.db.begin().await?;
     let current = sqlx::query("SELECT registration_id,status,provider_payment_id FROM commercial_registration_orders WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_one(&mut *tx).await?;
-    if current.get::<String,_>("status")=="LINKED" {
+    if current.get::<String, _>("status") == "LINKED" {
         return Ok(());
     }
-    if current.get::<Option<String>,_>("provider_payment_id").as_deref().is_some_and(|p| p!=payment) {
-        return Err(AppError::Conflict("Registration payment identity changed".into()));
+    if current
+        .get::<Option<String>, _>("provider_payment_id")
+        .as_deref()
+        .is_some_and(|p| p != payment)
+    {
+        return Err(AppError::Conflict(
+            "Registration payment identity changed".into(),
+        ));
     }
     let review = store_provider_exceptions(&mut tx, &gateway, &payment, &exceptions).await?;
-    let status = if review { "REVIEW" } else { "PAID_AWAITING_APPROVAL" };
+    let status = if review {
+        "REVIEW"
+    } else {
+        "PAID_AWAITING_APPROVAL"
+    };
     sqlx::query("UPDATE commercial_registration_orders SET status=$2,provider_payment_id=$3,
         verified_at=COALESCE(verified_at,clock_timestamp()),next_reconcile_at=clock_timestamp()+INTERVAL '1 hour' WHERE id=$1")
         .bind(id).bind(status).bind(&payment).execute(&mut *tx).await?;
@@ -1198,14 +1284,23 @@ pub async fn registration_status(
     Json(input): Json<RegistrationProof>,
 ) -> Result<impl IntoResponse, AppError> {
     web_origin(&headers)?;
-    let registration = registration_id(&state,&input.token).await?;
-    let id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM commercial_registration_orders WHERE registration_id=$1")
-        .bind(registration).fetch_optional(&state.db).await?;
+    let registration = registration_id(&state, &input.token).await?;
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM commercial_registration_orders WHERE registration_id=$1",
+    )
+    .bind(registration)
+    .fetch_optional(&state.db)
+    .await?;
     if let Some(id) = id {
         let keys = live_keys(&state)?;
-        reconcile_registration(&state,id,&keys).await?;
+        reconcile_registration(&state, id, &keys).await?;
     }
-    Ok((crate::auth::NO_STORE,Json(json!({"order":registration_summary(&state,registration).await?,"account_activated":false}))))
+    Ok((
+        crate::auth::NO_STORE,
+        Json(
+            json!({"order":registration_summary(&state,registration).await?,"account_activated":false}),
+        ),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1230,7 +1325,9 @@ pub async fn admin_link_registration(
     super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let reason = input.reason.trim();
     if !(10..=500).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
-        return Err(AppError::BadRequest("Enter a reason of 10–500 printable characters".into()));
+        return Err(AppError::BadRequest(
+            "Enter a reason of 10–500 printable characters".into(),
+        ));
     }
     let keys = live_keys(&state)?;
     // First check exact identity before making a provider request.
@@ -1243,9 +1340,11 @@ pub async fn admin_link_registration(
          AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED'))",
     ).bind(plant).bind(input.order_id).fetch_one(&state.db).await?;
     if !matched {
-        return Err(AppError::NotFound("Matching verified plant owner registration not found".into()));
+        return Err(AppError::NotFound(
+            "Matching verified plant owner registration not found".into(),
+        ));
     }
-    reconcile_registration(&state,input.order_id,&keys).await?;
+    reconcile_registration(&state, input.order_id, &keys).await?;
     let mut tx = state.db.begin().await?;
     let owner: Uuid = sqlx::query_scalar(
         "SELECT u.id FROM rmc_plants p JOIN users u ON u.id=p.owner_id
@@ -1262,19 +1361,38 @@ pub async fn admin_link_registration(
          AND o.billing_phone=u.phone FOR UPDATE OF o",
     ).bind(input.order_id).bind(owner).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::NotFound("Registration payment does not match this owner".into()))?;
-    if let Some(linked) = order.get::<Option<Uuid>,_>("linked_order_id") {
-        let same: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commercial_live_orders WHERE id=$1 AND plant_id=$2)")
-            .bind(linked).bind(plant).fetch_one(&mut *tx).await?;
-        if !same { return Err(AppError::Conflict("Payment already linked to another plant".into())); }
-        return Ok((crate::auth::NO_STORE, Json(json!({"success":true,"order_id":linked}))));
+    if let Some(linked) = order.get::<Option<Uuid>, _>("linked_order_id") {
+        let same: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM commercial_live_orders WHERE id=$1 AND plant_id=$2)",
+        )
+        .bind(linked)
+        .bind(plant)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !same {
+            return Err(AppError::Conflict(
+                "Payment already linked to another plant".into(),
+            ));
+        }
+        return Ok((
+            crate::auth::NO_STORE,
+            Json(json!({"success":true,"order_id":linked})),
+        ));
     }
-    if order.get::<String,_>("status") != "PAID_AWAITING_APPROVAL" {
-        return Err(AppError::Conflict("Registration payment is not confirmed or requires financial review".into()));
+    if order.get::<String, _>("status") != "PAID_AWAITING_APPROVAL" {
+        return Err(AppError::Conflict(
+            "Registration payment is not confirmed or requires financial review".into(),
+        ));
     }
-    let has_orders: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commercial_live_orders WHERE plant_id=$1)")
-        .bind(plant).fetch_one(&mut *tx).await?;
+    let has_orders: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commercial_live_orders WHERE plant_id=$1)")
+            .bind(plant)
+            .fetch_one(&mut *tx)
+            .await?;
     if has_orders {
-        return Err(AppError::Conflict("Plant already has commercial payment history; manual review required".into()));
+        return Err(AppError::Conflict(
+            "Plant already has commercial payment history; manual review required".into(),
+        ));
     }
     let linked = Uuid::new_v4();
     sqlx::query("INSERT INTO commercial_live_orders(id,plant_id,payer_id,request_key,gateway_order_id,catalog_version,
@@ -1284,25 +1402,39 @@ pub async fn admin_link_registration(
         'UNREGISTERED_APPROVED',billing_name,billing_address,billing_email,billing_phone,terms_version,terms_url,refund_url,
         accepted_at,created_at,session_id FROM commercial_registration_orders WHERE id=$1")
         .bind(input.order_id).bind(linked).bind(plant).bind(owner).execute(&mut *tx).await?;
-    sqlx::query("UPDATE commercial_registration_orders SET status='LINKED',linked_order_id=$2 WHERE id=$1")
-        .bind(input.order_id).bind(linked).execute(&mut *tx).await?;
+    sqlx::query(
+        "UPDATE commercial_registration_orders SET status='LINKED',linked_order_id=$2 WHERE id=$1",
+    )
+    .bind(input.order_id)
+    .bind(linked)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("UPDATE plant_owner_registration_requests SET status='CLOSED',reviewed_by=$2,reviewed_at=NOW(),
         review_reason=$3,updated_at=NOW() WHERE id=$1")
         .bind(order.get::<Uuid,_>("registration_id")).bind(admin.user_id).bind(reason).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
-        VALUES($1,'commercial.registration.link','commercial_order',$2,$3)")
-        .bind(admin.user_id).bind(linked.to_string())
-        .bind(json!({"plant_id":plant,"registration_order_id":input.order_id,"reason":reason}))
-        .execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+        VALUES($1,'commercial.registration.link','commercial_order',$2,$3)",
+    )
+    .bind(admin.user_id)
+    .bind(linked.to_string())
+    .bind(json!({"plant_id":plant,"registration_order_id":input.order_id,"reason":reason}))
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     // Same Cashfree order, never a second charge. Independent verification
     // is mandatory before issuing the existing invoice/entitlement.
-    reconcile(&state,linked,&keys).await?;
-    Ok((crate::auth::NO_STORE,Json(json!({"success":true,"order_id":linked}))))
+    reconcile(&state, linked, &keys).await?;
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({"success":true,"order_id":linked})),
+    ))
 }
 
 pub async fn tick_registration_reconcile(state: &AppState) -> Result<(), AppError> {
-    let Ok(keys) = live_keys(state) else { return Ok(()); };
+    let Ok(keys) = live_keys(state) else {
+        return Ok(());
+    };
     let id: Option<Uuid> = sqlx::query_scalar("WITH due AS (
         SELECT id FROM commercial_registration_orders WHERE status<>'LINKED' AND next_reconcile_at<=clock_timestamp()
         ORDER BY next_reconcile_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
@@ -1310,7 +1442,7 @@ pub async fn tick_registration_reconcile(state: &AppState) -> Result<(), AppErro
         FROM due WHERE o.id=due.id RETURNING o.id")
         .fetch_optional(&state.db).await?;
     if let Some(id) = id {
-        reconcile_registration(state,id,&keys).await?;
+        reconcile_registration(state, id, &keys).await?;
     }
     Ok(())
 }
@@ -1350,9 +1482,12 @@ pub async fn webhook(
     } else if gateway.starts_with("trmc_reg_") {
         let registration: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM commercial_registration_orders WHERE gateway_order_id=$1",
-        ).bind(gateway).fetch_optional(&state.db).await?;
+        )
+        .bind(gateway)
+        .fetch_optional(&state.db)
+        .await?;
         if let Some(id) = registration {
-            reconcile_registration(&state,id,&keys).await?;
+            reconcile_registration(&state, id, &keys).await?;
         }
     }
     Ok(Json(json!({"accepted":true})))
