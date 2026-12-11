@@ -28,6 +28,7 @@ try {
     let plantFails=true,delayPlants=false,releasePlants,currentEmail='',rememberedEmail='';
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage','payment.view'];
     const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
+    let syntheticRefundRequested=false;
     let registeredManual=false;const addedStaff=[];let stepUpVerified=false;
     const catalogSkus=['ESSENTIAL_1M','PROFESSIONAL_3M','BUSINESS_6M','ENTERPRISE_12M','PROMOTION_7D','PROMOTION_15D','PROMOTION_30D'];
     let catalogVersion=1,catalogPrices=[999900,2599900,4499900,7999900,49900,89900,149900];
@@ -95,6 +96,19 @@ try {
         return reply({orders:[{id:'fixture-commercial-order',sku:'ENTERPRISE_12M',amount_minor:7999900,status:'VERIFIED',
           created_at:'2026-12-11T01:00:00Z',verified_at:'2026-12-11T01:01:00Z',invoice_number:'TMR-26-00000001',
           refund_review:true,email_status:'ACCEPTED',refunds:[{id:'fixture-refund',amount_minor:49900,status:'SUCCESS',last_checked_at:'2026-12-11T01:02:00Z'}]}]});
+      }
+      if(path==='/api/control-center/commercial-refunds/plant/manual-ci-plant/fixture-commercial-order'){
+        assert.equal(route.request().headers().authorization,'Bearer synthetic-token-'+currentEmail);
+        if(!stepUpVerified)return route.fulfill({status:403,json:{message:'Recent authenticator verification is required for this action'}});
+        if(route.request().method()==='POST'){
+          assert.deepEqual(route.request().postDataJSON(),{amount_minor:12345,reason:'Synthetic refund request'});
+          syntheticRefundRequested=true;
+          return reply({id:'fixture-refund-request',status:'REQUESTED'});
+        }
+        return reply({verified:true,payment_status:'VERIFIED',paid_minor:7999900,remaining_minor:7950000,
+          execution_enabled:false,requests:syntheticRefundRequested?[{id:'fixture-refund-request',
+            amount_minor:12345,status:'REQUESTED',reason:'Synthetic refund request',decision_reason:null,
+            merchant_refund_id:'fixture-request',provider_refund_id:null,provider_status:null,refund_arn:null,can_decide:false}]:[]});
       }
       if(path==='/api/control-center/plants/manual-ci-plant/commercial-payments/fixture-commercial-order/reconcile'){
         assert.equal(route.request().method(),'POST');
@@ -389,6 +403,16 @@ try {
     await commercialPayments.getByLabel('Reason for provider reconciliation').fill('Synthetic provider review');
     await commercialPayments.getByRole('button',{name:'Confirm provider reconciliation'}).click();
     await commercialPayments.getByText(/Provider reconciliation completed/).waitFor();
+    const refundControls=commercialPayments.getByRole('region',{name:'Commercial refund controls'});
+    await refundControls.getByRole('button',{name:'Load refund controls'}).click();
+    await refundControls.getByText(/Live refund execution is disabled/).waitFor();
+    await refundControls.getByRole('button',{name:'Request full or partial refund'}).click();
+    await refundControls.getByLabel('Refund amount (INR)').fill('123.45');
+    await refundControls.getByLabel('Reason for refund').fill('Synthetic refund request');
+    await refundControls.getByRole('button',{name:'Submit refund request'}).click();
+    await refundControls.getByText(/Refund requested. A different administrator/).waitFor();
+    assert(syntheticRefundRequested);
+    assert.equal(await refundControls.getByRole('button',{name:'Approve actual refund'}).count(),0);
     await page.getByLabel('Staff role',{exact:true}).selectOption('dispatcher');
     await page.getByLabel('Staff full name').fill('Manual CI Dispatcher');
     await page.getByLabel('Staff work email').fill('manual-dispatch@example.invalid');
