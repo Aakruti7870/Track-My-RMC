@@ -6,6 +6,7 @@ import { AppText } from "@/src/components/ui/AppText";
 import { Button } from "@/src/components/ui/Button";
 import { Card } from "@/src/components/ui/Card";
 import { CommercialSandboxCheckout } from "@/src/components/CommercialSandboxCheckout";
+import { CommercialLiveCheckout } from "@/src/components/CommercialLiveCheckout";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { spacing } from "@/src/theme/tokens";
 
@@ -74,7 +75,7 @@ export function PlantSubscriptionStatus({ plantId }: { plantId?: string }) {
               {plan.days_remaining} {plan.days_remaining === 1 ? "day" : "days"} remaining
             </AppText> : null}
             <AppText variant="caption">{plan.status === "SCHEDULED" ? "Starts " + indianDate(plan.starts_at) + " · Ends " : "Ends "}{indianDate(plan.ends_at)}</AppText>
-            {plan.status === "EXPIRED" ? <AppText variant="bodyMuted">Your plant and subscription history remain registered. Online renewal is not available yet.</AppText> : null}
+            {plan.status === "EXPIRED" ? <AppText variant="bodyMuted">Your plant and subscription history remain registered. Renewal availability depends on your account.</AppText> : null}
           </> : <AppText variant="bodyMuted">No recorded subscription for this plant.</AppText>}
           {plant.promotion_cycle ? <View style={{ gap: spacing.xs }}>
             <AppText variant="heading">Plant promotion</AppText>
@@ -86,7 +87,7 @@ export function PlantSubscriptionStatus({ plantId }: { plantId?: string }) {
                 style={{ padding: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: 8, gap: spacing.xs }}>
                 <AppText variant="label">{days} Days · {days === 7 ? "Visibility Boost" : days === 15 ? "Growth Boost" : "Maximum Reach"}</AppText>
                 <AppText variant="caption" color={used ? colors.warning : colors.onSurface}>
-                  {used ? "Purchased in this cycle" : eligible ? "Eligible — online purchase not yet available" : "Unavailable"}
+                  {used ? "Purchased in this cycle" : eligible ? "Eligible for a new promotion" : "Unavailable"}
                 </AppText>
               </View>;
             })}
@@ -97,6 +98,7 @@ export function PlantSubscriptionStatus({ plantId }: { plantId?: string }) {
             {plant.promotion.ends_at ? " · Ends " + indianDate(plant.promotion.ends_at) : ""}
           </AppText> : null}
           <CommercialSandboxCheckout plantId={plant.plant_id} />
+          <CommercialLiveCheckout plantId={plant.plant_id} />
         </View>;
       })}
   </Card>;
