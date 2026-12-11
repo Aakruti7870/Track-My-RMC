@@ -114,7 +114,7 @@ function Checkout({token}:{token:string}) {
       {policy(refundUrl)?<Button label="Cancellation and refund policy" variant="outline" onPress={()=>{window.open(refundUrl,"_blank","noopener,noreferrer");}}/>:null}
       <Pressable accessibilityRole="checkbox" accessibilityState={{checked:accepted,disabled:busy}} disabled={busy}
         onPress={()=>setAccepted(v=>!v)}>
-        <AppText variant="label">{accepted?"☑":"☐"} I accept the package, price and terms ({terms}).</AppText>
+        <AppText variant="label">{accepted?"☑":"☐"} I accept the package, price, terms and cancellation/refund policy ({terms}).</AppText>
       </Pressable>
       <Button label={order?"Resume secure payment":"Pay with Cashfree"} disabled={!canPay||!accepted||busy} loading={busy} onPress={()=>void pay()}/>
     </View>:null}
