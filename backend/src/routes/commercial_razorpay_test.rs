@@ -53,7 +53,11 @@ fn config(state: &AppState) -> Result<Config, AppError> {
         .ok()
         .and_then(|v| v.parse().ok())
         .ok_or_else(disabled)?;
-    Ok(Config { key_id, secret, plant })
+    Ok(Config {
+        key_id,
+        secret,
+        plant,
+    })
 }
 
 fn provider_id(value: &str, prefix: &str) -> bool {
@@ -78,7 +82,12 @@ fn verify_signature(secret: &str, order: &str, payment: &str, signature: &str) -
     mac.verify_slice(&bytes).is_ok()
 }
 
-async fn allowed(state: &AppState, user: &AuthUser, c: &Config, plant: Uuid) -> Result<(), AppError> {
+async fn allowed(
+    state: &AppState,
+    user: &AuthUser,
+    c: &Config,
+    plant: Uuid,
+) -> Result<(), AppError> {
     if plant != c.plant || !matches!(user.role.as_str(), "owner" | "plant_owner") {
         return Err(disabled());
     }
@@ -100,12 +109,16 @@ async fn allowed(state: &AppState, user: &AuthUser, c: &Config, plant: Uuid) -> 
 }
 
 fn provider_error() -> AppError {
-    AppError::InternalError("Razorpay test provider request unavailable; resume the existing order".into())
+    AppError::InternalError(
+        "Razorpay test provider request unavailable; resume the existing order".into(),
+    )
 }
 
 async fn response_json(response: reqwest::Response) -> Result<Value, AppError> {
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(AppError::Unauthorized("Razorpay test API credentials rejected".into()));
+        return Err(AppError::Unauthorized(
+            "Razorpay test API credentials rejected".into(),
+        ));
     }
     if !response.status().is_success() {
         return Err(provider_error());
@@ -164,8 +177,11 @@ pub async fn context(
     .bind(user.user_id)
     .fetch_optional(&state.db)
     .await?;
-    Ok((crate::auth::NO_STORE, Json(json!({"environment":"test","plant_id":plant,
-        "catalog_version":catalog.version,"terms_version":TERMS,"packages":packages,"pending":pending}))))
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({"environment":"test","plant_id":plant,
+        "catalog_version":catalog.version,"terms_version":TERMS,"packages":packages,"pending":pending})),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -187,7 +203,9 @@ pub async fn create_order(
     let c = config(&state)?;
     allowed(&state, &user, &c, input.plant_id).await?;
     if !input.accepted || input.terms_version != TERMS {
-        return Err(AppError::BadRequest("Accept the test checkout terms".into()));
+        return Err(AppError::BadRequest(
+            "Accept the test checkout terms".into(),
+        ));
     }
     let mut tx = state.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(184,20261211)")
@@ -197,47 +215,74 @@ pub async fn create_order(
         .bind(input.plant_id)
         .execute(&mut *tx)
         .await?;
-    let catalog: CommercialCatalog = sqlx::query_as(
-        "SELECT version,prices FROM commercial_catalog_versions WHERE version=$1",
-    )
-    .bind(input.catalog_version)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::BadRequest("Unknown price version".into()))?;
-    let amount = catalog.price(&input.sku).filter(|a| (100..=100000000).contains(a))
+    let catalog: CommercialCatalog =
+        sqlx::query_as("SELECT version,prices FROM commercial_catalog_versions WHERE version=$1")
+            .bind(input.catalog_version)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::BadRequest("Unknown price version".into()))?;
+    let amount = catalog
+        .price(&input.sku)
+        .filter(|a| (100..=100000000).contains(a))
         .ok_or_else(|| AppError::BadRequest("Invalid package or amount".into()))?;
-    let existing = sqlx::query("SELECT id,plant_id,sku,catalog_version,amount_minor,receipt,provider_order_id,status
-        FROM commercial_razorpay_test_orders WHERE payer_id=$1 AND request_key=$2 FOR UPDATE")
-        .bind(user.user_id).bind(input.request_key).fetch_optional(&mut *tx).await?;
+    let existing = sqlx::query(
+        "SELECT id,plant_id,sku,catalog_version,amount_minor,receipt,provider_order_id,status
+        FROM commercial_razorpay_test_orders WHERE payer_id=$1 AND request_key=$2 FOR UPDATE",
+    )
+    .bind(user.user_id)
+    .bind(input.request_key)
+    .fetch_optional(&mut *tx)
+    .await?;
     let (id, receipt, stored_order) = if let Some(row) = existing {
-        if row.get::<Uuid,_>("plant_id") != input.plant_id
-            || row.get::<String,_>("sku") != input.sku
-            || row.get::<i64,_>("catalog_version") != catalog.version
-            || row.get::<i64,_>("amount_minor") != amount
-            || row.get::<String,_>("status") == "VERIFIED"
+        if row.get::<Uuid, _>("plant_id") != input.plant_id
+            || row.get::<String, _>("sku") != input.sku
+            || row.get::<i64, _>("catalog_version") != catalog.version
+            || row.get::<i64, _>("amount_minor") != amount
+            || row.get::<String, _>("status") == "VERIFIED"
         {
-            return Err(AppError::Conflict("Existing test order identity or state differs".into()));
+            return Err(AppError::Conflict(
+                "Existing test order identity or state differs".into(),
+            ));
         }
-        (row.get::<Uuid,_>("id"), row.get::<String,_>("receipt"),
-         row.get::<Option<String>,_>("provider_order_id"))
+        (
+            row.get::<Uuid, _>("id"),
+            row.get::<String, _>("receipt"),
+            row.get::<Option<String>, _>("provider_order_id"),
+        )
     } else {
-        let latest: i64 = sqlx::query_scalar("SELECT MAX(version) FROM commercial_catalog_versions")
-            .fetch_one(&mut *tx).await?;
+        let latest: i64 =
+            sqlx::query_scalar("SELECT MAX(version) FROM commercial_catalog_versions")
+                .fetch_one(&mut *tx)
+                .await?;
         if latest != catalog.version {
             return Err(AppError::Conflict("Refresh current package pricing".into()));
         }
         let id = Uuid::new_v4();
         let receipt = format!("rzpt_{}", id.simple());
-        sqlx::query("INSERT INTO commercial_razorpay_test_orders
+        sqlx::query(
+            "INSERT INTO commercial_razorpay_test_orders
             (id,plant_id,payer_id,request_key,catalog_version,sku,amount_minor,receipt)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(id).bind(input.plant_id).bind(user.user_id).bind(input.request_key)
-            .bind(catalog.version).bind(&input.sku).bind(amount).bind(&receipt)
-            .execute(&mut *tx).await.map_err(|e| {
-                if e.as_database_error().is_some_and(|d| d.is_unique_violation()) {
-                    AppError::Conflict("Resume the existing test order".into())
-                } else { e.into() }
-            })?;
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(id)
+        .bind(input.plant_id)
+        .bind(user.user_id)
+        .bind(input.request_key)
+        .bind(catalog.version)
+        .bind(&input.sku)
+        .bind(amount)
+        .bind(&receipt)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            if e.as_database_error()
+                .is_some_and(|d| d.is_unique_violation())
+            {
+                AppError::Conflict("Resume the existing test order".into())
+            } else {
+                e.into()
+            }
+        })?;
         (id, receipt, None)
     };
     tx.commit().await?;
@@ -249,20 +294,28 @@ pub async fn create_order(
         let mut tx = state.db.begin().await?;
         let known: Option<String> = sqlx::query_scalar(
             "SELECT provider_order_id FROM commercial_razorpay_test_orders WHERE id=$1 FOR UPDATE",
-        ).bind(id).fetch_one(&mut *tx).await?;
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
         if let Some(order) = known {
             tx.commit().await?;
             order
         } else {
             let response = super::cashfree_sandbox::http()?
                 .get(format!("{API}/orders"))
-                .query(&[("receipt",receipt.as_str())])
-                .basic_auth(&c.key_id,Some(&c.secret))
-                .send().await.map_err(|_| provider_error())?;
+                .query(&[("receipt", receipt.as_str())])
+                .basic_auth(&c.key_id, Some(&c.secret))
+                .send()
+                .await
+                .map_err(|_| provider_error())?;
             let list = response_json(response).await?;
             let items = list["items"].as_array().ok_or_else(provider_error)?;
-            let matches: Vec<_> = items.iter().filter(|v| v["receipt"].as_str()==Some(receipt.as_str())).collect();
-            let value = if matches.len()==1 {
+            let matches: Vec<_> = items
+                .iter()
+                .filter(|v| v["receipt"].as_str() == Some(receipt.as_str()))
+                .collect();
+            let value = if matches.len() == 1 {
                 matches[0].clone()
             } else if matches.is_empty() && items.is_empty() {
                 let response = super::cashfree_sandbox::http()?
@@ -272,10 +325,14 @@ pub async fn create_order(
                     .send().await.map_err(|_| provider_error())?;
                 response_json(response).await?
             } else {
-                return Err(AppError::Conflict("Razorpay order recovery requires review".into()));
+                return Err(AppError::Conflict(
+                    "Razorpay order recovery requires review".into(),
+                ));
             };
-            if !order_matches(&value,&receipt,amount) {
-                return Err(AppError::Conflict("Provider order identity mismatch".into()));
+            if !order_matches(&value, &receipt, amount) {
+                return Err(AppError::Conflict(
+                    "Provider order identity mismatch".into(),
+                ));
             }
             let order = value["id"].as_str().ok_or_else(provider_error)?.to_owned();
             sqlx::query("UPDATE commercial_razorpay_test_orders SET provider_order_id=$2,status='PENDING' WHERE id=$1")
@@ -284,8 +341,11 @@ pub async fn create_order(
             order
         }
     };
-    Ok((crate::auth::NO_STORE,Json(json!({"id":id,"order_id":order,"amount":amount,
-        "currency":"INR","key_id":c.key_id,"environment":"test"}))))
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({"id":id,"order_id":order,"amount":amount,
+        "currency":"INR","key_id":c.key_id,"environment":"test"})),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -302,40 +362,80 @@ pub async fn verify_payment(
     user: AuthUser,
     input: Result<Json<VerifyPayment>, JsonRejection>,
 ) -> Result<impl IntoResponse, AppError> {
-    let Json(input) = input.map_err(|_| AppError::BadRequest("Missing or invalid payment verification fields".into()))?;
-    let c=config(&state)?;
-    let row=sqlx::query("SELECT plant_id,provider_order_id,amount_minor,receipt
-        FROM commercial_razorpay_test_orders WHERE id=$1 AND payer_id=$2")
-        .bind(input.id).bind(user.user_id).fetch_optional(&state.db).await?
+    let Json(input) = input.map_err(|_| {
+        AppError::BadRequest("Missing or invalid payment verification fields".into())
+    })?;
+    let c = config(&state)?;
+    let row = sqlx::query(
+        "SELECT plant_id,provider_order_id,amount_minor,receipt
+        FROM commercial_razorpay_test_orders WHERE id=$1 AND payer_id=$2",
+    )
+    .bind(input.id)
+    .bind(user.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(disabled)?;
+    allowed(&state, &user, &c, row.get("plant_id")).await?;
+    let order: String = row
+        .get::<Option<String>, _>("provider_order_id")
         .ok_or_else(disabled)?;
-    allowed(&state,&user,&c,row.get("plant_id")).await?;
-    let order: String=row.get::<Option<String>,_>("provider_order_id").ok_or_else(disabled)?;
-    if order!=input.razorpay_order_id || !verify_signature(&c.secret,&order,&input.razorpay_payment_id,&input.razorpay_signature) {
-        return Err(AppError::BadRequest("Invalid payment signature or order identity".into()));
+    if order != input.razorpay_order_id
+        || !verify_signature(
+            &c.secret,
+            &order,
+            &input.razorpay_payment_id,
+            &input.razorpay_signature,
+        )
+    {
+        return Err(AppError::BadRequest(
+            "Invalid payment signature or order identity".into(),
+        ));
     }
-    let amount: i64=row.get("amount_minor");
-    let receipt: String=row.get("receipt");
-    let provider_order=get(&c,&format!("orders/{order}")).await?;
-    let payment=get(&c,&format!("payments/{}",input.razorpay_payment_id)).await?;
-    if !order_matches(&provider_order,&receipt,amount) || provider_order["id"].as_str()!=Some(order.as_str())
-        || provider_order["status"].as_str()!=Some("paid") || provider_order["amount_paid"].as_i64()!=Some(amount)
-        || !captured(&payment,&order,&input.razorpay_payment_id,amount) {
-        return Err(AppError::Conflict("Test payment not yet captured or payment identity differs".into()));
+    let amount: i64 = row.get("amount_minor");
+    let receipt: String = row.get("receipt");
+    let provider_order = get(&c, &format!("orders/{order}")).await?;
+    let payment = get(&c, &format!("payments/{}", input.razorpay_payment_id)).await?;
+    if !order_matches(&provider_order, &receipt, amount)
+        || provider_order["id"].as_str() != Some(order.as_str())
+        || provider_order["status"].as_str() != Some("paid")
+        || provider_order["amount_paid"].as_i64() != Some(amount)
+        || !captured(&payment, &order, &input.razorpay_payment_id, amount)
+    {
+        return Err(AppError::Conflict(
+            "Test payment not yet captured or payment identity differs".into(),
+        ));
     }
-    post_verified(&state,input.id,&input.razorpay_payment_id).await?;
-    Ok((crate::auth::NO_STORE,Json(json!({"success":true,"status":"VERIFIED","environment":"test",
-        "id":input.id,"entitlement_activated":false}))))
+    post_verified(&state, input.id, &input.razorpay_payment_id).await?;
+    Ok((
+        crate::auth::NO_STORE,
+        Json(
+            json!({"success":true,"status":"VERIFIED","environment":"test",
+        "id":input.id,"entitlement_activated":false}),
+        ),
+    ))
 }
 
 async fn post_verified(state: &AppState, id: Uuid, payment: &str) -> Result<(), AppError> {
-    let changed=sqlx::query("UPDATE commercial_razorpay_test_orders SET status='VERIFIED',
-        provider_payment_id=$2,verified_at=clock_timestamp() WHERE id=$1 AND status='PENDING'")
-        .bind(id).bind(payment).execute(&state.db).await?;
-    if changed.rows_affected()==0 {
-        let same: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commercial_razorpay_test_orders
-            WHERE id=$1 AND status='VERIFIED' AND provider_payment_id=$2)")
-            .bind(id).bind(payment).fetch_one(&state.db).await?;
-        if !same { return Err(AppError::Conflict("Test payment identity changed".into())); }
+    let changed = sqlx::query(
+        "UPDATE commercial_razorpay_test_orders SET status='VERIFIED',
+        provider_payment_id=$2,verified_at=clock_timestamp() WHERE id=$1 AND status='PENDING'",
+    )
+    .bind(id)
+    .bind(payment)
+    .execute(&state.db)
+    .await?;
+    if changed.rows_affected() == 0 {
+        let same: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM commercial_razorpay_test_orders
+            WHERE id=$1 AND status='VERIFIED' AND provider_payment_id=$2)",
+        )
+        .bind(id)
+        .bind(payment)
+        .fetch_one(&state.db)
+        .await?;
+        if !same {
+            return Err(AppError::Conflict("Test payment identity changed".into()));
+        }
     }
     Ok(())
 }
@@ -347,37 +447,60 @@ pub async fn reconcile(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
-    let c=config(&state)?;
-    let row=sqlx::query("SELECT plant_id,provider_order_id,amount_minor,receipt,status
-        FROM commercial_razorpay_test_orders WHERE id=$1 AND payer_id=$2")
-        .bind(id).bind(user.user_id).fetch_optional(&state.db).await?.ok_or_else(disabled)?;
-    allowed(&state,&user,&c,row.get("plant_id")).await?;
-    let mut status:String=row.get("status");
-    if let Some(order)=row.get::<Option<String>,_>("provider_order_id") {
-        let amount:i64=row.get("amount_minor");
-        let receipt:String=row.get("receipt");
-        let provider_order=get(&c,&format!("orders/{order}")).await?;
-        if !order_matches(&provider_order,&receipt,amount) || provider_order["id"].as_str()!=Some(order.as_str()) {
-            return Err(AppError::Conflict("Provider order identity mismatch".into()));
+    let c = config(&state)?;
+    let row = sqlx::query(
+        "SELECT plant_id,provider_order_id,amount_minor,receipt,status
+        FROM commercial_razorpay_test_orders WHERE id=$1 AND payer_id=$2",
+    )
+    .bind(id)
+    .bind(user.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(disabled)?;
+    allowed(&state, &user, &c, row.get("plant_id")).await?;
+    let mut status: String = row.get("status");
+    if let Some(order) = row.get::<Option<String>, _>("provider_order_id") {
+        let amount: i64 = row.get("amount_minor");
+        let receipt: String = row.get("receipt");
+        let provider_order = get(&c, &format!("orders/{order}")).await?;
+        if !order_matches(&provider_order, &receipt, amount)
+            || provider_order["id"].as_str() != Some(order.as_str())
+        {
+            return Err(AppError::Conflict(
+                "Provider order identity mismatch".into(),
+            ));
         }
-        if provider_order["status"].as_str()==Some("paid") && provider_order["amount_paid"].as_i64()==Some(amount) {
-            let payments=get(&c,&format!("orders/{order}/payments")).await?;
-            let items=payments["items"].as_array().ok_or_else(provider_error)?;
-            let matches:Vec<_>=items.iter().filter_map(|v| {
-                let payment=v["id"].as_str()?;
-                (provider_id(payment,"pay_") && captured(v,&order,payment,amount)).then_some(payment)
-            }).collect();
-            if matches.len()!=1 {
-                return Err(AppError::Conflict("Test payment needs provider review".into()));
+        if provider_order["status"].as_str() == Some("paid")
+            && provider_order["amount_paid"].as_i64() == Some(amount)
+        {
+            let payments = get(&c, &format!("orders/{order}/payments")).await?;
+            let items = payments["items"].as_array().ok_or_else(provider_error)?;
+            let matches: Vec<_> = items
+                .iter()
+                .filter_map(|v| {
+                    let payment = v["id"].as_str()?;
+                    (provider_id(payment, "pay_") && captured(v, &order, payment, amount))
+                        .then_some(payment)
+                })
+                .collect();
+            if matches.len() != 1 {
+                return Err(AppError::Conflict(
+                    "Test payment needs provider review".into(),
+                ));
             }
-            post_verified(&state,id,matches[0]).await?;
-            status="VERIFIED".to_owned();
-        } else if status=="VERIFIED" {
-            return Err(AppError::Conflict("Previously verified test payment requires review".into()));
+            post_verified(&state, id, matches[0]).await?;
+            status = "VERIFIED".to_owned();
+        } else if status == "VERIFIED" {
+            return Err(AppError::Conflict(
+                "Previously verified test payment requires review".into(),
+            ));
         }
     }
-    Ok((crate::auth::NO_STORE,Json(json!({"id":id,"status":status,"environment":"test",
-        "verification_source":"provider_api","entitlement_activated":false}))))
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({"id":id,"status":status,"environment":"test",
+        "verification_source":"provider_api","entitlement_activated":false})),
+    ))
 }
 
 #[cfg(test)]
@@ -394,7 +517,12 @@ mod tests {
         let signature = hex::encode(mac.finalize().into_bytes());
         assert!(verify_signature(secret, order, payment, &signature));
         assert!(!verify_signature(secret, order, "pay_Other", &signature));
-        assert!(!verify_signature(secret, "order_Other", payment, &signature));
+        assert!(!verify_signature(
+            secret,
+            "order_Other",
+            payment,
+            &signature
+        ));
         assert!(!verify_signature("wrong", order, payment, &signature));
         assert!(!verify_signature(secret, order, payment, "00"));
         assert!(!verify_signature(secret, order, "../pay_bad", &signature));
@@ -402,14 +530,14 @@ mod tests {
 
     #[test]
     fn payment_must_be_captured_and_match_exact_minor_units() {
-        let mut p=json!({"entity":"payment","id":"pay_Test456","order_id":"order_Test123",
+        let mut p = json!({"entity":"payment","id":"pay_Test456","order_id":"order_Test123",
             "amount":999900,"currency":"INR","status":"captured","captured":true,"amount_refunded":0});
-        assert!(captured(&p,"order_Test123","pay_Test456",999900));
-        assert!(!captured(&p,"order_Test123","pay_Test456",999901));
-        p["status"]=json!("authorized");
-        assert!(!captured(&p,"order_Test123","pay_Test456",999900));
-        p["status"]=json!("captured");
-        p["amount_refunded"]=json!(100);
-        assert!(!captured(&p,"order_Test123","pay_Test456",999900));
+        assert!(captured(&p, "order_Test123", "pay_Test456", 999900));
+        assert!(!captured(&p, "order_Test123", "pay_Test456", 999901));
+        p["status"] = json!("authorized");
+        assert!(!captured(&p, "order_Test123", "pay_Test456", 999900));
+        p["status"] = json!("captured");
+        p["amount_refunded"] = json!(100);
+        assert!(!captured(&p, "order_Test123", "pay_Test456", 999900));
     }
 }
