@@ -12,6 +12,7 @@ import { MarketingVcfChannel, MarketingContactConsent } from './MarketingVcfChan
 import { AdminSecurity } from './AdminSecurity';
 import { BulkOnboarding } from './BulkOnboarding';
 import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
+import { CommercialCatalog } from './CommercialCatalog';
 import apiClient, { markCentralSignedOut, registerStepUpHandler, rememberCentralSession, restoreCentralSession, setAccessToken, type StepUpKind } from './api';
 
 function GooglePlantName({ requestId }: { requestId: string }) {
@@ -1954,6 +1955,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
               <section id="plant-master" aria-label="Central Admin Plant Master" style={{marginTop:18,padding:14,border:'1px solid var(--tm-border)',borderRadius:12}}>
                 {user?.role==='central_admin' && permissions.includes('plant_owners.manage') &&
                   permissions.includes('plant.view') && permissions.includes('user.view') && <BulkOnboarding />}
+                 {permissions.includes('plant_owners.manage') && permissions.includes('plant.view') && <CommercialCatalog />}
                 <div style={{display:'flex',alignItems:'center',gap:10}}>
                   <TrackIcon name="plants" size={24} />
                   <div>
