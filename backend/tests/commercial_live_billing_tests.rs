@@ -445,3 +445,79 @@ async fn razorpay_test_ledger_cannot_change_live_entitlements(db: PgPool) {
     .unwrap();
     assert_eq!(live, (0, 0, 0));
 }
+
+#[sqlx::test]
+async fn live_provider_binding_rejects_cross_gateway_payments(db: PgPool) {
+    let (owner, plant) = fixture(&db, "LIVE-RAZORPAY").await;
+    let id = Uuid::new_v4();
+    let receipt = format!("rzl_{}", id.simple());
+    sqlx::query(
+        "INSERT INTO commercial_live_orders(id,plant_id,payer_id,request_key,gateway_order_id,
+         catalog_version,sku,amount_minor,seller_name,seller_address,tax_mode,billing_name,
+         billing_address,billing_email,billing_phone,terms_version,terms_url,refund_url)
+         VALUES($1,$2,$3,'razorpay-live-fixture',$4,1,'ESSENTIAL_1M',999900,
+         'Fixture Seller','Fixture seller address','UNREGISTERED_APPROVED','Fixture Buyer',
+         'Fixture buyer address','buyer@example.invalid','919000000001','fixture-v1',
+         'https://trackmyrmc.com/terms','https://trackmyrmc.com/refund-policy')",
+    )
+    .bind(id)
+    .bind(plant)
+    .bind(owner)
+    .bind(&receipt)
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(verify(&db, id, "pay_Fixture1").await.is_err());
+    sqlx::query("UPDATE commercial_live_orders SET session_id='order_Fixture1' WHERE id=$1")
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(verify(&db, id, "12345").await.is_err());
+    assert_eq!(verify(&db, id, "pay_Fixture1").await.unwrap(), id);
+    assert_eq!(verify(&db, id, "pay_Fixture1").await.unwrap(), id);
+    assert!(verify(&db, id, "pay_Fixture2").await.is_err());
+    let snapshot: Value =
+        sqlx::query_scalar("SELECT snapshot FROM commercial_live_invoices WHERE order_id=$1")
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(snapshot["payment_provider"], "razorpay");
+    assert_eq!(snapshot["provider_order_id"], "order_Fixture1");
+    assert_eq!(snapshot["payment_id"], "pay_Fixture1");
+    assert_eq!(snapshot["total_minor"], 999900);
+    assert!(sqlx::query("UPDATE commercial_live_orders SET session_id='order_Other' WHERE id=$1")
+        .bind(id)
+        .execute(&db)
+        .await
+        .is_err());
+    assert!(sqlx::query("UPDATE commercial_live_orders SET gateway_order_id='trmc_live_other' WHERE id=$1")
+        .bind(id)
+        .execute(&db)
+        .await
+        .is_err());
+    let refund_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO commercial_refund_requests
+         (id,live_order_id,gateway_order_id,payment_id,merchant_refund_id,amount_minor,reason,requested_by)
+         VALUES($1,$2,$3,'pay_Fixture1',$4,100,'Synthetic provider-bound refund',$5)",
+    )
+    .bind(refund_id)
+    .bind(id)
+    .bind(&receipt)
+    .bind(format!("tmr{}", refund_id.simple()))
+    .bind(owner)
+    .execute(&db)
+    .await
+    .unwrap();
+    let (count, provider): (i64, String) = sqlx::query_as(
+        "SELECT count(*),min(payment_id) FROM commercial_refund_requests WHERE gateway_order_id=$1",
+    )
+    .bind(&receipt)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(provider, "pay_Fixture1");
+}
