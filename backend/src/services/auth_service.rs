@@ -273,6 +273,8 @@ pub(crate) async fn public_otp_eligible(
 
 #[derive(Debug, Serialize)]
 pub struct StaffMfaChallengeResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registration_session: Option<crate::routes::plant_owner_registration::RegistrationSession>,
     pub status: &'static str,
     pub challenge_token: String,
     pub expires_in: i64,
@@ -326,12 +328,16 @@ pub async fn verify_email_otp(
         // Inbox ownership is now verified via 6-digit OTP; route unregistered
         // work emails smoothly to Plant Owner onboarding without ever exposing
         // registration status prior to OTP verification.
+        let registration_session =
+            crate::routes::plant_owner_registration::verified_registration_session(state, &destination)
+                .await?;
         return Ok(StaffMfaChallengeResponse {
             status: "ONBOARDING_REQUIRED",
             challenge_token: String::new(),
             expires_in: 0,
             email: destination,
             mfa_setup_required: false,
+            registration_session,
             message: "Email verified. Complete Plant Owner onboarding to get started.",
         });
     };
@@ -392,6 +398,7 @@ pub async fn verify_email_otp(
         challenge_token,
         expires_in,
         email: destination,
+        registration_session: None,
         mfa_setup_required,
         message: if mfa_setup_required {
             "Email verified. Complete authenticator setup to continue."
