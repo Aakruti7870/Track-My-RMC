@@ -16,7 +16,7 @@ type Quote = { sku: string; key: string; version: number; amount: number; terms:
 type Order = { id: string; sku: string; request_key: string; status: string; amount_minor: number; catalog_version: number; terms_version: string; terms_url: string; refund_url: string };
 type Refund = { id: string; amount_minor: number; status: string };
 type History = { id: string; sku: string; amount_minor: number; status: string; invoice_number: string | null; email_status: string | null; refund_review: boolean; refunds: Refund[] };
-type Context = { environment: string; plant_id: string; seller: string; seller_address: string; terms_version: string; terms_url: string; refund_url: string; catalog_version: number;
+type Context = { can_purchase: boolean; environment: string; plant_id: string; seller: string; seller_address: string; terms_version: string; terms_url: string; refund_url: string; catalog_version: number;
   packages: Package[]; pending: Order | null; other_pending: boolean; promotion_cycle: { cycle_number: number; used_days: number[] }; tax_minor: number; tax_mode: string };
 type Created = { id: string; environment: string; payment_session_id: string; amount_minor: number };
 type Result = { id: string; status: string; environment: string; invoice_number: string | null; email_status: string | null; refund_review: boolean; entitlement_activated: boolean };
@@ -107,7 +107,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
   const terms=pending?.terms_version??retry.current?.terms??context?.terms_version;
   const termsUrl=pending?.terms_url??context?.terms_url??"";
   const refundUrl=pending?.refund_url??context?.refund_url??"";
-  const canPurchase=!!selected && (available(selected)||!!pending) && amount!==undefined && version!==undefined && !!terms && policyUrl(termsUrl) && policyUrl(refundUrl);
+  const canPurchase=context?.can_purchase===true && !!selected && (available(selected)||!!pending) && amount!==undefined && version!==undefined && !!terms && policyUrl(termsUrl) && policyUrl(refundUrl);
 
   const reconcile=async(id:string)=>{
     const res=await apiPost<Result>(BASE+"/orders/"+encodeURIComponent(id)+"/reconcile",token);
@@ -154,7 +154,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
   if(!context&&orders.length===0)return null;
   return <Card style={{gap:spacing.sm}} testID="commercial-cashfree-live">
     <AppText variant="heading">Commercial billing</AppText>
-    {context?<View style={{gap:spacing.sm}}>
+    {context?.can_purchase?<View style={{gap:spacing.sm}}>
       <AppText variant="label">Merchant: {context.seller}</AppText>
       <AppText variant="caption">{context.seller_address}</AppText>
       <AppText variant="caption">Manual prepaid purchase · Per plant · INR · No GST collected under the approved billing profile.</AppText>
@@ -178,7 +178,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
       </Pressable>
       <Button label={pending?"Resume secure checkout":"Pay with Cashfree"} disabled={busy||!accepted||!canPurchase||context.other_pending||pending?.status==="REVIEW"} loading={busy} onPress={()=>{void run();}}/>
       {pending?<Button label="Reconcile existing payment" variant="outline" disabled={busy} onPress={()=>{void run(pending.id);}}/>:null}
-    </View>:<AppText variant="bodyMuted">New checkout is unavailable. Previously issued invoices remain accessible.</AppText>}
+    </View>:<AppText variant="bodyMuted">{context ? "Only the registered plant owner can purchase packages. Your previous orders remain accessible below." : "New checkout is unavailable. Previously issued invoices remain accessible."}</AppText>}
     <Button label="Refresh billing" variant="ghost" disabled={busy} onPress={()=>{void refetch();void history.refetch();}}/>
     {notice?<AppText variant="bodyMuted">{notice}</AppText>:null}
     {result?.invoice_number?<Button label={"Download "+result.invoice_number} variant="outline" disabled={busy} onPress={()=>{void download(result.id);}}/>:null}
