@@ -733,7 +733,7 @@ pub async fn admin_reconcile(
     let keys = live_keys(&state)?;
     let mut tx = state.db.begin().await?;
     let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM commercial_live_orders WHERE plant_id=$1 AND id=$2",
+        "SELECT id FROM commercial_live_orders WHERE plant_id=$1 AND id=$2 FOR UPDATE",
     )
     .bind(plant)
     .bind(id)
