@@ -1,0 +1,209 @@
+//! Live ledger transaction tests use synthetic database evidence only. No
+//! credentials, network payment, real customer or provider email is used.
+use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+async fn fixture(db: &PgPool, name: &str) -> (Uuid, Uuid) {
+    let owner: Uuid = sqlx::query_scalar(
+        "INSERT INTO users(phone,email,full_name,role,hashed_password,is_active,work_email_verified_at)
+         VALUES($1,$2,'Fixture Owner','owner','test-only',TRUE,NOW()) RETURNING id",
+    )
+    .bind(format!("91{}", &Uuid::new_v4().as_u128().to_string()[..10]))
+    .bind(format!("{name}@example.invalid"))
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let plant: Uuid = sqlx::query_scalar(
+        "INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,state,pincode,contact_phone,is_active)
+         VALUES($1,$2,$2,19,73,'Fixture address','Panvel','Maharashtra','410206','9000000000',TRUE) RETURNING id",
+    )
+    .bind(owner)
+    .bind(name)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id)
+         VALUES($1,'Fixture address',19,73,'APPROVED',$2)",
+    )
+    .bind(name)
+    .bind(plant)
+    .execute(db)
+    .await
+    .unwrap();
+    (owner, plant)
+}
+
+async fn reserve(
+    db: &PgPool,
+    owner: Uuid,
+    plant: Uuid,
+    sku: &str,
+    key: &str,
+    amount: i64,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query_scalar(
+        "INSERT INTO commercial_live_orders(id,plant_id,payer_id,request_key,gateway_order_id,
+         catalog_version,sku,amount_minor,seller_name,seller_address,tax_mode,billing_name,
+         billing_address,billing_email,billing_phone,terms_version,terms_url,refund_url)
+         VALUES($1,$2,$3,$4,$5,1,$6,$7,'Fixture Seller','Fixture seller address','UNREGISTERED_APPROVED',
+         'Fixture Buyer','Fixture buyer address','buyer@example.invalid','919000000001',
+         'fixture-v1','https://trackmyrmc.com/terms','https://trackmyrmc.com/refunds') RETURNING id",
+    )
+    .bind(id)
+    .bind(plant)
+    .bind(owner)
+    .bind(key)
+    .bind(format!("trmc_live_{}", id.simple()))
+    .bind(sku)
+    .bind(amount)
+    .fetch_one(db)
+    .await
+}
+
+async fn verify(db: &PgPool, id: Uuid, payment: &str) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar("SELECT commercial_live_post_verified($1,$2)")
+        .bind(id)
+        .bind(payment)
+        .fetch_one(db)
+        .await
+}
+
+async fn annual(db: &PgPool, plant: Uuid) -> bool {
+    sqlx::query_scalar("SELECT commercial_annual_allowed($1)")
+        .bind(plant)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn verified_payment_posts_once_and_preserves_exact_entitlement(db: PgPool) {
+    let (owner, plant) = fixture(&db, "LIVE-A").await;
+    let (other_owner, other_plant) = fixture(&db, "LIVE-B").await;
+    assert!(annual(&db, plant).await);
+    assert!(reserve(&db, owner, plant, "ESSENTIAL_1M", "wrong", 999901)
+        .await
+        .is_err());
+    let first = reserve(&db, owner, plant, "ESSENTIAL_1M", "monthly", 999900)
+        .await
+        .unwrap();
+    assert!(reserve(&db, owner, plant, "ENTERPRISE_12M", "blocked", 7999900)
+        .await
+        .is_err());
+    assert_eq!(verify(&db, first, "101").await.unwrap(), first);
+    assert_eq!(verify(&db, first, "101").await.unwrap(), first);
+    assert!(verify(&db, first, "102").await.is_err());
+    assert!(!annual(&db, plant).await);
+    assert!(annual(&db, other_plant).await);
+    let snapshot: Value = sqlx::query_scalar(
+        "SELECT snapshot FROM commercial_live_invoices WHERE order_id=$1",
+    )
+    .bind(first)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(snapshot["total_minor"], 999900);
+    assert_eq!(snapshot["gst_minor"], 0);
+    assert_eq!(snapshot["document_type"], "COMMERCIAL_INVOICE");
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM commercial_live_invoices WHERE order_id=$1),
+                (SELECT count(*) FROM commercial_live_outbox WHERE order_id=$1),
+                (SELECT count(*) FROM commercial_live_entitlements WHERE order_id=$1)",
+    )
+    .bind(first)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 1, 1));
+    let renewal = reserve(&db, owner, plant, "ENTERPRISE_12M", "renewal", 7999900)
+        .await
+        .unwrap();
+    verify(&db, renewal, "103").await.unwrap();
+    let contiguous: bool = sqlx::query_scalar(
+        "SELECT a.ends_at=b.starts_at FROM commercial_live_entitlements a
+         JOIN commercial_live_entitlements b ON b.order_id=$2 WHERE a.order_id=$1",
+    )
+    .bind(first)
+    .bind(renewal)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(contiguous);
+    // A scheduled annual renewal must not authorize cross-role access early.
+    assert!(!annual(&db, plant).await);
+    let annual_order = reserve(&db, other_owner, other_plant, "ENTERPRISE_12M", "annual", 7999900)
+        .await
+        .unwrap();
+    verify(&db, annual_order, "104").await.unwrap();
+    assert!(annual(&db, other_plant).await);
+    sqlx::query("UPDATE commercial_live_entitlements SET refund_review=TRUE WHERE order_id=$1")
+        .bind(annual_order)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(!annual(&db, other_plant).await);
+    assert!(sqlx::query("UPDATE commercial_live_invoices SET snapshot='{}'::jsonb WHERE order_id=$1")
+        .bind(first)
+        .execute(&db)
+        .await
+        .is_err());
+    assert!(sqlx::query("UPDATE commercial_live_orders SET amount_minor=100 WHERE id=$1")
+        .bind(first)
+        .execute(&db)
+        .await
+        .is_err());
+}
+
+#[sqlx::test]
+async fn live_promotion_preserves_paid_days_and_cycle_identity(db: PgPool) {
+    let (owner, plant) = fixture(&db, "PROMO-LIVE").await;
+    let first = reserve(&db, owner, plant, "PROMOTION_15D", "promo15", 89900)
+        .await
+        .unwrap();
+    verify(&db, first, "201").await.unwrap();
+    assert!(reserve(&db, owner, plant, "PROMOTION_15D", "repeat", 89900)
+        .await
+        .is_err());
+    let second = reserve(&db, owner, plant, "PROMOTION_7D", "promo7", 49900)
+        .await
+        .unwrap();
+    verify(&db, second, "202").await.unwrap();
+    let third = reserve(&db, owner, plant, "PROMOTION_30D", "promo30", 149900)
+        .await
+        .unwrap();
+    verify(&db, third, "203").await.unwrap();
+    let total_days: i32 = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM (MAX(ends_at)-MIN(starts_at)))::bigint/86400
+         FROM commercial_live_entitlements WHERE plant_id=$1",
+    )
+    .bind(plant)
+    .fetch_one(&db)
+    .await
+    .map(|days: i64| days as i32)
+    .unwrap();
+    assert_eq!(total_days, 52);
+    let renewed = reserve(&db, owner, plant, "PROMOTION_15D", "next-cycle", 89900)
+        .await
+        .unwrap();
+    verify(&db, renewed, "204").await.unwrap();
+    let cycle: i64 = sqlx::query_scalar(
+        "SELECT c.cycle_number FROM plant_promotion_cycle_purchases c
+         JOIN commercial_live_entitlements e ON e.payment_id=c.payment_id WHERE e.order_id=$1",
+    )
+    .bind(renewed)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(cycle, 2);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM commercial_cashfree_sandbox_orders WHERE plant_id=$1",
+    )
+    .bind(plant)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+}
