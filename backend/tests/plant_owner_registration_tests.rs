@@ -146,20 +146,38 @@ async fn invalid_registration_never_persists(db: PgPool) {
     assert_eq!(count, 0);
 }
 
-
 async fn lifecycle_get(app: &Router, user: Uuid, role: &str) -> (StatusCode, Value) {
     let token = trackmyrmc_backend::auth::jwt::generate_token(
-        user, role, "910000000000", None,
-        &"owner-registration-test-secret".repeat(4), 1,
-    ).unwrap();
-    let response = app.clone().oneshot(
-        Request::builder().uri("/api/plant-plans/lifecycle")
-            .header("Authorization", format!("Bearer {token}"))
-            .body(Body::empty()).unwrap()
-    ).await.unwrap();
+        user,
+        role,
+        "910000000000",
+        None,
+        &"owner-registration-test-secret".repeat(4),
+        1,
+    )
+    .unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/plant-plans/lifecycle")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     let status = response.status();
     if status == StatusCode::OK {
-        assert_eq!(response.headers().get("cache-control").unwrap().to_str().unwrap(), "no-store");
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "no-store"
+        );
     }
     let bytes = to_bytes(response.into_body(), 100_000).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
@@ -168,9 +186,15 @@ async fn lifecycle_get(app: &Router, user: Uuid, role: &str) -> (StatusCode, Val
 #[sqlx::test]
 async fn subscription_lifecycle_is_tenant_scoped_and_preserves_expired_history(db: PgPool) {
     async fn user(db: &PgPool, phone: &str, role: &str) -> Uuid {
-        sqlx::query_scalar("INSERT INTO users(phone,full_name,role,hashed_password,is_active)
-            VALUES($1,'Billing Fixture',$2,'test-only',TRUE) RETURNING id")
-            .bind(phone).bind(role).fetch_one(db).await.unwrap()
+        sqlx::query_scalar(
+            "INSERT INTO users(phone,full_name,role,hashed_password,is_active)
+            VALUES($1,'Billing Fixture',$2,'test-only',TRUE) RETURNING id",
+        )
+        .bind(phone)
+        .bind(role)
+        .fetch_one(db)
+        .await
+        .unwrap()
     }
     async fn plant(db: &PgPool, owner: Uuid, code: &str) -> Uuid {
         sqlx::query_scalar("INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,state,pincode,contact_phone,is_active)
@@ -185,12 +209,22 @@ async fn subscription_lifecycle_is_tenant_scoped_and_preserves_expired_history(d
     let a = plant(&db, owner, "BILL-A").await;
     let b = plant(&db, owner, "BILL-B").await;
     let c = plant(&db, outsider, "BILL-C").await;
-    sqlx::query("INSERT INTO plant_staff(plant_id,user_id,role,is_active,employment_status)
-        VALUES($1,$2,'accountant',TRUE,'ACTIVE')")
-        .bind(a).bind(staff).execute(&db).await.unwrap();
-    let sku: Uuid = sqlx::query_scalar("INSERT INTO plant_subscription_plans(plan_code,name,monthly_price)
-        VALUES('TEST-MONTH','Fixture Monthly',100) RETURNING id")
-        .fetch_one(&db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO plant_staff(plant_id,user_id,role,is_active,employment_status)
+        VALUES($1,$2,'accountant',TRUE,'ACTIVE')",
+    )
+    .bind(a)
+    .bind(staff)
+    .execute(&db)
+    .await
+    .unwrap();
+    let sku: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_subscription_plans(plan_code,name,monthly_price)
+        VALUES('TEST-MONTH','Fixture Monthly',100) RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO plant_plan_subscriptions(plant_id,plan_id,status,current_period_start,current_period_end)
         VALUES($1,$3,'ACTIVE',NOW()-INTERVAL '1 day',NOW()+INTERVAL '2 days'),
               ($2,$3,'ACTIVE',NOW()-INTERVAL '40 days',NOW()-INTERVAL '10 days')")
@@ -218,13 +252,24 @@ async fn subscription_lifecycle_is_tenant_scoped_and_preserves_expired_history(d
     assert_eq!(foreign["plants"][0]["plant_id"], c.to_string());
     assert!(foreign["plants"][0]["subscription"].is_null());
 
-    assert_eq!(lifecycle_get(&app, driver, "driver").await.0, StatusCode::FORBIDDEN);
-    assert_eq!(lifecycle_get(&app, customer, "customer").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        lifecycle_get(&app, driver, "driver").await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        lifecycle_get(&app, customer, "customer").await.0,
+        StatusCode::FORBIDDEN
+    );
     let retained: bool = sqlx::query_scalar("SELECT is_active FROM rmc_plants WHERE id=$1")
-        .bind(b).fetch_one(&db).await.unwrap();
+        .bind(b)
+        .fetch_one(&db)
+        .await
+        .unwrap();
     assert!(retained);
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plant_plan_subscriptions")
-        .fetch_one(&db).await.unwrap();
+        .fetch_one(&db)
+        .await
+        .unwrap();
     assert_eq!(count, 2);
 
     // Synthetic paid records exercise the internal cycle recorder only;
@@ -242,7 +287,12 @@ async fn subscription_lifecycle_is_tenant_scoped_and_preserves_expired_history(d
         .unwrap();
         payments.push(payment);
     }
-    async fn record(db: &PgPool, plant: Uuid, days: i32, payment: Uuid) -> Result<i64, sqlx::Error> {
+    async fn record(
+        db: &PgPool,
+        plant: Uuid,
+        days: i32,
+        payment: Uuid,
+    ) -> Result<i64, sqlx::Error> {
         sqlx::query_scalar("SELECT record_verified_plant_promotion_cycle($1,$2,$3)")
             .bind(plant)
             .bind(days)
@@ -262,38 +312,66 @@ async fn subscription_lifecycle_is_tenant_scoped_and_preserves_expired_history(d
     assert_eq!(first_cycle["used_days"], json!([15]));
     assert_eq!(first_cycle["available_days"], json!([7, 30]));
     assert_eq!(&assigned["plants"][0]["promotion_cycle"], first_cycle);
-    assert_eq!(own["plants"][1]["promotion_cycle"]["available_days"], json!([7, 15, 30]));
+    assert_eq!(
+        own["plants"][1]["promotion_cycle"]["available_days"],
+        json!([7, 15, 30])
+    );
 
     assert_eq!(record(&db, a, 30, payments[2]).await.unwrap(), 1);
     assert_eq!(record(&db, a, 7, payments[3]).await.unwrap(), 1);
     let (_, reset) = lifecycle_get(&app, staff, "accountant").await;
     assert_eq!(reset["plants"][0]["promotion_cycle"]["cycle_number"], 2);
-    assert_eq!(reset["plants"][0]["promotion_cycle"]["used_days"], json!([]));
-    assert_eq!(reset["plants"][0]["promotion_cycle"]["available_days"], json!([7, 15, 30]));
+    assert_eq!(
+        reset["plants"][0]["promotion_cycle"]["used_days"],
+        json!([])
+    );
+    assert_eq!(
+        reset["plants"][0]["promotion_cycle"]["available_days"],
+        json!([7, 15, 30])
+    );
     assert_eq!(record(&db, a, 7, payments[4]).await.unwrap(), 2);
     // Replay of an old successful payment must never consume a new cycle slot.
     assert_eq!(record(&db, a, 15, payments[0]).await.unwrap(), 1);
     let (_, next) = lifecycle_get(&app, owner, "owner").await;
-    assert_eq!(next["plants"][0]["promotion_cycle"]["used_days"], json!([7]));
-    assert_eq!(next["plants"][0]["promotion_cycle"]["available_days"], json!([15, 30]));
+    assert_eq!(
+        next["plants"][0]["promotion_cycle"]["used_days"],
+        json!([7])
+    );
+    assert_eq!(
+        next["plants"][0]["promotion_cycle"]["available_days"],
+        json!([15, 30])
+    );
 }
-
 
 #[sqlx::test]
 async fn commercial_catalog_contains_only_paid_plans_and_annual_multi_role(db: PgPool) {
     let app = app(db);
-    let response = app.oneshot(Request::builder()
-        .uri("/api/plant-plans/launch-catalog").body(Body::empty()).unwrap())
-        .await.unwrap();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/plant-plans/launch-catalog")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 100_000).await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["checkout_available"], false);
     let plans = body["plans"].as_array().unwrap();
     assert_eq!(plans.len(), 4);
-    let prices: Vec<i64> = plans.iter().map(|p| p["amount_minor"].as_i64().unwrap()).collect();
+    let prices: Vec<i64> = plans
+        .iter()
+        .map(|p| p["amount_minor"].as_i64().unwrap())
+        .collect();
     assert_eq!(prices, vec![999900, 2599900, 4499900, 7999900]);
-    let expected = [(1_i64, 0_i64, 0_i64), (3, 399800, 13), (6, 1499500, 24), (12, 3998900, 33)];
+    let expected = [
+        (1_i64, 0_i64, 0_i64),
+        (3, 399800, 13),
+        (6, 1499500, 24),
+        (12, 3998900, 33),
+    ];
     for (plan, (months, savings, percent)) in plans.iter().zip(expected) {
         assert_eq!(plan["months"], months);
         assert_eq!(plan["days"], 0);
@@ -302,7 +380,14 @@ async fn commercial_catalog_contains_only_paid_plans_and_annual_multi_role(db: P
         assert_eq!(plan["savings_percent"], percent);
     }
     for plan in plans {
-        assert_eq!(plan["multi_role_accounts"], if plan["sku"] == "ENTERPRISE_12M" { 3 } else { 0 });
+        assert_eq!(
+            plan["multi_role_accounts"],
+            if plan["sku"] == "ENTERPRISE_12M" {
+                3
+            } else {
+                0
+            }
+        );
     }
     assert_eq!(body["promotions"].as_array().unwrap().len(), 3);
 }
