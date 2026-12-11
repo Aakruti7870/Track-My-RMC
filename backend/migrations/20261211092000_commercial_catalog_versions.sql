@@ -3,12 +3,12 @@
 CREATE TABLE commercial_catalog_versions (
     version BIGINT PRIMARY KEY CHECK (version > 0),
     prices BIGINT[] NOT NULL CHECK (
-        array_ndims(prices)=1 AND array_lower(prices,1)=1 AND array_length(prices,1)=7
+        cardinality(prices)=7 AND array_ndims(prices)=1 AND array_lower(prices,1)=1 AND array_length(prices,1)=7
         AND array_position(prices,NULL::bigint) IS NULL
         AND prices[1] BETWEEN 100 AND 100000000
-        AND prices[2] BETWEEN prices[1] AND prices[1]*3
-        AND prices[3] BETWEEN prices[2] AND prices[1]*6
-        AND prices[4] BETWEEN prices[3] AND prices[1]*12
+        AND prices[2] BETWEEN prices[1] AND LEAST(prices[1]*3,100000000)
+        AND prices[3] BETWEEN prices[2] AND LEAST(prices[1]*6,100000000)
+        AND prices[4] BETWEEN prices[3] AND LEAST(prices[1]*12,100000000)
         AND prices[5] BETWEEN 100 AND 100000000
         AND prices[6] BETWEEN prices[5] AND 100000000
         AND prices[7] BETWEEN prices[6] AND 100000000
