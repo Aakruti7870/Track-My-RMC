@@ -227,3 +227,24 @@ async fn subscription_lifecycle_is_tenant_scoped_and_preserves_expired_history(d
         .fetch_one(&db).await.unwrap();
     assert_eq!(count, 2);
 }
+
+
+#[sqlx::test]
+async fn commercial_catalog_contains_only_paid_plans_and_annual_multi_role(db: PgPool) {
+    let app = app(db);
+    let response = app.oneshot(Request::builder()
+        .uri("/api/plant-plans/launch-catalog").body(Body::empty()).unwrap())
+        .await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 100_000).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["checkout_available"], false);
+    let plans = body["plans"].as_array().unwrap();
+    assert_eq!(plans.len(), 5);
+    let prices: Vec<i64> = plans.iter().map(|p| p["amount_minor"].as_i64().unwrap()).collect();
+    assert_eq!(prices, vec![199900, 349900, 899900, 1599900, 2499900]);
+    for plan in plans {
+        assert_eq!(plan["multi_role_accounts"], if plan["sku"] == "ENTERPRISE_12M" { 3 } else { 0 });
+    }
+    assert_eq!(body["promotions"].as_array().unwrap().len(), 3);
+}
