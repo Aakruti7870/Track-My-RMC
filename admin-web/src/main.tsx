@@ -12,6 +12,9 @@ import { MarketingVcfChannel, MarketingContactConsent } from './MarketingVcfChan
 import { AdminSecurity } from './AdminSecurity';
 import { BulkOnboarding } from './BulkOnboarding';
 import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
+import { CommercialCatalog } from './CommercialCatalog';
+import { CommercialPayments } from './CommercialPayments';
+import { CommercialRefunds } from './CommercialRefunds';
 import apiClient, { markCentralSignedOut, registerStepUpHandler, rememberCentralSession, restoreCentralSession, setAccessToken, type StepUpKind } from './api';
 
 function GooglePlantName({ requestId }: { requestId: string }) {
@@ -1954,6 +1957,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
               <section id="plant-master" aria-label="Central Admin Plant Master" style={{marginTop:18,padding:14,border:'1px solid var(--tm-border)',borderRadius:12}}>
                 {user?.role==='central_admin' && permissions.includes('plant_owners.manage') &&
                   permissions.includes('plant.view') && permissions.includes('user.view') && <BulkOnboarding />}
+                 {permissions.includes('plant_owners.manage') && permissions.includes('plant.view') && <CommercialCatalog />}
                 <div style={{display:'flex',alignItems:'center',gap:10}}>
                   <TrackIcon name="plants" size={24} />
                   <div>
@@ -2137,6 +2141,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       </form>:<p style={{fontSize:12,color:'var(--tm-muted)'}}>Owner assignment permission required.</p>}
                       {permissions.includes('plant_owners.manage')&&<button type="button" style={{...buttonStyle,marginTop:8}} onClick={()=>{navigateAdmin('approvals');void loadOwnerRequests();}}>Open owner onboarding requests</button>}
                     </div>
+                    {permissions.includes('plant.view')&&permissions.includes('payment.view')&&<CommercialPayments key={masterDetail.plant.id} plantId={masterDetail.plant.id} canReconcile={permissions.includes('plant_owners.manage')}/>}
                     {user?.role==='central_admin'&&permissions.includes('plant_owners.manage')&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<StaffWorkspaceConfiguration key={masterDetail.plant.id} plantId={masterDetail.plant.id} staff={masterDetail.staff} onStaffChanged={staff=>setMasterDetail(current=>current&&current.plant.id===masterDetail.plant.id?{...current,staff}:current)}/>}
                     <h4 style={{margin:'15px 0 6px'}}>Staff roles ({masterDetail.staff.length} assigned)</h4>
                     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:8}}>
@@ -2502,6 +2507,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       <p style={{fontSize:12,margin:'4px 0'}}>Registered address: {String(row.business_address)}</p>
                       <p style={{fontSize:12,margin:'4px 0'}}>Official email: {String(row.email)} · WhatsApp: +{String(row.whatsapp_number)}</p>
                       <p style={{fontSize:12,margin:'4px 0'}}>Follow-up: {String(row.status)} · Meta alert: {String(row.alert_status)}</p>
+                      {permissions.includes('plant.view')&&permissions.includes('payment.view')&&<CommercialRefunds key={id} kind="registration" scope={id} orderId={id} canManage={permissions.includes('plant_owners.manage')}/>}
                       {row.status==='PENDING' && <button type="button" disabled={busy}
                         onClick={()=>void ownerAction('/api/control-center/plant-owner-registration/'+encodeURIComponent(id)+'/contacted',{})}
                         style={{...buttonStyle,width:'auto',background:'var(--tm-success-action)',color:'var(--tm-on-status-action)'}}>Mark Contacted (requires MFA and reason)</button>}

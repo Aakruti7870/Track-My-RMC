@@ -306,6 +306,13 @@ jobs:
           android_maps_key = (secret.get("GOOGLE_MAPS_ANDROID_KEY") or "").strip()
           places_key = (secret.get("GOOGLE_PLACES_API_KEY") or "").strip()
 
+          # Only this non-secret, explicit web build flag may enter the bundle.
+          commercial_web = secret.get("EXPO_PUBLIC_COMMERCIAL_LIVE_CHECKOUT", False)
+          if type(commercial_web) is bool:
+              commercial_web = "true" if commercial_web else "false"
+          if commercial_web not in ("true", "false"):
+              sys.exit("Invalid commercial web checkout flag")
+
           # Mask secrets immediately so GitHub Actions redacts any appearance in logs
           for val in (expo_maps_key, android_maps_key, places_key):
               if val:
@@ -329,6 +336,7 @@ jobs:
                   f.write(f"EXPO_PUBLIC_GOOGLE_MAPS_KEY={expo_maps_key}\n")
                   f.write(f"GOOGLE_MAPS_ANDROID_KEY={android_maps_key}\n")
                   f.write(f"GOOGLE_PLACES_API_KEY={places_key}\n")
+                  f.write(f"EXPO_PUBLIC_COMMERCIAL_LIVE_CHECKOUT={commercial_web}\n")
 
           print("Production runtime keys loaded, masked, and validated.")
           PY
@@ -347,6 +355,7 @@ jobs:
         working-directory: frontend
         env:
           EXPO_PUBLIC_BACKEND_URL: https://trackmyrmc.com
+          EXPO_PUBLIC_COMMERCIAL_LIVE_CHECKOUT: ${{ env.EXPO_PUBLIC_COMMERCIAL_LIVE_CHECKOUT }}
           EXPO_PUBLIC_GOOGLE_MAPS_KEY: ${{ env.EXPO_PUBLIC_GOOGLE_MAPS_KEY }}
           GOOGLE_MAPS_ANDROID_KEY: ${{ env.GOOGLE_MAPS_ANDROID_KEY }}
         run: |

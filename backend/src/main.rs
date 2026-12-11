@@ -66,6 +66,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         })?;
 
+    // Annual-only adaptive access is an explicit, persistent commercial launch
+    // decision. Turning off checkout afterwards does not restore unpaid access.
+    if config.environment.eq_ignore_ascii_case("production")
+        && std::env::var("COMMERCIAL_LIVE_REQUIRE_ANNUAL").as_deref() == Ok("true")
+    {
+        if std::env::var("COMMERCIAL_LIVE_MERCHANT_APPROVED").as_deref() != Ok("true") {
+            return Err(
+                "Annual-only launch requires approved commercial merchant configuration".into(),
+            );
+        }
+        sqlx::query(
+            "UPDATE commercial_access_policy SET annual_required=TRUE,activated_at=clock_timestamp()
+             WHERE singleton AND NOT annual_required",
+        )
+        .execute(&pool)
+        .await?;
+    }
+
     let state = AppState::new(pool, config.clone());
 
     // Internal-only reminder; disabled until explicitly configured for rollout.
@@ -237,6 +255,84 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .is_err()
                 {
                     tracing::error!("Plant owner welcome WhatsApp queue failed");
+                }
+            }
+        });
+    }
+
+    // This worker cannot send live payment confirmation emails.
+    if std::env::var("COMMERCIAL_CASHFREE_SANDBOX_ENABLED")
+        .ok()
+        .as_deref()
+        == Some("true")
+        && !config.environment.eq_ignore_ascii_case("production")
+    {
+        let receipt_state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+            loop {
+                interval.tick().await;
+                if trackmyrmc_backend::routes::commercial_cashfree_sandbox::tick_email(
+                    &receipt_state,
+                )
+                .await
+                .is_err()
+                {
+                    tracing::error!("Commercial sandbox receipt email queue failed");
+                }
+            }
+        });
+    }
+
+    // Separate production commercial workers. Checkout can be disabled without
+    // stopping reconciliation or delivery for payments already accepted.
+    if config.environment.eq_ignore_ascii_case("production")
+        && (std::env::var("COMMERCIAL_LIVE_RECONCILE_ENABLED")
+            .ok()
+            .as_deref()
+            == Some("true")
+            || std::env::var("COMMERCIAL_LIVE_EMAIL_ENABLED")
+                .ok()
+                .as_deref()
+                == Some("true")
+            || std::env::var("COMMERCIAL_LIVE_REMINDERS_ENABLED")
+                .ok()
+                .as_deref()
+                == Some("true"))
+    {
+        let commercial_state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+            loop {
+                interval.tick().await;
+                use trackmyrmc_backend::services::commercial_live_notifications;
+                if trackmyrmc_backend::routes::commercial_cashfree_live::tick_reconcile(
+                    &commercial_state,
+                )
+                .await
+                .is_err()
+                {
+                    tracing::warn!("Commercial live payment reconciliation requires review");
+                }
+                if trackmyrmc_backend::routes::commercial_cashfree_live::tick_registration_reconcile(
+                    &commercial_state,
+                )
+                .await
+                .is_err()
+                {
+                    tracing::warn!("Commercial registration payment reconciliation requires review");
+                }
+                if commercial_live_notifications::enqueue_reminders(&commercial_state)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("Commercial renewal reminder queue failed");
+                }
+                if commercial_live_notifications::tick_email(&commercial_state)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("Commercial live email queue failed");
                 }
             }
         });

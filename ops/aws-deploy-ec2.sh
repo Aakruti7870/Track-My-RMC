@@ -755,6 +755,118 @@ LIVE_KYC_API_SECRET=$LIVE_KYC_API_SECRET
 EMAIL_API_KEY=$EMAIL_KEY
 EMAIL_FROM_ADDRESS=$EMAIL_FROM
 EOF
+# Commercial billing uses dedicated credentials and opt-in switches. Validate
+# without logging secret values; quote systemd EnvironmentFile values safely.
+TRACKMYRMC_COMMERCIAL_CONFIG="$APP_JSON" python3 - "$APP_ENV_TMP" <<'PY'
+import json
+import os
+import sys
+
+config = json.loads(os.environ["TRACKMYRMC_COMMERCIAL_CONFIG"])
+flags = (
+    "COMMERCIAL_LIVE_CHECKOUT_ENABLED",
+    "COMMERCIAL_REGISTRATION_CHECKOUT_ENABLED",
+    "COMMERCIAL_LIVE_REQUIRE_ANNUAL",
+    "COMMERCIAL_LIVE_MERCHANT_APPROVED",
+    "COMMERCIAL_LIVE_RECONCILE_ENABLED",
+    "COMMERCIAL_LIVE_REFUNDS_ENABLED",
+    "COMMERCIAL_LIVE_EMAIL_ENABLED",
+    "COMMERCIAL_LIVE_REMINDERS_ENABLED",
+    "RAZORPAY_LIVE_ENABLED",
+    "RAZORPAY_LIVE_RECONCILE_ENABLED",
+    "RAZORPAY_LIVE_REFUNDS_ENABLED",
+)
+fields = (
+    "COMMERCIAL_LIVE_CLIENT_ID",
+    "COMMERCIAL_LIVE_CLIENT_SECRET",
+    "COMMERCIAL_LIVE_TAX_MODE",
+    "COMMERCIAL_LIVE_SELLER_NAME",
+    "COMMERCIAL_LIVE_SELLER_ADDRESS",
+    "COMMERCIAL_LIVE_TERMS_VERSION",
+    "COMMERCIAL_LIVE_TERMS_URL",
+    "COMMERCIAL_LIVE_REFUND_URL",
+    "COMMERCIAL_PAYMENT_PROVIDER",
+    "RAZORPAY_LIVE_KEY_ID",
+    "RAZORPAY_LIVE_KEY_SECRET",
+    "RAZORPAY_WEBHOOK_SECRET",
+)
+values = {}
+for key in flags:
+    value = config.get(key, False)
+    if type(value) is bool:
+        value = "true" if value else "false"
+    if value not in ("true", "false"):
+        sys.exit("Invalid commercial activation flag: " + key)
+    values[key] = value
+# Public policy pages are first-party Expo routes. Merchant approval and
+# explicit collection flags remain required; these defaults are not consent.
+policy_defaults = {
+    "COMMERCIAL_PAYMENT_PROVIDER": "cashfree",
+    "COMMERCIAL_LIVE_TERMS_VERSION": "1.0.0",
+    "COMMERCIAL_LIVE_TERMS_URL": "https://trackmyrmc.com/commercial-terms",
+    "COMMERCIAL_LIVE_REFUND_URL": "https://trackmyrmc.com/refund-policy",
+}
+for key in fields:
+    value = config.get(key, policy_defaults.get(key, ""))
+    if not isinstance(value, str) or (value and not value.isprintable()) or len(value) > 2048:
+        sys.exit("Invalid commercial configuration field: " + key)
+    values[key] = value
+
+provider = values["COMMERCIAL_PAYMENT_PROVIDER"]
+if provider not in ("cashfree", "razorpay"):
+    sys.exit("Commercial payment provider must be cashfree or razorpay")
+cashfree_credentials = bool(values["COMMERCIAL_LIVE_CLIENT_ID"].strip()) and len(values["COMMERCIAL_LIVE_CLIENT_SECRET"]) >= 16
+razorpay_credentials = values["RAZORPAY_LIVE_KEY_ID"].startswith("rzp_live_") and len(values["RAZORPAY_LIVE_KEY_SECRET"]) >= 16
+razorpay_reconcile = values["RAZORPAY_LIVE_RECONCILE_ENABLED"] == "true"
+if razorpay_reconcile and not razorpay_credentials:
+    sys.exit("Razorpay reconciliation requires live credentials")
+if values["COMMERCIAL_LIVE_RECONCILE_ENABLED"] == "true" and not (cashfree_credentials or (razorpay_reconcile and razorpay_credentials)):
+    sys.exit("At least one live commercial provider must be configured")
+if values["RAZORPAY_LIVE_ENABLED"] == "true":
+    if not razorpay_reconcile or not razorpay_credentials or len(values["RAZORPAY_WEBHOOK_SECRET"]) < 16:
+        sys.exit("Razorpay checkout requires live credentials, reconciliation and webhook secret")
+if values["RAZORPAY_LIVE_REFUNDS_ENABLED"] == "true":
+    if not razorpay_reconcile or values["COMMERCIAL_LIVE_REFUNDS_ENABLED"] != "true":
+        sys.exit("Razorpay refunds require commercial refund and reconciliation approval")
+
+if values["COMMERCIAL_LIVE_REFUNDS_ENABLED"] == "true" and (values["COMMERCIAL_LIVE_MERCHANT_APPROVED"] != "true" or values["COMMERCIAL_LIVE_RECONCILE_ENABLED"] != "true"):
+    sys.exit("Live refunds require approved merchant and reconciliation configuration")
+if values["COMMERCIAL_LIVE_REQUIRE_ANNUAL"] == "true" and values["COMMERCIAL_LIVE_MERCHANT_APPROVED"] != "true":
+    sys.exit("Annual-only launch requires approved commercial merchant configuration")
+if values["COMMERCIAL_REGISTRATION_CHECKOUT_ENABLED"] == "true" and values["COMMERCIAL_LIVE_CHECKOUT_ENABLED"] != "true":
+    sys.exit("Registration checkout requires approved live commercial checkout")
+if values["COMMERCIAL_LIVE_CHECKOUT_ENABLED"] == "true":
+    if provider == "cashfree" and not cashfree_credentials:
+        sys.exit("Cashfree checkout requires dedicated Cashfree credentials")
+    if provider == "razorpay" and values["RAZORPAY_LIVE_ENABLED"] != "true":
+        sys.exit("Razorpay checkout requires explicit live activation")
+    for key in ("COMMERCIAL_LIVE_MERCHANT_APPROVED", "COMMERCIAL_LIVE_RECONCILE_ENABLED", "COMMERCIAL_LIVE_EMAIL_ENABLED", "COMMERCIAL_LIVE_REQUIRE_ANNUAL"):
+        if values[key] != "true":
+            sys.exit("Commercial checkout requires " + key)
+    if values["COMMERCIAL_LIVE_TAX_MODE"] != "UNREGISTERED_APPROVED":
+        sys.exit("Approved commercial tax mode required")
+    for key, minimum, maximum in (
+        ("COMMERCIAL_LIVE_SELLER_NAME", 2, 200),
+        ("COMMERCIAL_LIVE_SELLER_ADDRESS", 5, 500),
+        ("COMMERCIAL_LIVE_TERMS_VERSION", 3, 100),
+        ("COMMERCIAL_LIVE_TERMS_URL", 25, 500),
+        ("COMMERCIAL_LIVE_REFUND_URL", 25, 500),
+    ):
+        if not minimum <= len(values[key].strip()) <= maximum:
+            sys.exit("Commercial checkout requires valid " + key)
+    for key in ("COMMERCIAL_LIVE_TERMS_URL", "COMMERCIAL_LIVE_REFUND_URL"):
+        value = values[key]
+        if not value.startswith("https://trackmyrmc.com/") or any(c.isspace() for c in value) or "\\" in value:
+            sys.exit("Commercial policy URL must use the approved website: " + key)
+    if not config.get("EMAIL_API_KEY"):
+        sys.exit("Commercial checkout requires configured email delivery")
+# EnvironmentFile double-quoted values preserve spaces and punctuation. Escape
+# backslashes and double quotes and reject line breaks/control characters above.
+with open(sys.argv[1], "a", encoding="utf-8") as env:
+    for key, value in values.items():
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        env.write(key + '="' + escaped + '"\n')
+PY
 mv -Tf -- "$APP_ENV_TMP" /etc/trackmyrmc/app.env
 APP_ENV_TMP=""
 

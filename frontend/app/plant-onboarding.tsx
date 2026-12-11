@@ -8,9 +8,11 @@ import * as Location from "expo-location";
 import { requestPlantOnboardingLocationConsent } from "@/src/location/BackgroundLocationConsent";
 
 import { apiPublicGet, apiPublicPost } from "@/src/api/client";
-import { consumePendingOnboardingEmail } from "@/src/auth/onboardingEmailStore";
+import { consumePendingOnboardingEmail, consumePendingRegistrationSession } from "@/src/auth/onboardingEmailStore";
 import { AppText } from "@/src/components/ui/AppText";
 import { Button } from "@/src/components/ui/Button";
+import { PlantPlanInformation } from "@/src/components/PlantPlanInformation";
+import { CommercialRegistrationCheckout } from "@/src/components/CommercialRegistrationCheckout";
 import { Input } from "@/src/components/ui/Input";
 import { useToast } from "@/src/components/ui/Toast";
 import { useTheme } from "@/src/theme/ThemeProvider";
@@ -85,6 +87,10 @@ export default function PlantOnboarding() {
   const submissionInFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [requestId, setRequestId] = useState<string | null>(null);
+  const [registrationSession] = useState(() => compactRegistration ? consumePendingRegistrationSession() : null);
+  const [verifiedStatus, setVerifiedStatus] = useState<"PENDING" | "CONTACTED" | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [statusError, setStatusError] = useState(false);
 
   const locationMarked = lat !== null && lng !== null && !!address.trim();
 
@@ -239,6 +245,48 @@ export default function PlantOnboarding() {
     else router.replace("/login");
   };
 
+  if (registrationSession) {
+    const refreshRegistration = async () => {
+      if (checkingStatus) return;
+      setCheckingStatus(true);
+      setStatusError(false);
+      try {
+        const status = await apiPublicPost<{ status: "PENDING" | "CONTACTED"; request_number: string; account_activated: boolean; payment_available: boolean }>(
+          "/plant-owner-registration/verified-status", { token: registrationSession.token });
+        if (status.request_number !== registrationSession.request_number || status.account_activated) throw new Error("Unexpected registration status");
+        setVerifiedStatus(status.status);
+      } catch {
+        setVerifiedStatus(null);
+        setStatusError(true);
+      } finally {
+        setCheckingStatus(false);
+      }
+    };
+    return (
+      <ScrollView style={{ flex: 1, backgroundColor: colors.surface }}
+        contentContainerStyle={[styles.successPage, { paddingTop: insets.top + spacing.xl }]}>
+        <View style={[styles.successIcon, { backgroundColor: colors.brandSoft }]}>
+          <Ionicons name="time-outline" size={52} color={colors.brand} />
+        </View>
+        <AppText variant="title" center>Registration under review</AppText>
+        <AppText variant="bodyMuted" center>Your email has been verified. Your existing registration requires TrackMyRMC approval. Operational access is not active.</AppText>
+        <View style={[styles.requestCard, { borderColor: colors.border, backgroundColor: colors.surfaceSecondary }]}>
+          <AppText variant="caption">REQUEST ID</AppText>
+          <AppText variant="heading" selectable>{registrationSession.request_number}</AppText>
+          <AppText variant="bodyMuted">{verifiedStatus === "CONTACTED" ? "Team follow-up recorded" : verifiedStatus === "PENDING" ? "Pending review" : "Last verified at sign-in"}</AppText>
+          {statusError ? <AppText variant="caption">Could not refresh. Verify your email again to obtain a new registration session.</AppText> : null}
+          <Button label="Refresh registration status" variant="outline" loading={checkingStatus} onPress={() => { void refreshRegistration(); }} />
+          <AppText variant="caption">Support: +91 74982 86760</AppText>
+          <AppText variant="caption">support@trackmyrmc.com</AppText>
+          <AppText variant="caption">This registration status is not a payment confirmation. Only independently verified payment records confirm payment.</AppText>
+        </View>
+        <CommercialRegistrationCheckout token={registrationSession.token} />
+        <PlantPlanInformation />
+        <Button label="Back to Login" onPress={() => router.replace("/login")} />
+      </ScrollView>
+    );
+  }
+
   if (requestId) {
     return (
       <ScrollView
@@ -268,6 +316,7 @@ export default function PlantOnboarding() {
           <AppText variant="body">2. The TrackMyRMC team contacts you if more information is needed.</AppText>
           <AppText variant="body">3. Account access is enabled only after approval.</AppText>
         </View>
+        {compactRegistration ? <PlantPlanInformation /> : null}
         <Button label="Back to Login" onPress={() => router.replace("/login")} />
       </ScrollView>
     );

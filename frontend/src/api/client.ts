@@ -102,6 +102,7 @@ export type OtpRequestResponse = {
 };
 
 export type StaffMfaChallengeResponse = {
+  registration_session?: { token: string; expires_in: number; request_number: string };
   status: "MFA_REQUIRED" | "MFA_ENROLLMENT_REQUIRED" | "ONBOARDING_REQUIRED";
   challenge_token: string;
   expires_in: number;

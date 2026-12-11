@@ -6,6 +6,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { apiErrorDetail, apiPost } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
+import { PlantSubscriptionStatus } from "@/src/components/PlantSubscriptionStatus";
+import { PlantPlanInformation } from "@/src/components/PlantPlanInformation";
 import { AppText } from "@/src/components/ui/AppText";
 import { Button } from "@/src/components/ui/Button";
 import { Card } from "@/src/components/ui/Card";
@@ -122,6 +124,8 @@ export default function PlansPromotions() {
         <AppText variant="title">Plans &amp; Promotions</AppText>
       </Pressable>
 
+      <PlantSubscriptionStatus plantId={selectedPlant?.plant_id} />
+      <PlantPlanInformation promotions />
       <Card style={{ gap: spacing.md }}>
         <View style={styles.titleRow}>
           <Ionicons name="megaphone-outline" size={22} color={colors.brand} />
