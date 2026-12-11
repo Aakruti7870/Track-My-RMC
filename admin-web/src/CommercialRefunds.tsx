@@ -8,6 +8,7 @@ type RefundRequest = {
   refund_arn: string | null; can_decide: boolean;
 };
 type Records = {
+  provider?: 'razorpay'|'cashfree';
   verified: boolean; paid_minor: number; remaining_minor: number;
   execution_enabled: boolean; payment_status: string; requests: RefundRequest[];
 };
@@ -70,7 +71,7 @@ export function CommercialRefunds({kind,scope,orderId,canManage}:{
     {notice&&<p role="status">{notice}</p>}
     {records&&<>
       <p style={{fontSize:12,margin:0}}>Payment: {records.payment_status} · Original amount: {money(records.paid_minor)} · Estimated remaining: {money(Math.max(0,records.remaining_minor))}</p>
-      <p style={{fontSize:12,margin:0}}>Actual amount is rechecked with Cashfree at approval. Refunds return only to the original payment method. Separate authorized administrators must request and approve.</p>
+      <p style={{fontSize:12,margin:0}}>Actual amount is rechecked with the original payment provider at approval. Refunds return only to the original payment method. Separate authorized administrators must request and approve.</p>
       {!records.execution_enabled&&<p role="status">Live refund execution is disabled. No money will be transferred until the production refund gate is enabled.</p>}
       {canRequest&&!showRequest&&<button type="button" disabled={busy} onClick={()=>{setShowRequest(true);setDecision(null);}}>Request full or partial refund</button>}
       {showRequest&&canRequest&&<form style={{display:'grid',gap:8}} onSubmit={e=>{
@@ -86,11 +87,11 @@ export function CommercialRefunds({kind,scope,orderId,canManage}:{
       </form>}
       {records.requests.map(r=><article key={r.id} style={{border:'1px solid var(--tm-border)',borderRadius:8,padding:10,overflowWrap:'anywhere'}}>
         <strong>{money(r.amount_minor)} · {r.status}</strong>
-        <p style={{fontSize:12}}>Request: {r.merchant_refund_id} · Cashfree: {r.provider_refund_id??'Not confirmed'} · Provider status: {r.provider_status??'Not available'}</p>
+        <p style={{fontSize:12}}>Request: {r.merchant_refund_id} · {records.provider==='razorpay'?'Razorpay':'Cashfree'}: {r.provider_refund_id??'Not confirmed'} · Provider status: {r.provider_status??'Not available'}</p>
         <p style={{fontSize:12}}>Reason: {r.reason}{r.decision_reason?' · Decision: '+r.decision_reason:''}</p>
         {r.refund_arn&&<p style={{fontSize:12}}>Bank reference (ARN): {r.refund_arn}</p>}
-        {r.status==='SUCCESS'&&<p role="status">Refund confirmed by Cashfree; bank credit may take additional time.</p>}
-        {r.status==='UNCERTAIN'&&<p role="status">Submission outcome uncertain. Refresh or reconcile in the Cashfree dashboard. Do not submit a new refund.</p>}
+        {r.status==='SUCCESS'&&<p role="status">Refund confirmed by the payment provider; bank credit may take additional time.</p>}
+        {r.status==='UNCERTAIN'&&<p role="status">Submission outcome uncertain. Refresh or reconcile in the original provider dashboard. Do not submit a new refund.</p>}
         {canManage&&r.can_decide&&<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
           <button type="button" disabled={busy||!records.execution_enabled} onClick={()=>{setDecision({id:r.id,approve:true});setDecisionReason('');setShowRequest(false);}}>Approve actual refund</button>
           <button type="button" disabled={busy} onClick={()=>{setDecision({id:r.id,approve:false});setDecisionReason('');setShowRequest(false);}}>Decline request</button>
@@ -104,7 +105,7 @@ export function CommercialRefunds({kind,scope,orderId,canManage}:{
         void perform(()=>apiClient.post(base+'/'+encodeURIComponent(decision.id)+'/decide',{approve:decision.approve,reason:decisionReason.trim()}),
           'Decision recorded. Read the provider status before treating a refund as complete.');
       }}>
-        <strong>{decision.approve?'Send real refund to Cashfree':'Decline refund request'} · {money(selected.amount_minor)}</strong>
+        <strong>{decision.approve?'Send real refund to '+(records.provider==='razorpay'?'Razorpay':'Cashfree'):'Decline refund request'} · {money(selected.amount_minor)}</strong>
         <label>Decision reason<textarea required minLength={10} maxLength={500} value={decisionReason} onChange={e=>setDecisionReason(e.target.value)} disabled={busy}/></label>
         <button type="submit" disabled={busy||decisionReason.trim().length<10||(decision.approve&&!records.execution_enabled)}>
           {decision.approve?'Confirm and send actual refund':'Confirm decline'}
