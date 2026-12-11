@@ -452,28 +452,28 @@ fn provider_exceptions(
             .as_array()
             .ok_or_else(|| AppError::Conflict("Provider exception list unavailable".into()))?;
         for entry in list {
-            let (id, amount, status, order_id, payment_id, currency, deadline) =
-                if kind == "REFUND" {
-                    (
-                        &entry["cf_refund_id"],
-                        &entry["refund_amount"],
-                        &entry["refund_status"],
-                        &entry["order_id"],
-                        &entry["cf_payment_id"],
-                        &entry["refund_currency"],
-                        None,
-                    )
-                } else {
-                    (
-                        &entry["cf_dispute_id"],
-                        &entry["dispute_amount"],
-                        &entry["dispute_status"],
-                        &entry["order_details"]["order_id"],
-                        &entry["order_details"]["cf_payment_id"],
-                        &entry["dispute_amount_currency"],
-                        entry["respond_by"].as_str(),
-                    )
-                };
+            let (id, amount, status, order_id, payment_id, currency, deadline) = if kind == "REFUND"
+            {
+                (
+                    &entry["cf_refund_id"],
+                    &entry["refund_amount"],
+                    &entry["refund_status"],
+                    &entry["order_id"],
+                    &entry["cf_payment_id"],
+                    &entry["refund_currency"],
+                    None,
+                )
+            } else {
+                (
+                    &entry["cf_dispute_id"],
+                    &entry["dispute_amount"],
+                    &entry["dispute_status"],
+                    &entry["order_details"]["order_id"],
+                    &entry["order_details"]["cf_payment_id"],
+                    &entry["dispute_amount_currency"],
+                    entry["respond_by"].as_str(),
+                )
+            };
             let id = payment_ref(id)
                 .ok_or_else(|| AppError::Conflict("Provider exception ID unavailable".into()))?;
             let amount = refund_minor(amount)
@@ -486,7 +486,9 @@ fn provider_exceptions(
                         && v.len() <= 100
                         && v.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
                 })
-                .ok_or_else(|| AppError::Conflict("Provider exception status unavailable".into()))?;
+                .ok_or_else(|| {
+                    AppError::Conflict("Provider exception status unavailable".into())
+                })?;
             if order_id.as_str() != Some(gateway)
                 || payment_ref(payment_id).as_deref() != Some(payment)
                 || currency.as_str() != Some("INR")
@@ -707,7 +709,8 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
             "Previously reconciled refund has a different payment identity".into(),
         ));
     }
-    let exception_review = store_provider_exceptions(&mut tx, &gateway, &payment, &exceptions).await?;
+    let exception_review =
+        store_provider_exceptions(&mut tx, &gateway, &payment, &exceptions).await?;
     let review = exception_review
         || prior_refunds.1
         || entries
