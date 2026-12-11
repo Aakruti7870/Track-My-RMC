@@ -49,7 +49,7 @@ fn amount_matches(value: &Value, minor: i64) -> bool {
             .to_string()
             .parse::<BigDecimal>()
             .ok()
-            .is_some_and(|n| n * BigDecimal::from(100) == BigDecimal::from(minor))
+            .is_some_and(|n| n * BigDecimal::from(100) == minor)
 }
 
 fn order_matches(value: &Value, gateway: &str, minor: i64) -> bool {
