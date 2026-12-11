@@ -772,6 +772,9 @@ flags = (
     "COMMERCIAL_LIVE_REFUNDS_ENABLED",
     "COMMERCIAL_LIVE_EMAIL_ENABLED",
     "COMMERCIAL_LIVE_REMINDERS_ENABLED",
+    "RAZORPAY_LIVE_ENABLED",
+    "RAZORPAY_LIVE_RECONCILE_ENABLED",
+    "RAZORPAY_LIVE_REFUNDS_ENABLED",
 )
 fields = (
     "COMMERCIAL_LIVE_CLIENT_ID",
@@ -782,6 +785,10 @@ fields = (
     "COMMERCIAL_LIVE_TERMS_VERSION",
     "COMMERCIAL_LIVE_TERMS_URL",
     "COMMERCIAL_LIVE_REFUND_URL",
+    "COMMERCIAL_PAYMENT_PROVIDER",
+    "RAZORPAY_LIVE_KEY_ID",
+    "RAZORPAY_LIVE_KEY_SECRET",
+    "RAZORPAY_WEBHOOK_SECRET",
 )
 values = {}
 for key in flags:
@@ -794,6 +801,7 @@ for key in flags:
 # Public policy pages are first-party Expo routes. Merchant approval and
 # explicit collection flags remain required; these defaults are not consent.
 policy_defaults = {
+    "COMMERCIAL_PAYMENT_PROVIDER": "cashfree",
     "COMMERCIAL_LIVE_TERMS_VERSION": "1.0.0",
     "COMMERCIAL_LIVE_TERMS_URL": "https://trackmyrmc.com/commercial-terms",
     "COMMERCIAL_LIVE_REFUND_URL": "https://trackmyrmc.com/refund-policy",
@@ -803,9 +811,24 @@ for key in fields:
     if not isinstance(value, str) or (value and not value.isprintable()) or len(value) > 2048:
         sys.exit("Invalid commercial configuration field: " + key)
     values[key] = value
-if values["COMMERCIAL_LIVE_RECONCILE_ENABLED"] == "true":
-    if not values["COMMERCIAL_LIVE_CLIENT_ID"].strip() or len(values["COMMERCIAL_LIVE_CLIENT_SECRET"]) < 16:
-        sys.exit("Dedicated live commercial credentials required for reconciliation")
+
+provider = values["COMMERCIAL_PAYMENT_PROVIDER"]
+if provider not in ("cashfree", "razorpay"):
+    sys.exit("Commercial payment provider must be cashfree or razorpay")
+cashfree_credentials = bool(values["COMMERCIAL_LIVE_CLIENT_ID"].strip()) and len(values["COMMERCIAL_LIVE_CLIENT_SECRET"]) >= 16
+razorpay_credentials = values["RAZORPAY_LIVE_KEY_ID"].startswith("rzp_live_") and len(values["RAZORPAY_LIVE_KEY_SECRET"]) >= 16
+razorpay_reconcile = values["RAZORPAY_LIVE_RECONCILE_ENABLED"] == "true"
+if razorpay_reconcile and not razorpay_credentials:
+    sys.exit("Razorpay reconciliation requires live credentials")
+if values["COMMERCIAL_LIVE_RECONCILE_ENABLED"] == "true" and not (cashfree_credentials or (razorpay_reconcile and razorpay_credentials)):
+    sys.exit("At least one live commercial provider must be configured")
+if values["RAZORPAY_LIVE_ENABLED"] == "true":
+    if not razorpay_reconcile or not razorpay_credentials or len(values["RAZORPAY_WEBHOOK_SECRET"]) < 16:
+        sys.exit("Razorpay checkout requires live credentials, reconciliation and webhook secret")
+if values["RAZORPAY_LIVE_REFUNDS_ENABLED"] == "true":
+    if not razorpay_reconcile or values["COMMERCIAL_LIVE_REFUNDS_ENABLED"] != "true":
+        sys.exit("Razorpay refunds require commercial refund and reconciliation approval")
+
 if values["COMMERCIAL_LIVE_REFUNDS_ENABLED"] == "true" and (values["COMMERCIAL_LIVE_MERCHANT_APPROVED"] != "true" or values["COMMERCIAL_LIVE_RECONCILE_ENABLED"] != "true"):
     sys.exit("Live refunds require approved merchant and reconciliation configuration")
 if values["COMMERCIAL_LIVE_REQUIRE_ANNUAL"] == "true" and values["COMMERCIAL_LIVE_MERCHANT_APPROVED"] != "true":
@@ -813,6 +836,10 @@ if values["COMMERCIAL_LIVE_REQUIRE_ANNUAL"] == "true" and values["COMMERCIAL_LIV
 if values["COMMERCIAL_REGISTRATION_CHECKOUT_ENABLED"] == "true" and values["COMMERCIAL_LIVE_CHECKOUT_ENABLED"] != "true":
     sys.exit("Registration checkout requires approved live commercial checkout")
 if values["COMMERCIAL_LIVE_CHECKOUT_ENABLED"] == "true":
+    if provider == "cashfree" and not cashfree_credentials:
+        sys.exit("Cashfree checkout requires dedicated Cashfree credentials")
+    if provider == "razorpay" and values["RAZORPAY_LIVE_ENABLED"] != "true":
+        sys.exit("Razorpay checkout requires explicit live activation")
     for key in ("COMMERCIAL_LIVE_MERCHANT_APPROVED", "COMMERCIAL_LIVE_RECONCILE_ENABLED", "COMMERCIAL_LIVE_EMAIL_ENABLED", "COMMERCIAL_LIVE_REQUIRE_ANNUAL"):
         if values[key] != "true":
             sys.exit("Commercial checkout requires " + key)
