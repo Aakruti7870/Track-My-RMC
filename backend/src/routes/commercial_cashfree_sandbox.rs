@@ -209,13 +209,12 @@ pub async fn checkout(
     sqlx::query("SELECT pg_advisory_xact_lock(184,20261211)")
         .execute(&mut *tx)
         .await?;
-    let catalog: CommercialCatalog = sqlx::query_as(
-        "SELECT version,prices FROM commercial_catalog_versions WHERE version=$1",
-    )
-    .bind(input.catalog_version)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::Conflict("Unknown catalog version; refresh pricing".into()))?;
+    let catalog: CommercialCatalog =
+        sqlx::query_as("SELECT version,prices FROM commercial_catalog_versions WHERE version=$1")
+            .bind(input.catalog_version)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::Conflict("Unknown catalog version; refresh pricing".into()))?;
     let current_version: i64 =
         sqlx::query_scalar("SELECT MAX(version) FROM commercial_catalog_versions")
             .fetch_one(&mut *tx)
