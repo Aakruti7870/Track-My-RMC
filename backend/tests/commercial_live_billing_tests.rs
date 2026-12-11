@@ -219,3 +219,31 @@ async fn live_promotion_preserves_paid_days_and_cycle_identity(db: PgPool) {
     .unwrap();
     assert_eq!(count, 0);
 }
+
+#[sqlx::test]
+async fn staff_cannot_create_live_commercial_orders(db: PgPool) {
+    let (owner, plant) = fixture(&db, "LIVE-OWNER-GUARD").await;
+    let staff: Uuid = sqlx::query_scalar(
+        "INSERT INTO users(phone,email,full_name,role,hashed_password,is_active,work_email_verified_at)
+         VALUES($1,'guard-staff@example.invalid','Fixture Staff','accountant','test-only',TRUE,NOW()) RETURNING id",
+    )
+    .bind(format!("91{}", &Uuid::new_v4().as_u128().to_string()[..10]))
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO plant_staff(plant_id,user_id,role,is_active,employment_status)
+         VALUES($1,$2,'accountant',TRUE,'ACTIVE')",
+    )
+    .bind(plant)
+    .bind(staff)
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(reserve(&db, staff, plant, "ESSENTIAL_1M", "staff", 999900)
+        .await
+        .is_err());
+    assert!(reserve(&db, owner, plant, "ESSENTIAL_1M", "owner", 999900)
+        .await
+        .is_ok());
+}
