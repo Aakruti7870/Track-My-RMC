@@ -5,6 +5,7 @@ import { useGet } from "@/src/hooks/useApi";
 import { AppText } from "@/src/components/ui/AppText";
 import { Button } from "@/src/components/ui/Button";
 import { Card } from "@/src/components/ui/Card";
+import { CommercialSandboxCheckout } from "@/src/components/CommercialSandboxCheckout";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { spacing } from "@/src/theme/tokens";
 
@@ -95,6 +96,7 @@ export function PlantSubscriptionStatus({ plantId }: { plantId?: string }) {
             Promotion: {plant.promotion.status} · {plant.promotion.radius_km} km
             {plant.promotion.ends_at ? " · Ends " + indianDate(plant.promotion.ends_at) : ""}
           </AppText> : null}
+          <CommercialSandboxCheckout plantId={plant.plant_id} />
         </View>;
       })}
   </Card>;
