@@ -11,11 +11,11 @@ import { spacing } from "@/src/theme/tokens";
 
 const BASE = "/payments/cashfree/commercial-sandbox";
 type Package = { sku: string; name: string; amount_minor: number };
-type Order = { id: string; sku: string; request_key: string; status: string; amount_minor: number };
+type Order = { id: string; sku: string; request_key: string; status: string; amount_minor: number; catalog_version: number };
 type Receipt = { id: string; sku: string; amount_minor: number; receipt_number: string; email_status: string };
 type Cycle = { cycle_number: number; used_days: number[]; available_days: number[] };
 type TestPeriod = { sku: string; starts_at: string; ends_at: string; status: string; cycle_number: number | null; promotion_days: number | null; multi_role_accounts: number };
-type Context = { environment: string; terms_version: string; terms_text: string; plant_id: string; packages: Package[];
+type Context = { environment: string; catalog_version: number; terms_version: string; terms_text: string; plant_id: string; packages: Package[];
   pending: Order | null; other_pending: boolean; recent: Receipt[]; test_cycle: Cycle; test_periods: TestPeriod[] };
 type Created = { id: string; environment: string; payment_session_id: string; amount_minor: number };
 type Result = { status: string; environment: string; receipt_number: string | null; email_status: string | null; entitlement_activated: boolean };
@@ -58,7 +58,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
   const [notice, setNotice] = useState("");
   const [result, setResult] = useState<Result | null>(null);
   const inFlight = useRef(false);
-  const retryKey = useRef<{ sku: string; key: string } | null>(null);
+  const retryKey = useRef<{ sku: string; key: string; version: number; amount: number } | null>(null);
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => { setAccepted(false); }, [data?.terms_version, data?.pending?.id]);
@@ -68,7 +68,9 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
     context.test_cycle.available_days.includes(Number(p.sku.replace("PROMOTION_", "").replace("D", "")));
   const selected = context.packages.find(p => p.sku === (context.pending?.sku || retryKey.current?.sku || sku)) ||
     context.packages.find(eligible);
-  const canPurchase = !!selected && (eligible(selected) || !!context.pending);
+  const quoteVersion = context.pending?.catalog_version ?? retryKey.current?.version ?? context.catalog_version;
+  const quoteAmount = context.pending?.amount_minor ?? retryKey.current?.amount ?? selected?.amount_minor;
+  const canPurchase = !!selected && (eligible(selected) || !!context.pending) && quoteAmount !== undefined;
   const reconcile = async (id: string) => {
     const verified = await apiPost<Result>(BASE + "/orders/" + encodeURIComponent(id) + "/reconcile", token);
     if (verified.environment !== "sandbox" || verified.entitlement_activated) throw new Error("Unexpected payment response");
@@ -79,7 +81,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
     }
   };
   const run = async (reconcileOnly = false) => {
-    if (inFlight.current || context.other_pending || !selected || (!reconcileOnly && (!accepted || !canPurchase))) return;
+    if (inFlight.current || context.other_pending || !selected || quoteAmount === undefined || (!reconcileOnly && (!accepted || !canPurchase))) return;
     inFlight.current = true;
     setBusy(true);
     setNotice("");
@@ -88,12 +90,12 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
       else {
         // Retain the same request key if provider creation times out.
         const key = context.pending?.request_key || retryKey.current?.key || window.crypto.randomUUID();
-        retryKey.current = { sku: selected.sku, key };
+        retryKey.current = { sku: selected.sku, key, version: quoteVersion, amount: quoteAmount };
         const created = await apiPost<Created>(BASE + "/checkout", token, {
           plant_id: plantId, sku: selected.sku, idempotency_key: key,
-          terms_version: context.terms_version, accepted: true
+          terms_version: context.terms_version, catalog_version: quoteVersion, accepted: true
         });
-        if (created.environment !== "sandbox" || created.amount_minor !== selected.amount_minor || !created.payment_session_id) {
+        if (created.environment !== "sandbox" || created.amount_minor !== quoteAmount || !created.payment_session_id) {
           throw new Error("Unexpected checkout response");
         }
         if (!active.current) return;
@@ -135,8 +137,8 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
     </Pressable>)}
     {selected ? <View style={{ gap: spacing.xs }}>
       <AppText variant="label">Test payable amount · INR</AppText>
-      <AppText variant="title">{money(selected.amount_minor)}</AppText>
-      <AppText variant="caption">No GST collected in this sandbox test.</AppText>
+      <AppText variant="title">{money(quoteAmount ?? selected.amount_minor)}</AppText>
+      <AppText variant="caption">Price version {quoteVersion} · No GST collected in this sandbox test.</AppText>
     </View> : null}
     <AppText variant="bodyMuted">{context.terms_text}</AppText>
     <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: accepted, disabled: busy }}
