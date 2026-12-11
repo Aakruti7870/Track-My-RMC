@@ -11,6 +11,7 @@ mod bulk_onboarding;
 pub mod business_routes;
 pub mod cashfree_rmc_prepaid;
 pub mod cashfree_sandbox;
+pub mod commercial_cashfree_sandbox;
 pub mod concrete_transit_ai;
 pub mod control_center_routes;
 pub mod customer_order_drafts;
@@ -1285,6 +1286,18 @@ pub fn build_app_router(state: AppState) -> Router {
             post(plant_promotions::admin_set_status),
         )
         // --- Plant Subscriptions & Commercial Plans ---
+        .route(
+            "/api/payments/cashfree/commercial-sandbox/checkout",
+            post(commercial_cashfree_sandbox::checkout),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-sandbox/orders/:id/reconcile",
+            post(commercial_cashfree_sandbox::status),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-sandbox/webhook",
+            post(commercial_cashfree_sandbox::webhook),
+        )
         .route(
             "/api/plant-plans/launch-catalog",
             get(plant_plans_routes::get_launch_catalog),
