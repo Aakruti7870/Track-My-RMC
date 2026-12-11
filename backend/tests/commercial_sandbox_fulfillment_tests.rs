@@ -164,13 +164,17 @@ async fn sandbox_payment_fulfillment_is_isolated_and_atomic(db: PgPool) {
     .await
     .unwrap();
     assert_eq!(live, (0, 0, 0));
-    assert!(sqlx::query("UPDATE commercial_catalog_versions SET prices=ARRAY[1]::bigint[] WHERE version=1")
-        .execute(&db)
-        .await
-        .is_err());
-    assert!(sqlx::query("UPDATE commercial_cashfree_sandbox_orders SET catalog_version=2 WHERE id=$1")
-        .bind(annual)
-        .execute(&db)
-        .await
-        .is_err());
+    assert!(sqlx::query(
+        "UPDATE commercial_catalog_versions SET prices=ARRAY[1]::bigint[] WHERE version=1"
+    )
+    .execute(&db)
+    .await
+    .is_err());
+    assert!(sqlx::query(
+        "UPDATE commercial_cashfree_sandbox_orders SET catalog_version=2 WHERE id=$1"
+    )
+    .bind(annual)
+    .execute(&db)
+    .await
+    .is_err());
 }
