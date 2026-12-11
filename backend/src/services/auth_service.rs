@@ -329,8 +329,11 @@ pub async fn verify_email_otp(
         // work emails smoothly to Plant Owner onboarding without ever exposing
         // registration status prior to OTP verification.
         let registration_session =
-            crate::routes::plant_owner_registration::verified_registration_session(state, &destination)
-                .await?;
+            crate::routes::plant_owner_registration::verified_registration_session(
+                state,
+                &destination,
+            )
+            .await?;
         return Ok(StaffMfaChallengeResponse {
             status: "ONBOARDING_REQUIRED",
             challenge_token: String::new(),
