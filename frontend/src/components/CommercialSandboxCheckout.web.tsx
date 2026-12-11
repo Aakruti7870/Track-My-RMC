@@ -61,7 +61,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
   const retryKey = useRef<{ sku: string; key: string; version: number; amount: number } | null>(null);
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-  useEffect(() => { setAccepted(false); }, [data?.terms_version, data?.pending?.id]);
+  useEffect(() => { setAccepted(false); }, [data?.terms_version, data?.catalog_version, data?.pending?.id]);
   if (!data || data.environment !== "sandbox" || data.plant_id !== plantId) return null;
   const context = data;
   const eligible = (p: Package) => !p.sku.startsWith("PROMOTION_") ||
