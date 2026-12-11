@@ -54,7 +54,7 @@ try {
       if(path.endsWith('/auth/me'))return reply({permissions:sessionPermissions});
       if(path==='/api/control-center/capabilities')return reply({permissions:sessionPermissions});
       if(path==='/api/plant-plans/launch-catalog'&&route.request().method()==='GET'){
-        if(catalogReadFails){catalogReadFails=false;return route.fulfill({status:503,json:{message:'Synthetic catalog unavailable'}});}
+        if(catalogReadFails)return route.fulfill({status:503,json:{message:'Synthetic catalog unavailable'}});
         const items=catalogSkus.map((sku,i)=>({sku,amount_minor:catalogPrices[i]}));
         return reply({catalog_version:catalogVersion,checkout_available:false,plans:items.slice(0,4),promotions:items.slice(4)});
       }
@@ -291,6 +291,7 @@ try {
     const catalog=page.getByRole('region',{name:'Commercial plan pricing'});
     await catalog.getByText('Could not load commercial catalog. Refresh before editing.').waitFor();
     assert.equal(await catalog.getByRole('button',{name:'Publish price version'}).count(),0,'Unavailable catalog cannot be published');
+    catalogReadFails=false;
     await catalog.getByRole('button',{name:'Refresh pricing'}).click();
     await catalog.getByText('Catalog version 1',{exact:true}).waitFor();
     const promotionPrice=catalog.getByLabel('Promotion · 30 days (INR)',{exact:true});
