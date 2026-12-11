@@ -101,6 +101,17 @@ function Checkout({plantId,token}:{plantId:string;token:string}) {
     }catch(error){if(active.current)setNotice(apiErrorDetail(error,"Test checkout unavailable. Resume the same order."));}
     finally{inFlight.current=false;if(active.current){setBusy(false);setAccepted(false);void refetch();}}
   };
+  const recover=async()=>{
+    if(inFlight.current||!context.pending)return;
+    inFlight.current=true;setBusy(true);
+    try{
+      const result=await apiPost<Omit<Result,"success">>(BASE+"/orders/"+encodeURIComponent(context.pending.id)+"/reconcile",token);
+      if(result.id!==context.pending.id||result.environment!=="test"||result.entitlement_activated)throw new Error("Unexpected test recovery result");
+      if(result.status==="VERIFIED"){retry.current=null;pendingProof.current=null;if(active.current)setNotice("Test payment independently confirmed by Razorpay. No live entitlement activated.");}
+      else if(active.current)setNotice("Test payment not yet captured. Resume the same order.");
+    }catch(error){if(active.current)setNotice(apiErrorDetail(error,"Provider recovery unavailable. Do not create a duplicate order."));}
+    finally{inFlight.current=false;if(active.current){setBusy(false);void refetch();}}
+  };
   const retryVerification=async()=>{
     if(inFlight.current||!pendingProof.current)return;
     inFlight.current=true;setBusy(true);
