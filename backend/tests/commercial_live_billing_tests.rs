@@ -372,3 +372,71 @@ async fn refund_instruction_requires_verified_payment_and_dual_control(db: PgPoo
             .unwrap();
     assert_eq!(invoice, 1);
 }
+
+#[sqlx::test]
+async fn razorpay_test_ledger_cannot_change_live_entitlements(db: PgPool) {
+    let (owner, plant) = fixture(&db, "RAZORPAY-TEST").await;
+    let id = Uuid::new_v4();
+    let request = Uuid::new_v4();
+    let insert = "INSERT INTO commercial_razorpay_test_orders
+        (id,plant_id,payer_id,request_key,catalog_version,sku,amount_minor,receipt)
+        VALUES($1,$2,$3,$4,1,'ESSENTIAL_1M',$5,$6)";
+    let wrong = sqlx::query(insert)
+        .bind(id)
+        .bind(plant)
+        .bind(owner)
+        .bind(request)
+        .bind(100_i64)
+        .bind(format!("rzpt_{}", id.simple()))
+        .execute(&db)
+        .await;
+    assert!(wrong.is_err());
+    sqlx::query(insert)
+        .bind(id)
+        .bind(plant)
+        .bind(owner)
+        .bind(request)
+        .bind(999900_i64)
+        .bind(format!("rzpt_{}", id.simple()))
+        .execute(&db)
+        .await
+        .unwrap();
+    let duplicate = Uuid::new_v4();
+    assert!(sqlx::query(insert)
+        .bind(duplicate)
+        .bind(plant)
+        .bind(owner)
+        .bind(Uuid::new_v4())
+        .bind(999900_i64)
+        .bind(format!("rzpt_{}", duplicate.simple()))
+        .execute(&db)
+        .await
+        .is_err());
+    sqlx::query("UPDATE commercial_razorpay_test_orders SET status='PENDING',
+        provider_order_id='order_Fixture' WHERE id=$1")
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE commercial_razorpay_test_orders SET status='VERIFIED',
+        provider_payment_id='pay_Fixture',verified_at=NOW() WHERE id=$1")
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let changed = sqlx::query("UPDATE commercial_razorpay_test_orders SET amount_minor=100 WHERE id=$1")
+        .bind(id)
+        .execute(&db)
+        .await;
+    assert!(changed.is_err());
+    let live: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM commercial_live_orders WHERE plant_id=$1),
+                (SELECT count(*) FROM commercial_live_entitlements WHERE plant_id=$1),
+                (SELECT count(*) FROM commercial_live_invoices i JOIN commercial_live_orders o ON o.id=i.order_id WHERE o.plant_id=$1)",
+    )
+    .bind(plant)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(live, (0, 0, 0));
+}
