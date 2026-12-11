@@ -11,6 +11,7 @@ import { apiPublicGet, apiPublicPost } from "@/src/api/client";
 import { consumePendingOnboardingEmail } from "@/src/auth/onboardingEmailStore";
 import { AppText } from "@/src/components/ui/AppText";
 import { Button } from "@/src/components/ui/Button";
+import { PlantPlanInformation } from "@/src/components/PlantPlanInformation";
 import { Input } from "@/src/components/ui/Input";
 import { useToast } from "@/src/components/ui/Toast";
 import { useTheme } from "@/src/theme/ThemeProvider";
@@ -268,6 +269,7 @@ export default function PlantOnboarding() {
           <AppText variant="body">2. The TrackMyRMC team contacts you if more information is needed.</AppText>
           <AppText variant="body">3. Account access is enabled only after approval.</AppText>
         </View>
+        {compactRegistration ? <PlantPlanInformation /> : null}
         <Button label="Back to Login" onPress={() => router.replace("/login")} />
       </ScrollView>
     );
