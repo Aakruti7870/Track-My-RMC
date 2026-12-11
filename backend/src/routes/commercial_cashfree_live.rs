@@ -705,6 +705,73 @@ pub async fn admin_review(
     Ok((crate::auth::NO_STORE, Json(json!({"orders":orders}))))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReconcileReview {
+    reason: String,
+}
+
+/// A privileged administrator can request another independent provider check.
+/// This cannot create a payment, request a refund, or force a paid status.
+pub async fn admin_reconcile(
+    State(state): State<AppState>,
+    admin: crate::auth::control_center::WebAdmin,
+    headers: HeaderMap,
+    Path((plant, id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<ReconcileReview>,
+) -> Result<impl IntoResponse, AppError> {
+    admin.require("plant.view")?;
+    admin.require("payment.view")?;
+    admin.require("plant_owners.manage")?;
+    super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    let reason = input.reason.trim();
+    if !(10..=500).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err(AppError::BadRequest(
+            "Enter a reconciliation reason of 10–500 printable characters".into(),
+        ));
+    }
+    let keys = live_keys(&state)?;
+    let mut tx = state.db.begin().await?;
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM commercial_live_orders WHERE plant_id=$1 AND id=$2",
+    )
+    .bind(plant)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if existing.is_none() {
+        return Err(AppError::NotFound("Commercial order not found".into()));
+    }
+    // A short durable lease prevents repeat provider calls across replicas.
+    let changed = sqlx::query(
+        "UPDATE commercial_live_orders SET next_reconcile_at=clock_timestamp()+INTERVAL '2 minutes'
+         WHERE id=$1 AND plant_id=$2
+         AND NOT EXISTS(SELECT 1 FROM audit_logs WHERE action='commercial.admin.reconcile'
+             AND resource_id=$1::text AND created_at>clock_timestamp()-INTERVAL '30 seconds')",
+    )
+    .bind(id)
+    .bind(plant)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "A reconciliation was recently requested. Refresh the records.".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+         VALUES($1,'commercial.admin.reconcile','commercial_order',$2,$3)",
+    )
+    .bind(admin.user_id)
+    .bind(id.to_string())
+    .bind(json!({"plant_id":plant,"reason":reason}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    reconcile(&state, id, &keys).await?;
+    Ok((crate::auth::NO_STORE, Json(json!({"success":true}))))
+}
+
 pub async fn webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
