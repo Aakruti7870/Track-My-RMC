@@ -72,7 +72,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         && std::env::var("COMMERCIAL_LIVE_REQUIRE_ANNUAL").as_deref() == Ok("true")
     {
         if std::env::var("COMMERCIAL_LIVE_MERCHANT_APPROVED").as_deref() != Ok("true") {
-            return Err("Annual-only launch requires approved commercial merchant configuration".into());
+            return Err(
+                "Annual-only launch requires approved commercial merchant configuration".into(),
+            );
         }
         sqlx::query(
             "UPDATE commercial_access_policy SET annual_required=TRUE,activated_at=clock_timestamp()
