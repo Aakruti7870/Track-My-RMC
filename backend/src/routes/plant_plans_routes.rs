@@ -331,6 +331,7 @@ pub async fn get_lifecycle(
     let role = auth_user.role.as_str();
     if role == "driver"
         || (!matches!(role, "owner" | "plant_owner")
+            && role != "admin"
             && !super::staff_lifecycle::ROLES.contains(&role))
     {
         return Err(AppError::Forbidden("Plant billing is for owners and active plant staff".into()));
