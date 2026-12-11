@@ -402,3 +402,31 @@ pub async fn get_lifecycle(
         "support_email": "support@trackmyrmc.com"
     }))))
 }
+
+
+/// Proposed launch price display, not an authorization to collect money.
+/// Prices in integer paise; no free commercial SKU or reviewer exemption here.
+/// Replace with a versioned admin-approved price catalog before enabling checkout.
+pub async fn get_launch_catalog() -> impl IntoResponse {
+    (
+        crate::auth::NO_STORE,
+        Json(json!({
+            "currency": "INR",
+            "checkout_available": false,
+            "price_basis": "PER_PLANT_PREPAID",
+            "tax_policy": "ADDITIONAL_WHERE_APPLICABLE",
+            "plans": [
+                {"sku":"STARTER_15D","name":"Starter Pass","duration":"15 days","days":15,"months":0,"amount_minor":199900,"multi_role_accounts":0},
+                {"sku":"ESSENTIAL_1M","name":"Essential Monthly","duration":"1 month","days":0,"months":1,"amount_minor":349900,"multi_role_accounts":0},
+                {"sku":"PROFESSIONAL_3M","name":"Professional Quarterly","duration":"3 months","days":0,"months":3,"amount_minor":899900,"multi_role_accounts":0},
+                {"sku":"BUSINESS_6M","name":"Business Plus","duration":"6 months","days":0,"months":6,"amount_minor":1599900,"multi_role_accounts":0},
+                {"sku":"ENTERPRISE_12M","name":"Enterprise 360 Annual","duration":"12 months","days":0,"months":12,"amount_minor":2499900,"multi_role_accounts":3}
+            ],
+            "promotions": [
+                {"sku":"PROMOTION_7D","days":7,"amount_minor":49900},
+                {"sku":"PROMOTION_15D","days":15,"amount_minor":89900},
+                {"sku":"PROMOTION_30D","days":30,"amount_minor":149900}
+            ]
+        })),
+    )
+}
