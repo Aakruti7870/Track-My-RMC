@@ -1,5 +1,5 @@
 import React from "react";
-import { View } from "react-native";
+import { AppState, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { useGet } from "@/src/hooks/useApi";
 import { AppText } from "@/src/components/ui/AppText";
@@ -44,10 +44,15 @@ export function PlantSubscriptionStatus({ plantId }: { plantId?: string }) {
   const { data, error, loading, refetch } = useGet<LifecycleResponse>("/plant-plans/lifecycle");
   useFocusEffect(React.useCallback(() => {
     void refetch();
-    const refreshTimer = setInterval(() => { void refetch(); }, 60_000);
-    return () => clearInterval(refreshTimer);
+    const refreshTimer = setInterval(() => {
+      if (AppState.currentState === "active") void refetch();
+    }, 60_000);
+    const resume = AppState.addEventListener("change", state => {
+      if (state === "active") void refetch();
+    });
+    return () => { clearInterval(refreshTimer); resume.remove(); };
   }, [refetch]));
-  const plants = data?.plants.filter(p => !plantId || p.plant_id === plantId) ?? [];
+  const plants = data?.plants?.filter(p => !plantId || p.plant_id === plantId) ?? [];
   if (!error && !loading && plants.length === 0) return null;
   return <Card style={{ gap: spacing.sm }}>
     <AppText variant="heading">Plant subscription</AppText>
@@ -67,7 +72,7 @@ export function PlantSubscriptionStatus({ plantId }: { plantId?: string }) {
               {plan.days_remaining} {plan.days_remaining === 1 ? "day" : "days"} remaining
             </AppText> : null}
             <AppText variant="caption">{plan.status === "SCHEDULED" ? "Starts " + indianDate(plan.starts_at) + " · Ends " : "Ends "}{indianDate(plan.ends_at)}</AppText>
-            {plan.status === "EXPIRED" ? <AppText variant="bodyMuted">Your plant and subscription history remain registered. No new registration is required.</AppText> : null}
+            {plan.status === "EXPIRED" ? <AppText variant="bodyMuted">Your plant and subscription history remain registered. Online renewal is not available yet.</AppText> : null}
           </> : <AppText variant="bodyMuted">No recorded subscription for this plant.</AppText>}
           {plant.promotion ? <AppText variant="caption">
             Promotion: {plant.promotion.status} · {plant.promotion.radius_km} km
