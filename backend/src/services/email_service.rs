@@ -91,26 +91,46 @@ impl EmailService {
         order_id: uuid::Uuid,
         text: &str,
     ) -> Result<String, &'static str> {
-        self.validate_config().map_err(|_| "provider_not_configured")?;
+        self.validate_config()
+            .map_err(|_| "provider_not_configured")?;
         let api_key = self.api_key.as_deref().ok_or("provider_not_configured")?;
-        let response = self.client.post(RESEND_EMAIL_URL)
+        let response = self
+            .client
+            .post(RESEND_EMAIL_URL)
             .bearer_auth(api_key)
-            .header("Idempotency-Key", format!("commercial-sandbox-receipt/{order_id}"))
+            .header(
+                "Idempotency-Key",
+                format!("commercial-sandbox-receipt/{order_id}"),
+            )
             .json(&json!({
                 "from": self.from_address,
                 "to": [recipient],
                 "subject": "[SANDBOX] TrackMyRMC test payment receipt",
                 "text": text
             }))
-            .send().await.map_err(|_| "provider_outcome_unknown")?;
+            .send()
+            .await
+            .map_err(|_| "provider_outcome_unknown")?;
         if !response.status().is_success() {
-            return Err(if response.status().is_server_error() || matches!(response.status().as_u16(), 409 | 429) {
-                "provider_retryable"
-            } else { "provider_rejected" });
+            return Err(
+                if response.status().is_server_error()
+                    || matches!(response.status().as_u16(), 409 | 429)
+                {
+                    "provider_retryable"
+                } else {
+                    "provider_rejected"
+                },
+            );
         }
-        let receipt: serde_json::Value = response.json().await.map_err(|_| "provider_outcome_unknown")?;
-        receipt["id"].as_str().and_then(|id| id.parse::<uuid::Uuid>().ok())
-            .map(|id| id.to_string()).ok_or("provider_outcome_unknown")
+        let receipt: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|_| "provider_outcome_unknown")?;
+        receipt["id"]
+            .as_str()
+            .and_then(|id| id.parse::<uuid::Uuid>().ok())
+            .map(|id| id.to_string())
+            .ok_or("provider_outcome_unknown")
     }
 
     /// Send staff/owner/Central Admin OTP without changing challenge, expiry,
