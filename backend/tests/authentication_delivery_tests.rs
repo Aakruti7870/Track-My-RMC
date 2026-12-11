@@ -3477,9 +3477,14 @@ async fn pending_owner_registration_requires_verified_email_and_never_grants_log
     let app = build_app_router(state);
     let status_path = "/api/plant-owner-registration/verified-status";
     assert_eq!(
-        call(&app, status_path, Some(json!({"token":"not-a-session"})), None)
-            .await
-            .0,
+        call(
+            &app,
+            status_path,
+            Some(json!({"token":"not-a-session"})),
+            None
+        )
+        .await
+        .0,
         StatusCode::UNAUTHORIZED
     );
     let (status, response) = call(
