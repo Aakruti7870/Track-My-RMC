@@ -1111,6 +1111,10 @@ pub fn build_app_router(state: AppState) -> Router {
         )
         // Five-field contact registration does not approve a plant or account.
         .route(
+            "/api/plant-owner-registration/verified-status",
+            post(plant_owner_registration::verified_status),
+        )
+        .route(
             "/api/plant-owner-registration/requests",
             post(plant_owner_registration::submit),
         )
