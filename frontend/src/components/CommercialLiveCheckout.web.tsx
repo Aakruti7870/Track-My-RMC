@@ -17,7 +17,7 @@ type Quote = { sku: string; key: string; version: number; amount: number; terms:
 type Provider = "cashfree" | "razorpay";
 type Order = { provider?: Provider; id: string; sku: string; request_key: string; status: string; amount_minor: number; catalog_version: number; terms_version: string; terms_url: string; refund_url: string };
 type Refund = { id: string; amount_minor: number; status: string };
-type History = { id: string; sku: string; amount_minor: number; status: string; invoice_number: string | null; email_status: string | null; refund_review: boolean; refunds: Refund[] };
+type History = { provider?: Provider; id: string; sku: string; amount_minor: number; status: string; invoice_number: string | null; email_status: string | null; refund_review: boolean; refunds: Refund[] };
 type Context = { provider?: Provider; can_purchase: boolean; environment: string; plant_id: string; seller: string; seller_address: string; terms_version: string; terms_url: string; refund_url: string; catalog_version: number;
   packages: Package[]; pending: Order | null; other_pending: boolean; promotion_cycle: { cycle_number: number; used_days: number[] }; tax_minor: number; tax_mode: string };
 type Created = RazorpayLiveOrder | { provider?: "cashfree"; id: string; environment: string; payment_session_id: string; amount_minor: number };
@@ -198,7 +198,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
     {result?.invoice_number?<Button label={"Download "+result.invoice_number} variant="outline" disabled={busy} onPress={()=>{void download(result.id);}}/>:null}
     {orders.map(order=><View key={order.id} style={{gap:spacing.xs,borderTopWidth:1,borderColor:colors.border,paddingTop:spacing.sm}}>
       <AppText variant="label">{order.sku} · {money(order.amount_minor)}</AppText>
-      <AppText variant="caption">{order.status} · Email: {order.email_status??"Not queued"}{order.refund_review?" · Financial review":""}</AppText>
+      <AppText variant="caption">{order.status} · {order.provider==="razorpay"?"Razorpay":"Cashfree"} · Email: {order.email_status??"Not queued"}{order.refund_review?" · Financial review":""}</AppText>
       {order.refunds.map(refund=><AppText key={refund.id} variant="caption">Refund · {money(refund.amount_minor)} · {refund.status}</AppText>)}
       {order.invoice_number?<Button label={"Download "+order.invoice_number} variant="outline" disabled={busy} onPress={()=>{void download(order.id);}}/>:null}
       {order.status!=="VERIFIED"?<Button label="Check payment" variant="ghost" disabled={busy} onPress={()=>{void run(order.id);}}/>:null}
