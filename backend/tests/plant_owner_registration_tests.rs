@@ -240,9 +240,17 @@ async fn commercial_catalog_contains_only_paid_plans_and_annual_multi_role(db: P
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["checkout_available"], false);
     let plans = body["plans"].as_array().unwrap();
-    assert_eq!(plans.len(), 5);
+    assert_eq!(plans.len(), 4);
     let prices: Vec<i64> = plans.iter().map(|p| p["amount_minor"].as_i64().unwrap()).collect();
-    assert_eq!(prices, vec![199900, 349900, 899900, 1599900, 2499900]);
+    assert_eq!(prices, vec![999900, 2599900, 4499900, 7999900]);
+    let expected = [(1_i64, 0_i64, 0_i64), (3, 399800, 13), (6, 1499500, 24), (12, 3998900, 33)];
+    for (plan, (months, savings, percent)) in plans.iter().zip(expected) {
+        assert_eq!(plan["months"], months);
+        assert_eq!(plan["days"], 0);
+        assert_eq!(plan["monthly_reference_minor"], 999900 * months);
+        assert_eq!(plan["savings_minor"], savings);
+        assert_eq!(plan["savings_percent"], percent);
+    }
     for plan in plans {
         assert_eq!(plan["multi_role_accounts"], if plan["sku"] == "ENTERPRISE_12M" { 3 } else { 0 });
     }
