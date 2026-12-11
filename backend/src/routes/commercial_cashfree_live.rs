@@ -655,6 +655,16 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
             return Ok(());
         };
         razorpay::assert_session(&gateway, &session).await?;
+        if let Some(prior) = payment.as_deref() {
+            let evidence = get(keys, &gateway, "/payments").await?;
+            let rows = evidence.as_array().ok_or_else(|| AppError::Conflict("Payment evidence unavailable".into()))?;
+            if rows.len() != 1 || payment_ref(&rows[0]["cf_payment_id"]).as_deref() != Some(prior)
+                || rows[0]["order_id"].as_str() != Some(gateway.as_str())
+                || rows[0]["payment_currency"].as_str() != Some("INR")
+                || !amount_matches(&rows[0]["payment_amount"], minor) {
+                return Err(AppError::Conflict("Verified Razorpay payment identity changed".into()));
+            }
+        }
     }
     if payment.is_none() {
         let order = get(keys, &gateway, "").await?;
@@ -881,6 +891,7 @@ pub async fn history(
 ) -> Result<impl IntoResponse, AppError> {
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',o.id,'sku',o.sku,'status',o.status,
+            'provider',CASE WHEN o.gateway_order_id ~ '^rz[lr]_[0-9a-f]{32}$' THEN 'razorpay' ELSE 'cashfree' END,
             'amount_minor',o.amount_minor,'invoice_number',i.invoice_number,
             'email_status',m.state,'refund_review',(COALESCE(e.refund_review,FALSE) OR EXISTS(SELECT 1 FROM commercial_live_refunds r WHERE r.order_id=o.id AND r.status IN ('SUCCESS','PENDING','ONHOLD','REVIEW'))),
             'refunds',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',provider_refund_id,
@@ -931,6 +942,7 @@ pub async fn admin_review(
     super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
     let orders: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',o.id,'status',o.status,'sku',o.sku,'amount_minor',o.amount_minor,
+            'provider',CASE WHEN o.gateway_order_id ~ '^rz[lr]_[0-9a-f]{32}$' THEN 'razorpay' ELSE 'cashfree' END,
             'created_at',o.created_at,'verified_at',o.verified_at,'invoice_number',i.invoice_number,
             'refund_review',(COALESCE(e.refund_review,FALSE) OR EXISTS(SELECT 1 FROM commercial_live_refunds r WHERE r.order_id=o.id AND r.status IN ('SUCCESS','PENDING','ONHOLD','REVIEW'))),'email_status',m.state,
             'refunds',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',provider_refund_id,
@@ -946,6 +958,7 @@ pub async fn admin_review(
     .await?;
     let registrations: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',o.id,'request_number',r.request_number,'sku',o.sku,
+         'provider',CASE WHEN o.gateway_order_id ~ '^rzr_[0-9a-f]{32}$' THEN 'razorpay' ELSE 'cashfree' END,
          'amount_minor',o.amount_minor,'status',o.status,'verified_at',o.verified_at)
          FROM commercial_registration_orders o JOIN plant_owner_registration_requests r ON r.id=o.registration_id
          JOIN rmc_plants p ON p.id=$1 JOIN users u ON u.id=p.owner_id
