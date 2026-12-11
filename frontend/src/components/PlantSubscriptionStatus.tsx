@@ -7,6 +7,7 @@ import { Button } from "@/src/components/ui/Button";
 import { Card } from "@/src/components/ui/Card";
 import { CommercialSandboxCheckout } from "@/src/components/CommercialSandboxCheckout";
 import { CommercialLiveCheckout } from "@/src/components/CommercialLiveCheckout";
+import { CommercialRazorpayCheckout } from "@/src/components/CommercialRazorpayCheckout";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { spacing } from "@/src/theme/tokens";
 
@@ -99,6 +100,7 @@ export function PlantSubscriptionStatus({ plantId }: { plantId?: string }) {
           </AppText> : null}
           <CommercialSandboxCheckout plantId={plant.plant_id} />
           <CommercialLiveCheckout plantId={plant.plant_id} />
+          <CommercialRazorpayCheckout plantId={plant.plant_id} />
         </View>;
       })}
   </Card>;
