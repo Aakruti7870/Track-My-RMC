@@ -1316,6 +1316,10 @@ pub fn build_app_router(state: AppState) -> Router {
             get(commercial_cashfree_live::admin_review),
         )
         .route(
+            "/api/control-center/plants/:plant_id/commercial-payments/:id/reconcile",
+            post(commercial_cashfree_live::admin_reconcile),
+        )
+        .route(
             "/api/payments/cashfree/commercial-live/webhook",
             post(commercial_cashfree_live::webhook),
         )
