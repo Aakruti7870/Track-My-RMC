@@ -66,6 +66,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         })?;
 
+    // Annual-only adaptive access is an explicit, persistent commercial launch
+    // decision. Turning off checkout afterwards does not restore unpaid access.
+    if config.environment.eq_ignore_ascii_case("production")
+        && std::env::var("COMMERCIAL_LIVE_REQUIRE_ANNUAL").as_deref() == Ok("true")
+    {
+        if std::env::var("COMMERCIAL_LIVE_MERCHANT_APPROVED").as_deref() != Ok("true") {
+            return Err("Annual-only launch requires approved commercial merchant configuration".into());
+        }
+        sqlx::query(
+            "UPDATE commercial_access_policy SET annual_required=TRUE,activated_at=clock_timestamp()
+             WHERE singleton AND NOT annual_required",
+        )
+        .execute(&pool)
+        .await?;
+    }
+
     let state = AppState::new(pool, config.clone());
 
     // Internal-only reminder; disabled until explicitly configured for rollout.
