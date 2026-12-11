@@ -408,6 +408,28 @@ pub async fn get_lifecycle(
 /// Prices in integer paise; no free commercial SKU or reviewer exemption here.
 /// Replace with a versioned admin-approved price catalog before enabling checkout.
 pub async fn get_launch_catalog() -> impl IntoResponse {
+    const MONTHLY_MINOR: i64 = 999900;
+    let plans: Vec<_> = [
+        ("ESSENTIAL_1M", "Essential Monthly", "1 month", 1_i64, MONTHLY_MINOR, 0),
+        ("PROFESSIONAL_3M", "Professional Quarterly", "3 months", 3, 2599900, 0),
+        ("BUSINESS_6M", "Business Plus", "6 months", 6, 4499900, 0),
+        ("ENTERPRISE_12M", "Enterprise 360 Annual", "12 months", 12, 7999900, 3),
+    ]
+    .into_iter()
+    .map(|(sku, name, duration, months, amount_minor, multi_role_accounts)| {
+        let reference_minor = MONTHLY_MINOR * months;
+        let savings_minor = reference_minor - amount_minor;
+        json!({
+            "sku": sku, "name": name, "duration": duration, "days": 0,
+            "months": months, "amount_minor": amount_minor,
+            "multi_role_accounts": multi_role_accounts,
+            "monthly_reference_minor": reference_minor,
+            "savings_minor": savings_minor,
+            // Integer division deliberately floors the advertised percentage.
+            "savings_percent": savings_minor * 100 / reference_minor
+        })
+    })
+    .collect();
     (
         crate::auth::NO_STORE,
         Json(json!({
@@ -415,13 +437,7 @@ pub async fn get_launch_catalog() -> impl IntoResponse {
             "checkout_available": false,
             "price_basis": "PER_PLANT_PREPAID",
             "tax_policy": "ADDITIONAL_WHERE_APPLICABLE",
-            "plans": [
-                {"sku":"STARTER_15D","name":"Starter Pass","duration":"15 days","days":15,"months":0,"amount_minor":199900,"multi_role_accounts":0},
-                {"sku":"ESSENTIAL_1M","name":"Essential Monthly","duration":"1 month","days":0,"months":1,"amount_minor":349900,"multi_role_accounts":0},
-                {"sku":"PROFESSIONAL_3M","name":"Professional Quarterly","duration":"3 months","days":0,"months":3,"amount_minor":899900,"multi_role_accounts":0},
-                {"sku":"BUSINESS_6M","name":"Business Plus","duration":"6 months","days":0,"months":6,"amount_minor":1599900,"multi_role_accounts":0},
-                {"sku":"ENTERPRISE_12M","name":"Enterprise 360 Annual","duration":"12 months","days":0,"months":12,"amount_minor":2499900,"multi_role_accounts":3}
-            ],
+            "plans": plans,
             "promotions": [
                 {"sku":"PROMOTION_7D","days":7,"amount_minor":49900},
                 {"sku":"PROMOTION_15D","days":15,"amount_minor":89900},
