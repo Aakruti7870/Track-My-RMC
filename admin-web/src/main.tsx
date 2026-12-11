@@ -14,6 +14,7 @@ import { BulkOnboarding } from './BulkOnboarding';
 import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
 import { CommercialCatalog } from './CommercialCatalog';
 import { CommercialPayments } from './CommercialPayments';
+import { CommercialRefunds } from './CommercialRefunds';
 import apiClient, { markCentralSignedOut, registerStepUpHandler, rememberCentralSession, restoreCentralSession, setAccessToken, type StepUpKind } from './api';
 
 function GooglePlantName({ requestId }: { requestId: string }) {
@@ -2506,6 +2507,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       <p style={{fontSize:12,margin:'4px 0'}}>Registered address: {String(row.business_address)}</p>
                       <p style={{fontSize:12,margin:'4px 0'}}>Official email: {String(row.email)} · WhatsApp: +{String(row.whatsapp_number)}</p>
                       <p style={{fontSize:12,margin:'4px 0'}}>Follow-up: {String(row.status)} · Meta alert: {String(row.alert_status)}</p>
+                      {permissions.includes('plant.view')&&permissions.includes('payment.view')&&<CommercialRefunds key={id} kind="registration" scope={id} orderId={id} canManage={permissions.includes('plant_owners.manage')}/>}
                       {row.status==='PENDING' && <button type="button" disabled={busy}
                         onClick={()=>void ownerAction('/api/control-center/plant-owner-registration/'+encodeURIComponent(id)+'/contacted',{})}
                         style={{...buttonStyle,width:'auto',background:'var(--tm-success-action)',color:'var(--tm-on-status-action)'}}>Mark Contacted (requires MFA and reason)</button>}
