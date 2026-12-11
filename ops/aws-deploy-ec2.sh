@@ -797,8 +797,10 @@ for key in fields:
 if values["COMMERCIAL_LIVE_RECONCILE_ENABLED"] == "true":
     if not values["COMMERCIAL_LIVE_CLIENT_ID"].strip() or len(values["COMMERCIAL_LIVE_CLIENT_SECRET"]) < 16:
         sys.exit("Dedicated live commercial credentials required for reconciliation")
+if values["COMMERCIAL_LIVE_REQUIRE_ANNUAL"] == "true" and values["COMMERCIAL_LIVE_MERCHANT_APPROVED"] != "true":
+    sys.exit("Annual-only launch requires approved commercial merchant configuration")
 if values["COMMERCIAL_LIVE_CHECKOUT_ENABLED"] == "true":
-    for key in ("COMMERCIAL_LIVE_MERCHANT_APPROVED", "COMMERCIAL_LIVE_RECONCILE_ENABLED", "COMMERCIAL_LIVE_EMAIL_ENABLED"):
+    for key in ("COMMERCIAL_LIVE_MERCHANT_APPROVED", "COMMERCIAL_LIVE_RECONCILE_ENABLED", "COMMERCIAL_LIVE_EMAIL_ENABLED", "COMMERCIAL_LIVE_REQUIRE_ANNUAL"):
         if values[key] != "true":
             sys.exit("Commercial checkout requires " + key)
     if values["COMMERCIAL_LIVE_TAX_MODE"] != "UNREGISTERED_APPROVED":
