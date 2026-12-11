@@ -1,6 +1,9 @@
 //! Commercial SaaS checkout acceptance harness, isolated from physical RMC payments.
 //! Sandbox only, explicitly allowlisted staging plant. Never creates live entitlements.
-use super::{cashfree_sandbox, plant_plans_routes::commercial_price_minor};
+use super::{
+    cashfree_sandbox,
+    plant_plans_routes::{read_catalog, CommercialCatalog},
+};
 use crate::{auth::AuthUser, error::AppError, state::AppState};
 use axum::{
     body::Bytes,
@@ -120,7 +123,7 @@ pub async fn context(
     }
     let pending: Option<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'sku',sku,'request_key',request_key,
-        'status',status,'amount_minor',amount_minor) FROM commercial_cashfree_sandbox_orders
+        'status',status,'amount_minor',amount_minor,'catalog_version',catalog_version) FROM commercial_cashfree_sandbox_orders
         WHERE plant_id=$1 AND payer_id=$2 AND status IN ('PENDING','REVIEW') LIMIT 1",
     )
     .bind(plant)
@@ -152,6 +155,7 @@ pub async fn context(
         FROM commercial_sandbox_entitlements WHERE plant_id=$1
         ORDER BY ends_at DESC,order_id LIMIT 30")
         .bind(plant).fetch_all(&state.db).await?;
+    let catalog = read_catalog(&state).await?;
     let packages: Vec<Value> = [
         ("ESSENTIAL_1M", "Essential Monthly"),
         ("PROFESSIONAL_3M", "Professional Quarterly"),
@@ -162,13 +166,13 @@ pub async fn context(
         ("PROMOTION_30D", "Maximum Reach — 30 days"),
     ]
     .into_iter()
-    .map(|(sku, name)| json!({"sku":sku,"name":name,"amount_minor":commercial_price_minor(sku)}))
+    .map(|(sku, name)| json!({"sku":sku,"name":name,"amount_minor":catalog.price(sku)}))
     .collect();
     Ok((
         crate::auth::NO_STORE,
         Json(json!({"environment":"sandbox","terms_version":TERMS,
         "plant_id":plant,"packages":packages,"pending":pending,"other_pending":other_pending,"recent":recent,
-        "test_cycle":cycle,"test_periods":periods,
+        "catalog_version":catalog.version,"test_cycle":cycle,"test_periods":periods,
         "terms_text":"Test mode only. No real funds, tax invoice, promotion or subscription access. Use Cashfree test payment details. Test receipts may be emailed only to the configured test mailbox. Do not enter real card or bank information."})),
     ))
 }
@@ -180,6 +184,7 @@ pub struct Checkout {
     sku: String,
     idempotency_key: String,
     terms_version: String,
+    catalog_version: i64,
     accepted: bool,
 }
 
@@ -198,9 +203,41 @@ pub async fn checkout(
         ));
     }
     cashfree_sandbox::ensure_key(&input.idempotency_key)?;
-    let minor = commercial_price_minor(&input.sku)
-        .ok_or_else(|| AppError::BadRequest("Unknown commercial SKU".into()))?;
     let mut tx = state.db.begin().await?;
+    // Serialize a new quote with catalog publication; an existing order can
+    // resume using its original immutable version even after a price change.
+    sqlx::query("SELECT pg_advisory_xact_lock(184,20261211)")
+        .execute(&mut *tx)
+        .await?;
+    let catalog: CommercialCatalog = sqlx::query_as(
+        "SELECT version,prices FROM commercial_catalog_versions WHERE version=$1",
+    )
+    .bind(input.catalog_version)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::Conflict("Unknown catalog version; refresh pricing".into()))?;
+    let current_version: i64 =
+        sqlx::query_scalar("SELECT MAX(version) FROM commercial_catalog_versions")
+            .fetch_one(&mut *tx)
+            .await?;
+    let existing_version: Option<i64> = sqlx::query_scalar(
+        "SELECT catalog_version FROM commercial_cashfree_sandbox_orders
+         WHERE payer_id=$1 AND request_key=$2 AND plant_id=$3 AND sku=$4",
+    )
+    .bind(user.user_id)
+    .bind(&input.idempotency_key)
+    .bind(input.plant_id)
+    .bind(&input.sku)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if existing_version != Some(catalog.version) && current_version != catalog.version {
+        return Err(AppError::Conflict(
+            "Pricing changed. Refresh the current catalog.".into(),
+        ));
+    }
+    let minor = catalog
+        .price(&input.sku)
+        .ok_or_else(|| AppError::BadRequest("Unknown commercial SKU".into()))?;
     // Scope to exact active membership, never the first plant or a reviewer fixture.
     let plant = sqlx::query("SELECT p.name,u.email,u.phone FROM rmc_plants p JOIN users u ON u.id=$2
         WHERE p.id=$1 AND p.is_active AND u.is_active AND u.role=$3
@@ -220,11 +257,11 @@ pub async fn checkout(
     let new_id = Uuid::new_v4();
     let gateway = format!("trmc_saas_test_{}", new_id.simple());
     sqlx::query("INSERT INTO commercial_cashfree_sandbox_orders
-        (id,plant_id,payer_id,request_key,gateway_order_id,sku,amount_minor,terms_version,business_name,billing_email)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        (id,plant_id,payer_id,request_key,gateway_order_id,sku,amount_minor,terms_version,business_name,billing_email,catalog_version)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
         ON CONFLICT(payer_id,request_key) DO NOTHING")
         .bind(new_id).bind(input.plant_id).bind(user.user_id).bind(&input.idempotency_key)
-        .bind(gateway).bind(&input.sku).bind(minor).bind(TERMS).bind(name).bind(&email)
+        .bind(gateway).bind(&input.sku).bind(minor).bind(TERMS).bind(name).bind(&email).bind(catalog.version)
         .execute(&mut *tx).await.map_err(|e| {
             if e.as_database_error().is_some_and(|d| d.code().as_deref() == Some("23514")) {
                 AppError::Conflict("This test promotion package has already been used in the current cycle".into())
@@ -239,6 +276,7 @@ pub async fn checkout(
         .bind(user.user_id).bind(&input.idempotency_key).fetch_one(&mut *tx).await?;
     if row.get::<Uuid, _>("plant_id") != input.plant_id
         || row.get::<String, _>("sku") != input.sku
+        || row.get::<i64, _>("catalog_version") != catalog.version
         || row.get::<i64, _>("amount_minor") != minor
         || row.get::<String, _>("terms_version") != TERMS
         || row.get::<String, _>("status") != "PENDING"
@@ -340,7 +378,7 @@ async fn reconcile(
             .bind(keys.2)
             .execute(&mut *tx)
             .await?;
-        let locked = sqlx::query("SELECT status,business_name,billing_email,sku,terms_version FROM commercial_cashfree_sandbox_orders WHERE id=$1 FOR UPDATE")
+        let locked = sqlx::query("SELECT status,business_name,billing_email,sku,terms_version,catalog_version FROM commercial_cashfree_sandbox_orders WHERE id=$1 FOR UPDATE")
             .bind(id).fetch_one(&mut *tx).await?;
         if locked.get::<String, _>("status") != "VERIFIED" {
             if let Some(payment) = payment_id {
@@ -348,6 +386,7 @@ async fn reconcile(
                     "business_name":locked.get::<String,_>("business_name"),"billing_email":locked.get::<String,_>("billing_email"),
                     "sku":locked.get::<String,_>("sku"),"order_id":gateway,"payment_id":payment,
                     "currency":"INR","total_minor":minor,"terms_version":locked.get::<String,_>("terms_version"),
+                    "catalog_version":locked.get::<i64,_>("catalog_version"),
                     "not_a_tax_invoice":true,"entitlement_activated":false});
                 sqlx::query("UPDATE commercial_cashfree_sandbox_orders SET status='VERIFIED',provider_payment_id=$2,verified_at=NOW() WHERE id=$1")
                     .bind(id).bind(&payment).execute(&mut *tx).await?;
