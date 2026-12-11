@@ -320,7 +320,6 @@ pub async fn get_payment_order_status(
     })))
 }
 
-
 // Read-only lifecycle view. It never creates an entitlement or accepts payment.
 // A plant's stable UUID, not its owner's email or a device-local timer, is the
 // billing scope. An expired subscription does not deactivate or delete a plant.
@@ -334,7 +333,9 @@ pub async fn get_lifecycle(
             && role != "admin"
             && !super::staff_lifecycle::ROLES.contains(&role))
     {
-        return Err(AppError::Forbidden("Plant billing is for owners and active plant staff".into()));
+        return Err(AppError::Forbidden(
+            "Plant billing is for owners and active plant staff".into(),
+        ));
     }
     let rows: Vec<serde_json::Value> = sqlx::query_scalar(
         r#"
@@ -416,14 +417,16 @@ pub async fn get_lifecycle(
     .bind(role)
     .fetch_all(&state.db)
     .await?;
-    Ok((crate::auth::NO_STORE, Json(json!({
-        "plants": rows,
-        "checkout_available": false,
-        "support_phone": "+91 74982 86760",
-        "support_email": "support@trackmyrmc.com"
-    }))))
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({
+            "plants": rows,
+            "checkout_available": false,
+            "support_phone": "+91 74982 86760",
+            "support_email": "support@trackmyrmc.com"
+        })),
+    ))
 }
-
 
 // Commercial catalog is authoritative for the isolated checkout adapter.
 pub(super) fn commercial_price_minor(sku: &str) -> Option<i64> {
@@ -446,9 +449,21 @@ pub async fn get_launch_catalog() -> impl IntoResponse {
     let monthly_minor = commercial_price_minor("ESSENTIAL_1M").expect("monthly SKU");
     let plans: Vec<_> = [
         ("ESSENTIAL_1M", "Essential Monthly", "1 month", 1_i64, 0),
-        ("PROFESSIONAL_3M", "Professional Quarterly", "3 months", 3, 0),
+        (
+            "PROFESSIONAL_3M",
+            "Professional Quarterly",
+            "3 months",
+            3,
+            0,
+        ),
         ("BUSINESS_6M", "Business Plus", "6 months", 6, 0),
-        ("ENTERPRISE_12M", "Enterprise 360 Annual", "12 months", 12, 3),
+        (
+            "ENTERPRISE_12M",
+            "Enterprise 360 Annual",
+            "12 months",
+            12,
+            3,
+        ),
     ]
     .into_iter()
     .map(|(sku, name, duration, months, multi_role_accounts)| {
