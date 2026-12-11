@@ -26,7 +26,7 @@ try {
     });
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     let plantFails=true,delayPlants=false,releasePlants,currentEmail='',rememberedEmail='';
-    const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage'];
+    const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage','payment.view'];
     const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
     let registeredManual=false;const addedStaff=[];let stepUpVerified=false;
     const catalogSkus=['ESSENTIAL_1M','PROFESSIONAL_3M','BUSINESS_6M','ENTERPRISE_12M','PROMOTION_7D','PROMOTION_15D','PROMOTION_30D'];
@@ -87,6 +87,14 @@ try {
         return reply({plant:{id:'manual-ci-plant',name:'Manual CI Plant',code:'MANUAL-CI',city:'Panvel',state:'Maharashtra',
           address:'Synthetic batching plant address',owner_name:'Manual CI Owner',owner_email:'manual-owner@example.invalid',
           owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:addedStaff.length},staff:addedStaff});
+      }
+      if(path==='/api/control-center/plants/manual-ci-plant/commercial-payments'){
+        assert(registeredManual);
+        assert.equal(route.request().headers().authorization,'Bearer synthetic-token-'+currentEmail);
+        if(!stepUpVerified)return route.fulfill({status:403,json:{message:'Recent authenticator verification is required for this action'}});
+        return reply({orders:[{id:'fixture-commercial-order',sku:'ENTERPRISE_12M',amount_minor:7999900,status:'VERIFIED',
+          created_at:'2026-12-11T01:00:00Z',verified_at:'2026-12-11T01:01:00Z',invoice_number:'TMR-26-00000001',
+          refund_review:true,email_status:'ACCEPTED',refunds:[{id:'fixture-refund',amount_minor:49900,status:'SUCCESS',last_checked_at:'2026-12-11T01:02:00Z'}]}]});
       }
       if(path==='/api/control-center/plants/manual-ci-plant/staff/invitations'){
         const body=route.request().postDataJSON();assert(registeredManual);
@@ -365,6 +373,11 @@ try {
     await button('Verify and continue').click();
     await page.getByRole('heading',{name:'Manual CI Plant · Plant record'}).waitFor();
     assert.equal(stepUpVerified,true,'Step-up MFA dialog must verify authenticator and retry action');
+    const commercialPayments=page.getByRole('region',{name:'Plant commercial payments'});
+    await commercialPayments.getByRole('button',{name:'Load or refresh payments'}).click();
+    await commercialPayments.getByText(/TMR-26-00000001/).waitFor();
+    await commercialPayments.getByText(/Financial review required/).waitFor();
+    await commercialPayments.getByText(/fixture-refund/).waitFor();
     await page.getByLabel('Staff role',{exact:true}).selectOption('dispatcher');
     await page.getByLabel('Staff full name').fill('Manual CI Dispatcher');
     await page.getByLabel('Staff work email').fill('manual-dispatch@example.invalid');
