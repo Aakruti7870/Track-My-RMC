@@ -13,8 +13,10 @@ const BASE = "/payments/cashfree/commercial-sandbox";
 type Package = { sku: string; name: string; amount_minor: number };
 type Order = { id: string; sku: string; request_key: string; status: string; amount_minor: number };
 type Receipt = { id: string; sku: string; amount_minor: number; receipt_number: string; email_status: string };
+type Cycle = { cycle_number: number; used_days: number[]; available_days: number[] };
+type TestPeriod = { sku: string; starts_at: string; ends_at: string; status: string; cycle_number: number | null; promotion_days: number | null; multi_role_accounts: number };
 type Context = { environment: string; terms_version: string; terms_text: string; plant_id: string; packages: Package[];
-  pending: Order | null; other_pending: boolean; recent: Receipt[] };
+  pending: Order | null; other_pending: boolean; recent: Receipt[]; test_cycle: Cycle; test_periods: TestPeriod[] };
 type Created = { id: string; environment: string; payment_session_id: string; amount_minor: number };
 type Result = { status: string; environment: string; receipt_number: string | null; email_status: string | null; entitlement_activated: boolean };
 type CashfreeFactory = (options: { mode: "sandbox" }) => { checkout(options: { paymentSessionId: string; redirectTarget: "_modal" }): Promise<unknown> };
@@ -62,7 +64,11 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
   useEffect(() => { setAccepted(false); }, [data?.terms_version, data?.pending?.id]);
   if (!data || data.environment !== "sandbox" || data.plant_id !== plantId) return null;
   const context = data;
-  const selected = context.packages.find(p => p.sku === (context.pending?.sku || retryKey.current?.sku || sku)) || context.packages[0];
+  const eligible = (p: Package) => !p.sku.startsWith("PROMOTION_") ||
+    context.test_cycle.available_days.includes(Number(p.sku.replace("PROMOTION_", "").replace("D", "")));
+  const selected = context.packages.find(p => p.sku === (context.pending?.sku || retryKey.current?.sku || sku)) ||
+    context.packages.find(eligible);
+  const canPurchase = !!selected && (eligible(selected) || !!context.pending);
   const reconcile = async (id: string) => {
     const verified = await apiPost<Result>(BASE + "/orders/" + encodeURIComponent(id) + "/reconcile", token);
     if (verified.environment !== "sandbox" || verified.entitlement_activated) throw new Error("Unexpected payment response");
@@ -73,7 +79,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
     }
   };
   const run = async (reconcileOnly = false) => {
-    if (inFlight.current || context.other_pending || !selected || (!reconcileOnly && !accepted)) return;
+    if (inFlight.current || context.other_pending || !selected || (!reconcileOnly && (!accepted || !canPurchase))) return;
     inFlight.current = true;
     setBusy(true);
     setNotice("");
@@ -118,12 +124,14 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
     <AppText variant="caption" color={colors.warning}>No real funds or account activation. This panel is unavailable in production.</AppText>
     {context.other_pending ? <AppText variant="bodyMuted">Another authorized payer has a pending test order for this plant. Reconcile that order first.</AppText> : null}
     {context.pending ? <AppText variant="label">Existing test order: {context.pending.status}</AppText> : null}
+    <AppText variant="label">Test promotion cycle {context.test_cycle.cycle_number} · {context.test_cycle.used_days.length}/3 purchased</AppText>
     {context.packages.map(p => <Pressable key={p.sku} accessibilityRole="radio"
-      accessibilityState={{ checked: selected?.sku === p.sku, disabled: busy || !!context.pending || !!retryKey.current }}
-      disabled={busy || !!context.pending || !!retryKey.current}
+      accessibilityState={{ checked: selected?.sku === p.sku, disabled: busy || !eligible(p) || !!context.pending || !!retryKey.current }}
+      disabled={busy || !eligible(p) || !!context.pending || !!retryKey.current}
       onPress={() => { setSku(p.sku); setAccepted(false); setResult(null); }}
       style={{ padding: spacing.sm, borderWidth: 1, borderColor: selected?.sku === p.sku ? colors.brand : colors.border, borderRadius: 8 }}>
       <AppText variant="label">{p.name} · {money(p.amount_minor)}</AppText>
+      {!eligible(p) ? <AppText variant="caption">Used in this test cycle</AppText> : null}
     </Pressable>)}
     {selected ? <View style={{ gap: spacing.xs }}>
       <AppText variant="label">Test payable amount · INR</AppText>
@@ -135,7 +143,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
       disabled={busy} onPress={() => setAccepted(v => !v)} style={{ paddingVertical: spacing.sm }}>
       <AppText variant="label">{accepted ? "☑" : "☐"} I accept the sandbox test terms ({context.terms_version}).</AppText>
     </Pressable>
-    <Button label={context.pending ? "Resume test checkout" : "Open Cashfree test checkout"} disabled={!accepted || !selected || context.other_pending || context.pending?.status === "REVIEW"} loading={busy} onPress={() => { void run(); }} />
+    <Button label={context.pending ? "Resume test checkout" : "Open Cashfree test checkout"} disabled={!accepted || !canPurchase || context.other_pending || context.pending?.status === "REVIEW"} loading={busy} onPress={() => { void run(); }} />
     {context.pending ? <Button label="Verify test payment status" variant="outline" disabled={busy} onPress={() => { void run(true); }} /> : null}
     <Button label="Refresh test orders" variant="ghost" disabled={busy} onPress={() => { void refetch(); }} />
     {notice ? <AppText variant="bodyMuted">{notice}</AppText> : null}
@@ -144,6 +152,12 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
       <AppText variant="caption">Email: {result.email_status || "Not queued"} · Not a tax invoice</AppText>
       <Button label="Start another test" variant="outline" disabled={busy} onPress={() => { retryKey.current = null; setSku(""); setAccepted(false); setResult(null); setNotice(""); void refetch(); }} />
     </View> : null}
+    {context.test_periods.length > 0 ? <AppText variant="heading">Simulated service periods</AppText> : null}
+    {context.test_periods.map(p => <View key={p.sku + ":" + p.starts_at} style={{ gap: spacing.xs }}>
+      <AppText variant="label">{p.sku} · {p.status}</AppText>
+      <AppText variant="caption">{new Date(p.starts_at).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })} – {new Date(p.ends_at).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}</AppText>
+      {p.multi_role_accounts > 0 ? <AppText variant="caption">Simulated annual benefit: {p.multi_role_accounts} multi-role accounts during this test period.</AppText> : null}
+    </View>)}
     {context.recent.map(r => <View key={r.id} style={{ gap: spacing.xs }}>
       <AppText variant="label">{r.receipt_number} · {money(r.amount_minor)}</AppText>
       <AppText variant="caption">{r.sku} · Verified test · Email: {r.email_status}</AppText>
