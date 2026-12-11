@@ -12,6 +12,7 @@ import { consumePendingOnboardingEmail, consumePendingRegistrationSession } from
 import { AppText } from "@/src/components/ui/AppText";
 import { Button } from "@/src/components/ui/Button";
 import { PlantPlanInformation } from "@/src/components/PlantPlanInformation";
+import { CommercialRegistrationCheckout } from "@/src/components/CommercialRegistrationCheckout";
 import { Input } from "@/src/components/ui/Input";
 import { useToast } from "@/src/components/ui/Toast";
 import { useTheme } from "@/src/theme/ThemeProvider";
@@ -277,8 +278,9 @@ export default function PlantOnboarding() {
           <Button label="Refresh registration status" variant="outline" loading={checkingStatus} onPress={() => { void refreshRegistration(); }} />
           <AppText variant="caption">Support: +91 74982 86760</AppText>
           <AppText variant="caption">support@trackmyrmc.com</AppText>
-          <AppText variant="caption">This is not a payment confirmation. Online commercial payment is not available yet.</AppText>
+          <AppText variant="caption">This registration status is not a payment confirmation. Only independently verified payment records confirm payment.</AppText>
         </View>
+        <CommercialRegistrationCheckout token={registrationSession.token} />
         <PlantPlanInformation />
         <Button label="Back to Login" onPress={() => router.replace("/login")} />
       </ScrollView>
