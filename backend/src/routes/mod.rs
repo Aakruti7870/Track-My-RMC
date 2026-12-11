@@ -13,6 +13,7 @@ pub mod cashfree_rmc_prepaid;
 pub mod cashfree_sandbox;
 pub mod commercial_cashfree_live;
 pub mod commercial_cashfree_sandbox;
+pub mod commercial_razorpay_test;
 pub mod concrete_transit_ai;
 pub mod control_center_routes;
 pub mod customer_order_drafts;
@@ -1351,6 +1352,18 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/payments/cashfree/commercial-live/webhook",
             post(commercial_cashfree_live::webhook),
+        )
+        .route(
+            "/api/payments/razorpay/test/plants/:plant_id",
+            get(commercial_razorpay_test::context),
+        )
+        .route(
+            "/api/payments/razorpay/test/create-order",
+            post(commercial_razorpay_test::create_order),
+        )
+        .route(
+            "/api/payments/razorpay/test/verify-payment",
+            post(commercial_razorpay_test::verify_payment),
         )
         .route(
             "/api/payments/cashfree/commercial-sandbox/plants/:plant_id",
