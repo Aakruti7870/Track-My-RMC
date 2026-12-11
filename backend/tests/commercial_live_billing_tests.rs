@@ -240,12 +240,10 @@ async fn staff_cannot_create_live_commercial_orders(db: PgPool) {
     .execute(&db)
     .await
     .unwrap();
-    assert!(reserve(&db, staff, plant, "ESSENTIAL_1M", "staff", 999900)
-        .await
-        .is_err());
-    assert!(reserve(&db, owner, plant, "ESSENTIAL_1M", "owner", 999900)
-        .await
-        .is_ok());
+    let staff_result = reserve(&db, staff, plant, "ESSENTIAL_1M", "staff", 999900).await;
+    assert!(staff_result.is_err());
+    let owner_result = reserve(&db, owner, plant, "ESSENTIAL_1M", "owner", 999900).await;
+    assert!(owner_result.is_ok());
 }
 
 #[sqlx::test]
