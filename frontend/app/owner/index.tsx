@@ -7,6 +7,7 @@ import { HomeScroll } from "@/src/components/HomeScroll";
 import { PlantHomeBanner, PlantHomeHero } from "@/src/components/PlantHomeCards";
 import { AppText } from "@/src/components/ui/AppText";
 import { HomeCardRow } from "@/src/components/HomeCardRow";
+import { PlantSubscriptionStatus } from "@/src/components/PlantSubscriptionStatus";
 import { ErrorView } from "@/src/components/StateViews";
 import { type VectorSymbolName } from "@/src/components/VectorSymbol";
 import { IconTile } from "@/src/components/IconTile";
@@ -92,6 +93,7 @@ export default function OwnerHome() {
         <PlantHomeHero label="Plant Owner" testID="owner-home-hero-banner" profile={profile}
           minHeight={heroMinHeight} maxHeight={compactHeight ? heroMinHeight : Math.max(heroMinHeight, 215)} />
       </View>
+      <PlantSubscriptionStatus plantId={plant?.id} />
       <View style={styles.homeCards}>
         <VoiceCommandTrigger
           audience="owner"
