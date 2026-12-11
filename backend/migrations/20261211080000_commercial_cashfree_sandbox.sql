@@ -26,5 +26,10 @@ CREATE TABLE commercial_cashfree_sandbox_receipts (
     order_id UUID PRIMARY KEY REFERENCES commercial_cashfree_sandbox_orders(id) ON DELETE RESTRICT,
     receipt_number TEXT NOT NULL UNIQUE,
     receipt_snapshot JSONB NOT NULL,
+    email_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (email_status IN ('PENDING','SENDING','ACCEPTED','FAILED','UNCERTAIN')),
+    email_attempts INTEGER NOT NULL DEFAULT 0,
+    first_email_attempt_at TIMESTAMPTZ,
+    email_available_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    email_provider_id TEXT UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
