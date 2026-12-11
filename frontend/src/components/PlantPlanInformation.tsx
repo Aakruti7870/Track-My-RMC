@@ -10,7 +10,7 @@ import { spacing } from "@/src/theme/tokens";
 
 type Plan = { sku: string; name: string; duration: string; days: number; months: number; amount_minor: number; multi_role_accounts: number; monthly_reference_minor: number; savings_minor: number; savings_percent: number };
 type Promotion = { sku: string; days: number; amount_minor: number };
-type Catalog = { plans: Plan[]; promotions: Promotion[]; checkout_available: boolean };
+type Catalog = { catalog_version: number; plans: Plan[]; promotions: Promotion[]; checkout_available: boolean };
 
 function price(minor: number) {
   return "₹" + (minor / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
@@ -37,7 +37,7 @@ export function PlantPlanInformation({ promotions = false }: { promotions?: bool
       <AppText variant="bodyMuted">Pricing unavailable. Please try again.</AppText>
       <Button label="Retry" onPress={() => setAttempt(n => n + 1)} />
     </> : !catalog ? <AppText variant="caption">Loading current pricing…</AppText> : <>
-      <AppText variant="caption">Proposed launch pricing per plant. Taxes additional where legally applicable. Online purchase is not yet available.</AppText>
+      <AppText variant="caption">Published prices per plant · Catalog v{catalog.catalog_version}. Taxes additional where legally applicable. Online purchase is not yet available.</AppText>
       {catalog.plans.map(plan => <Card key={plan.sku} testID={"plan-info-" + plan.sku}
         variant={plan.multi_role_accounts > 0 ? "brand" : "default"} style={{ gap: spacing.xs }}>
         <AppText variant="caption">{plan.duration}</AppText>
@@ -68,7 +68,7 @@ export function PlantPlanInformation({ promotions = false }: { promotions?: bool
           <AppText variant="label">{p.days} days</AppText>
           <AppText variant="heading">{price(p.amount_minor)}</AppText>
         </Card>)}
-        <AppText variant="caption">Proposed paid promotion prices; existing enquiry workflow remains unchanged.</AppText>
+        <AppText variant="caption">Published promotion prices; existing enquiry workflow remains unchanged.</AppText>
       </> : null}
     </>}
   </View>;
