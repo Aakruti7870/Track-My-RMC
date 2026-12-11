@@ -489,12 +489,24 @@ pub async fn admin_activate(
 
     let mut tx = state.db.begin().await?;
 
-    let plant_row = sqlx::query("SELECT id, name, owner_id FROM rmc_plants WHERE id = $1")
+    let plant_row = sqlx::query("SELECT id, name, owner_id FROM rmc_plants WHERE id = $1 FOR UPDATE")
         .bind(payload.plant_id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::NotFound("Plant not found".into()))?;
 
+    let paid_period: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM commercial_live_entitlements
+         WHERE plant_id=$1 AND promotion_id IS NOT NULL AND ends_at>NOW())",
+    )
+    .bind(payload.plant_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if paid_period {
+        return Err(AppError::Conflict(
+            "A paid promotion is active or scheduled; manual activation cannot replace its paid period".into(),
+        ));
+    }
     let plant_name: String = plant_row.get("name");
     let owner_id: Option<Uuid> = plant_row.get("owner_id");
 
