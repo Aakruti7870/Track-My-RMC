@@ -1286,6 +1286,10 @@ pub fn build_app_router(state: AppState) -> Router {
         )
         // --- Plant Subscriptions & Commercial Plans ---
         .route(
+            "/api/plant-plans/launch-catalog",
+            get(plant_plans_routes::get_launch_catalog),
+        )
+        .route(
             "/api/plant-plans/lifecycle",
             get(plant_plans_routes::get_lifecycle),
         )
