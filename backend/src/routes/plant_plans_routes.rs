@@ -319,3 +319,85 @@ pub async fn get_payment_order_status(
         "activation_id": id
     })))
 }
+
+
+// Read-only lifecycle view. It never creates an entitlement or accepts payment.
+// A plant's stable UUID, not its owner's email or a device-local timer, is the
+// billing scope. An expired subscription does not deactivate or delete a plant.
+pub async fn get_lifecycle(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    let role = auth_user.role.as_str();
+    if role == "driver"
+        || (!matches!(role, "owner" | "plant_owner")
+            && !super::staff_lifecycle::ROLES.contains(&role))
+    {
+        return Err(AppError::Forbidden("Plant billing is for owners and active plant staff".into()));
+    }
+    let rows: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'plant_id', p.id,
+            'plant_name', p.name,
+            'server_now', NOW(),
+            'subscription', CASE WHEN s.id IS NULL THEN NULL ELSE
+                jsonb_build_object(
+                    'id', s.id, 'plan_code', s.plan_code, 'name', s.plan_name,
+                    'starts_at', s.current_period_start, 'ends_at', s.current_period_end,
+                    'status', CASE
+                        WHEN s.status = 'CANCELLED' THEN 'CANCELLED'
+                        WHEN s.current_period_end <= NOW() THEN 'EXPIRED'
+                        WHEN s.status = 'ACTIVE' AND s.current_period_start > NOW() THEN 'SCHEDULED'
+                        ELSE s.status
+                    END,
+                    'days_remaining', CASE WHEN s.status = 'ACTIVE'
+                        AND s.current_period_start <= NOW()
+                        THEN GREATEST(0, CEIL(EXTRACT(EPOCH FROM (s.current_period_end - NOW())) / 86400))::bigint
+                        ELSE 0 END
+                ) END,
+            'promotion', CASE WHEN pr.id IS NULL THEN NULL ELSE
+                jsonb_build_object(
+                    'status', CASE WHEN pr.status = 'ACTIVE' AND pr.ends_at <= NOW()
+                        THEN 'EXPIRED' WHEN pr.status = 'ACTIVE' AND pr.starts_at > NOW()
+                        THEN 'SCHEDULED' ELSE pr.status END,
+                    'radius_km', pr.radius_km, 'starts_at', pr.starts_at, 'ends_at', pr.ends_at
+                ) END
+        )
+        FROM rmc_plants p
+        LEFT JOIN LATERAL (
+            SELECT sub.id, sub.status, sub.current_period_start, sub.current_period_end,
+                   plan.plan_code, plan.name AS plan_name
+            FROM plant_plan_subscriptions sub
+            JOIN plant_subscription_plans plan ON plan.id = sub.plan_id
+            WHERE sub.plant_id = p.id
+            ORDER BY CASE WHEN sub.status = 'ACTIVE'
+                AND sub.current_period_start <= NOW() AND sub.current_period_end > NOW()
+                THEN 0 ELSE 1 END,
+                sub.current_period_end DESC, sub.id DESC
+            LIMIT 1
+        ) s ON TRUE
+        LEFT JOIN plant_promotions pr ON pr.plant_id = p.id
+        WHERE p.is_active AND (
+            ($2 IN ('owner', 'plant_owner') AND p.owner_id = $1)
+            OR EXISTS (
+                SELECT 1 FROM plant_staff ps
+                WHERE ps.plant_id = p.id AND ps.user_id = $1 AND ps.role = $2
+                    AND ps.is_active AND ps.removed_at IS NULL
+                    AND ps.employment_status = 'ACTIVE'
+            )
+        )
+        ORDER BY p.name, p.id
+        "#,
+    )
+    .bind(auth_user.user_id)
+    .bind(role)
+    .fetch_all(&state.db)
+    .await?;
+    Ok((crate::auth::NO_STORE, Json(json!({
+        "plants": rows,
+        "checkout_available": false,
+        "support_phone": "+91 74982 86760",
+        "support_email": "support@trackmyrmc.com"
+    }))))
+}
