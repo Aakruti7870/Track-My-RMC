@@ -136,6 +136,7 @@ function Checkout({plantId,token}:{plantId:string;token:string}) {
     </Pressable>
     <Button label={context.pending?"Resume Razorpay test payment":"Pay with Razorpay (test)"} disabled={busy||!accepted||!selected||!!pendingProof.current} loading={busy} onPress={()=>void run()}/>
     {pendingProof.current?<Button label="Retry signature and capture verification" disabled={busy} variant="outline" onPress={()=>void retryVerification()}/>:null}
+    {context.pending?<Button label="Check existing test payment" disabled={busy} variant="outline" onPress={()=>void recover()}/>:null}
     <Button label="Refresh test checkout" disabled={busy} variant="ghost" onPress={()=>void refetch()}/>
     {notice?<AppText variant="bodyMuted">{notice}</AppText>:null}
   </Card>;
