@@ -288,6 +288,18 @@ pub async fn checkout(
         AND $3 IN ('owner','plant_owner') AND p.owner_id=u.id FOR UPDATE OF p")
         .bind(input.plant_id).bind(user.user_id).bind(&user.role).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Forbidden("Approved plant payer required".into()))?;
+    let unlinked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM commercial_registration_orders o JOIN users u ON u.id=$1
+         WHERE o.billing_email=lower(u.email) AND o.billing_phone=u.phone AND o.status<>'LINKED')",
+    )
+    .bind(user.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if unlinked {
+        return Err(AppError::Conflict(
+            "A registration payment must be resolved before purchasing another package".into(),
+        ));
+    }
     let existing = sqlx::query(
         "SELECT id,plant_id,sku,catalog_version,terms_version,status FROM commercial_live_orders
         WHERE payer_id=$1 AND request_key=$2 FOR UPDATE",
@@ -703,7 +715,15 @@ pub async fn admin_review(
     .bind(plant)
     .fetch_all(&state.db)
     .await?;
-    Ok((crate::auth::NO_STORE, Json(json!({"orders":orders}))))
+    let registrations: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',o.id,'request_number',r.request_number,'sku',o.sku,
+         'amount_minor',o.amount_minor,'status',o.status,'verified_at',o.verified_at)
+         FROM commercial_registration_orders o JOIN plant_owner_registration_requests r ON r.id=o.registration_id
+         JOIN rmc_plants p ON p.id=$1 JOIN users u ON u.id=p.owner_id
+         WHERE o.billing_email=lower(u.email) AND o.billing_phone=u.phone AND o.status<>'LINKED'
+         AND p.is_active AND u.is_active ORDER BY o.created_at DESC LIMIT 20",
+    ).bind(plant).fetch_all(&state.db).await?;
+    Ok((crate::auth::NO_STORE, Json(json!({"orders":orders,"registrations":registrations}))))
 }
 
 #[derive(Deserialize)]
@@ -1021,6 +1041,99 @@ pub async fn registration_status(
         reconcile_registration(&state,id,&keys).await?;
     }
     Ok((crate::auth::NO_STORE,Json(json!({"order":registration_summary(&state,registration).await?,"account_activated":false}))))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkRegistrationPayment {
+    order_id: Uuid,
+    reason: String,
+}
+
+/// Link only an independently verified, unrefunded first payment to the
+/// explicitly selected approved plant and its exact registered owner.
+pub async fn admin_link_registration(
+    State(state): State<AppState>,
+    admin: crate::auth::control_center::WebAdmin,
+    headers: HeaderMap,
+    Path(plant): Path<Uuid>,
+    Json(input): Json<LinkRegistrationPayment>,
+) -> Result<impl IntoResponse, AppError> {
+    admin.require("plant.view")?;
+    admin.require("payment.view")?;
+    admin.require("plant_owners.manage")?;
+    super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    let reason = input.reason.trim();
+    if !(10..=500).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err(AppError::BadRequest("Enter a reason of 10–500 printable characters".into()));
+    }
+    let keys = live_keys(&state)?;
+    // First check exact identity before making a provider request.
+    let matched: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM commercial_registration_orders o
+         JOIN rmc_plants p ON p.id=$1 JOIN users u ON u.id=p.owner_id
+         WHERE o.id=$2 AND o.billing_email=lower(u.email) AND o.billing_phone=u.phone
+         AND p.is_active AND u.is_active AND u.work_email_verified_at IS NOT NULL
+         AND u.role IN ('owner','plant_owner')
+         AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED'))",
+    ).bind(plant).bind(input.order_id).fetch_one(&state.db).await?;
+    if !matched {
+        return Err(AppError::NotFound("Matching verified plant owner registration not found".into()));
+    }
+    reconcile_registration(&state,input.order_id,&keys).await?;
+    let mut tx = state.db.begin().await?;
+    let owner: Uuid = sqlx::query_scalar(
+        "SELECT u.id FROM rmc_plants p JOIN users u ON u.id=p.owner_id
+         WHERE p.id=$1 AND p.is_active AND u.is_active AND u.work_email_verified_at IS NOT NULL
+         AND u.role IN ('owner','plant_owner')
+         AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED')
+         AND NOT EXISTS(SELECT 1 FROM play_review_fixtures f WHERE f.plant_id=p.id OR f.user_id=u.id)
+         FOR UPDATE OF p,u",
+    ).bind(plant).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| AppError::Conflict("Verified approved plant owner required".into()))?;
+    let order = sqlx::query(
+        "SELECT o.id,o.status,o.linked_order_id,o.registration_id FROM commercial_registration_orders o
+         JOIN users u ON u.id=$2 WHERE o.id=$1 AND o.billing_email=lower(u.email)
+         AND o.billing_phone=u.phone FOR UPDATE OF o",
+    ).bind(input.order_id).bind(owner).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| AppError::NotFound("Registration payment does not match this owner".into()))?;
+    if let Some(linked) = order.get::<Option<Uuid>,_>("linked_order_id") {
+        let same: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commercial_live_orders WHERE id=$1 AND plant_id=$2)")
+            .bind(linked).bind(plant).fetch_one(&mut *tx).await?;
+        if !same { return Err(AppError::Conflict("Payment already linked to another plant".into())); }
+        return Ok((crate::auth::NO_STORE, Json(json!({"success":true,"order_id":linked}))));
+    }
+    if order.get::<String,_>("status") != "PAID_AWAITING_APPROVAL" {
+        return Err(AppError::Conflict("Registration payment is not confirmed or requires financial review".into()));
+    }
+    let has_orders: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commercial_live_orders WHERE plant_id=$1)")
+        .bind(plant).fetch_one(&mut *tx).await?;
+    if has_orders {
+        return Err(AppError::Conflict("Plant already has commercial payment history; manual review required".into()));
+    }
+    let linked = Uuid::new_v4();
+    sqlx::query("INSERT INTO commercial_live_orders(id,plant_id,payer_id,request_key,gateway_order_id,catalog_version,
+        sku,amount_minor,seller_name,seller_address,tax_mode,billing_name,billing_address,billing_email,billing_phone,
+        terms_version,terms_url,refund_url,accepted_at,created_at,session_id)
+        SELECT $2,$3,$4,'registration/'||id::text,gateway_order_id,catalog_version,sku,amount_minor,seller_name,seller_address,
+        'UNREGISTERED_APPROVED',billing_name,billing_address,billing_email,billing_phone,terms_version,terms_url,refund_url,
+        accepted_at,created_at,session_id FROM commercial_registration_orders WHERE id=$1")
+        .bind(input.order_id).bind(linked).bind(plant).bind(owner).execute(&mut *tx).await?;
+    sqlx::query("UPDATE commercial_registration_orders SET status='LINKED',linked_order_id=$2 WHERE id=$1")
+        .bind(input.order_id).bind(linked).execute(&mut *tx).await?;
+    sqlx::query("UPDATE plant_owner_registration_requests SET status='CLOSED',reviewed_by=$2,reviewed_at=NOW(),
+        review_reason=$3,updated_at=NOW() WHERE id=$1")
+        .bind(order.get::<Uuid,_>("registration_id")).bind(admin.user_id).bind(reason).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+        VALUES($1,'commercial.registration.link','commercial_order',$2,$3)")
+        .bind(admin.user_id).bind(linked.to_string())
+        .bind(json!({"plant_id":plant,"registration_order_id":input.order_id,"reason":reason}))
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    // Same Cashfree order, never a second charge. Independent verification
+    // is mandatory before issuing the existing invoice/entitlement.
+    reconcile(&state,linked,&keys).await?;
+    Ok((crate::auth::NO_STORE,Json(json!({"success":true,"order_id":linked}))))
 }
 
 pub async fn tick_registration_reconcile(state: &AppState) -> Result<(), AppError> {
