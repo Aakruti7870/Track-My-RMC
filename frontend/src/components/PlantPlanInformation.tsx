@@ -60,7 +60,7 @@ export function PlantPlanInformation({ promotions = false }: { promotions?: bool
         <AppText variant="label">Billing support</AppText>
         <AppText variant="body">+91 74982 86760</AppText>
         <AppText variant="body">support@trackmyrmc.com</AppText>
-        <AppText variant="caption">Live commercial payments are not yet available. No payment is requested from this information card.</AppText>
+        <AppText variant="caption">This card displays the catalog only. Checkout availability is checked separately on the verified billing screen.</AppText>
       </Card>
       {promotions ? <>
         <AppText variant="heading">Plant visibility promotions</AppText>
