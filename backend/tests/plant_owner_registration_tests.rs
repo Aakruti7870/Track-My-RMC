@@ -145,3 +145,85 @@ async fn invalid_registration_never_persists(db: PgPool) {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+
+async fn lifecycle_get(app: &Router, user: Uuid, role: &str) -> (StatusCode, Value) {
+    let token = trackmyrmc_backend::auth::jwt::generate_token(
+        user, role, "910000000000", None,
+        &"owner-registration-test-secret".repeat(4), 1,
+    ).unwrap();
+    let response = app.clone().oneshot(
+        Request::builder().uri("/api/plant-plans/lifecycle")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty()).unwrap()
+    ).await.unwrap();
+    let status = response.status();
+    if status == StatusCode::OK {
+        assert_eq!(response.headers().get("cache-control").unwrap().to_str().unwrap(), "no-store");
+    }
+    let bytes = to_bytes(response.into_body(), 100_000).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[sqlx::test]
+async fn subscription_lifecycle_is_tenant_scoped_and_preserves_expired_history(db: PgPool) {
+    async fn user(db: &PgPool, phone: &str, role: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO users(phone,full_name,role,hashed_password,is_active)
+            VALUES($1,'Billing Fixture',$2,'test-only',TRUE) RETURNING id")
+            .bind(phone).bind(role).fetch_one(db).await.unwrap()
+    }
+    async fn plant(db: &PgPool, owner: Uuid, code: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,state,pincode,contact_phone,is_active)
+            VALUES($1,$2,$2,19,73,'Fixture','Panvel','MH','410206','9000000000',TRUE) RETURNING id")
+            .bind(owner).bind(code).fetch_one(db).await.unwrap()
+    }
+    let owner = user(&db, "919000000001", "owner").await;
+    let outsider = user(&db, "919000000002", "owner").await;
+    let staff = user(&db, "919000000003", "accountant").await;
+    let driver = user(&db, "919000000004", "driver").await;
+    let customer = user(&db, "919000000005", "customer").await;
+    let a = plant(&db, owner, "BILL-A").await;
+    let b = plant(&db, owner, "BILL-B").await;
+    let c = plant(&db, outsider, "BILL-C").await;
+    sqlx::query("INSERT INTO plant_staff(plant_id,user_id,role,is_active,employment_status)
+        VALUES($1,$2,'accountant',TRUE,'ACTIVE')")
+        .bind(a).bind(staff).execute(&db).await.unwrap();
+    let sku: Uuid = sqlx::query_scalar("INSERT INTO plant_subscription_plans(plan_code,name,monthly_price)
+        VALUES('TEST-MONTH','Fixture Monthly',100) RETURNING id")
+        .fetch_one(&db).await.unwrap();
+    sqlx::query("INSERT INTO plant_plan_subscriptions(plant_id,plan_id,status,current_period_start,current_period_end)
+        VALUES($1,$3,'ACTIVE',NOW()-INTERVAL '1 day',NOW()+INTERVAL '2 days'),
+              ($2,$3,'ACTIVE',NOW()-INTERVAL '40 days',NOW()-INTERVAL '10 days')")
+        .bind(a).bind(b).bind(sku).execute(&db).await.unwrap();
+    let app = app(db.clone());
+    let (status, own) = lifecycle_get(&app, owner, "owner").await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    let plants = own["plants"].as_array().unwrap();
+    assert_eq!(plants.len(), 2);
+    assert_eq!(plants[0]["plant_id"], a.to_string());
+    assert_eq!(plants[0]["subscription"]["status"], "ACTIVE");
+    assert_eq!(plants[0]["subscription"]["days_remaining"], 2);
+    assert_eq!(plants[1]["plant_id"], b.to_string());
+    assert_eq!(plants[1]["subscription"]["status"], "EXPIRED");
+    assert_eq!(plants[1]["subscription"]["days_remaining"], 0);
+    assert_eq!(own["checkout_available"], false);
+
+    let (status, assigned) = lifecycle_get(&app, staff, "accountant").await;
+    assert_eq!(status, StatusCode::OK, "{assigned}");
+    assert_eq!(assigned["plants"].as_array().unwrap().len(), 1);
+    assert_eq!(assigned["plants"][0]["plant_id"], a.to_string());
+    let (status, foreign) = lifecycle_get(&app, outsider, "owner").await;
+    assert_eq!(status, StatusCode::OK, "{foreign}");
+    assert_eq!(foreign["plants"].as_array().unwrap().len(), 1);
+    assert_eq!(foreign["plants"][0]["plant_id"], c.to_string());
+    assert!(foreign["plants"][0]["subscription"].is_null());
+
+    assert_eq!(lifecycle_get(&app, driver, "driver").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(lifecycle_get(&app, customer, "customer").await.0, StatusCode::FORBIDDEN);
+    let retained: bool = sqlx::query_scalar("SELECT is_active FROM rmc_plants WHERE id=$1")
+        .bind(b).fetch_one(&db).await.unwrap();
+    assert!(retained);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plant_plan_subscriptions")
+        .fetch_one(&db).await.unwrap();
+    assert_eq!(count, 2);
+}
