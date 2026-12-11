@@ -427,6 +427,166 @@ fn refund_minor(value: &Value) -> Option<i64> {
     (minor > 0 && exact == minor).then_some(minor)
 }
 
+// Provider lists are fetched independently of signed webhook content.
+// Retain only identity, amount, status and deadline; never customer or card data.
+struct ProviderException {
+    kind: &'static str,
+    id: String,
+    amount: i64,
+    status: String,
+    respond_by: Option<String>,
+    requires_review: bool,
+}
+
+fn provider_exceptions(
+    refunds: &Value,
+    disputes: &Value,
+    gateway: &str,
+    payment: &str,
+    minor: i64,
+) -> Result<Vec<ProviderException>, AppError> {
+    let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (kind, list) in [("REFUND", refunds), ("DISPUTE", disputes)] {
+        let list = list
+            .as_array()
+            .ok_or_else(|| AppError::Conflict("Provider exception list unavailable".into()))?;
+        for entry in list {
+            let (id, amount, status, order_id, payment_id, currency, deadline) =
+                if kind == "REFUND" {
+                    (
+                        &entry["cf_refund_id"],
+                        &entry["refund_amount"],
+                        &entry["refund_status"],
+                        &entry["order_id"],
+                        &entry["cf_payment_id"],
+                        &entry["refund_currency"],
+                        None,
+                    )
+                } else {
+                    (
+                        &entry["cf_dispute_id"],
+                        &entry["dispute_amount"],
+                        &entry["dispute_status"],
+                        &entry["order_details"]["order_id"],
+                        &entry["order_details"]["cf_payment_id"],
+                        &entry["dispute_amount_currency"],
+                        entry["respond_by"].as_str(),
+                    )
+                };
+            let id = payment_ref(id)
+                .ok_or_else(|| AppError::Conflict("Provider exception ID unavailable".into()))?;
+            let amount = refund_minor(amount)
+                .filter(|value| *value <= minor)
+                .ok_or_else(|| AppError::Conflict("Provider exception amount mismatch".into()))?;
+            let status = status
+                .as_str()
+                .filter(|v| {
+                    !v.is_empty()
+                        && v.len() <= 100
+                        && v.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+                })
+                .ok_or_else(|| AppError::Conflict("Provider exception status unavailable".into()))?;
+            if order_id.as_str() != Some(gateway)
+                || payment_ref(payment_id).as_deref() != Some(payment)
+                || currency.as_str() != Some("INR")
+                || !seen.insert((kind, id.clone()))
+            {
+                return Err(AppError::Conflict(
+                    "Provider exception identity mismatch".into(),
+                ));
+            }
+            let requires_review = if kind == "REFUND" {
+                !matches!(status, "CANCELLED" | "FAILED" | "REJECTED")
+            } else {
+                !matches!(
+                    status,
+                    "DISPUTE_MERCHANT_WON"
+                        | "CHARGEBACK_MERCHANT_WON"
+                        | "RETRIEVAL_MERCHANT_WON"
+                        | "PRE_ARBITRATION_MERCHANT_WON"
+                        | "ARBITRATION_MERCHANT_WON"
+                )
+            };
+            entries.push(ProviderException {
+                kind,
+                id,
+                amount,
+                status: status.to_owned(),
+                respond_by: deadline
+                    .filter(|v| v.len() <= 100 && !v.chars().any(char::is_control))
+                    .map(str::to_owned),
+                requires_review,
+            });
+        }
+    }
+    let mut total = 0_i64;
+    for entry in entries
+        .iter()
+        .filter(|e| e.kind == "REFUND" && e.status == "SUCCESS")
+    {
+        total = total
+            .checked_add(entry.amount)
+            .ok_or_else(|| AppError::Conflict("Provider refund overflow".into()))?;
+    }
+    if total > minor {
+        return Err(AppError::Conflict("Provider refunds exceed payment".into()));
+    }
+    Ok(entries)
+}
+
+async fn store_provider_exceptions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    gateway: &str,
+    payment: &str,
+    entries: &[ProviderException],
+) -> Result<bool, AppError> {
+    for entry in entries {
+        let result = sqlx::query(
+            "INSERT INTO commercial_provider_exceptions(gateway_order_id,kind,provider_id,payment_id,
+             amount_minor,provider_status,respond_by,requires_review)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+             ON CONFLICT(kind,provider_id) DO UPDATE SET
+                provider_status=CASE WHEN commercial_provider_exceptions.kind='REFUND'
+                    AND commercial_provider_exceptions.provider_status='SUCCESS'
+                    THEN 'SUCCESS' ELSE EXCLUDED.provider_status END,
+                respond_by=EXCLUDED.respond_by,
+                requires_review=CASE WHEN commercial_provider_exceptions.kind='REFUND'
+                    AND commercial_provider_exceptions.provider_status='SUCCESS'
+                    THEN TRUE ELSE EXCLUDED.requires_review END,
+                last_checked_at=clock_timestamp()
+             WHERE commercial_provider_exceptions.gateway_order_id=EXCLUDED.gateway_order_id
+             AND commercial_provider_exceptions.payment_id=EXCLUDED.payment_id
+             AND commercial_provider_exceptions.amount_minor=EXCLUDED.amount_minor",
+        )
+        .bind(gateway)
+        .bind(entry.kind)
+        .bind(&entry.id)
+        .bind(payment)
+        .bind(entry.amount)
+        .bind(&entry.status)
+        .bind(&entry.respond_by)
+        .bind(entry.requires_review)
+        .execute(&mut **tx)
+        .await?;
+        if result.rows_affected() != 1 {
+            return Err(AppError::Conflict(
+                "Provider exception already bound to another payment".into(),
+            ));
+        }
+    }
+    // Previously recorded unresolved events are retained even if omitted from
+    // a later provider response.
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM commercial_provider_exceptions
+         WHERE gateway_order_id=$1 AND (requires_review OR payment_id<>$2))",
+    )
+    .bind(gateway)
+    .bind(payment)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Result<(), AppError> {
     let row=sqlx::query("SELECT plant_id,gateway_order_id,amount_minor,provider_payment_id FROM commercial_live_orders WHERE id=$1")
         .bind(id).fetch_one(&state.db).await?;
@@ -517,6 +677,8 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
     if successful > minor {
         return Err(AppError::Conflict("Refund total exceeds payment".into()));
     }
+    let disputes = get(keys, &gateway, "/disputes").await?;
+    let exceptions = provider_exceptions(&refunds, &disputes, &gateway, &payment, minor)?;
     let mut tx = state.db.begin().await?;
     sqlx::query("SELECT id FROM rmc_plants WHERE id=$1 FOR UPDATE")
         .bind(plant)
@@ -545,7 +707,9 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
             "Previously reconciled refund has a different payment identity".into(),
         ));
     }
-    let review = prior_refunds.1
+    let exception_review = store_provider_exceptions(&mut tx, &gateway, &payment, &exceptions).await?;
+    let review = exception_review
+        || prior_refunds.1
         || entries
             .iter()
             .any(|(_, _, status)| matches!(*status, "SUCCESS" | "PENDING" | "ONHOLD" | "REVIEW"));
@@ -601,7 +765,7 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
                 INSERT INTO commercial_live_outbox(event_key,plant_id,order_id,recipient_user,recipient,subject,body)
                 SELECT 'refund-review/'||id::text,plant_id,id,payer_id,billing_email,
                     'TrackMyRMC payment requires financial review',
-                    'A refund event was reconciled for your order. Review the status in billing or contact support@trackmyrmc.com / +91 74982 86760. This is not a guarantee of bank settlement.'
+                    'A refund or dispute event was reconciled for your order. Review the status in billing or contact support@trackmyrmc.com / +91 74982 86760. This is not a guarantee of bank settlement.'
                 FROM commercial_live_orders WHERE id=$1
                 ON CONFLICT(event_key) DO NOTHING RETURNING recipient_user,id,subject,body
              ) INSERT INTO notifications(user_id,title,body,notification_type,reference_id)
@@ -990,10 +1154,10 @@ async fn reconcile_registration(state: &AppState, id: Uuid, keys: &(String,Strin
         return Err(AppError::Conflict("Registration payment identity requires review".into()));
     }
     let payment = matches.pop().ok_or_else(|| AppError::Conflict("Registration payment unavailable".into()))?;
-    // Any non-terminal or successful refund is held for review; no activation.
-    let refunds = get(keys,&gateway,"/refunds").await?;
-    let review = refunds.as_array().ok_or_else(|| AppError::Conflict("Refund list unavailable".into()))?
-        .iter().any(|r| !matches!(r["refund_status"].as_str(),Some("FAILED"|"CANCELLED")));
+    // Any non-terminal or successful refund or unresolved dispute is held.
+    let refunds = get(keys, &gateway, "/refunds").await?;
+    let disputes = get(keys, &gateway, "/disputes").await?;
+    let exceptions = provider_exceptions(&refunds, &disputes, &gateway, &payment, minor)?;
     let mut tx = state.db.begin().await?;
     let current = sqlx::query("SELECT registration_id,status,provider_payment_id FROM commercial_registration_orders WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_one(&mut *tx).await?;
@@ -1003,6 +1167,7 @@ async fn reconcile_registration(state: &AppState, id: Uuid, keys: &(String,Strin
     if current.get::<Option<String>,_>("provider_payment_id").as_deref().is_some_and(|p| p!=payment) {
         return Err(AppError::Conflict("Registration payment identity changed".into()));
     }
+    let review = store_provider_exceptions(&mut tx, &gateway, &payment, &exceptions).await?;
     let status = if review { "REVIEW" } else { "PAID_AWAITING_APPROVAL" };
     sqlx::query("UPDATE commercial_registration_orders SET status=$2,provider_payment_id=$3,
         verified_at=COALESCE(verified_at,clock_timestamp()),next_reconcile_at=clock_timestamp()+INTERVAL '1 hour' WHERE id=$1")
@@ -1172,6 +1337,8 @@ pub async fn webhook(
     let gateway = event["data"]["order"]["order_id"]
         .as_str()
         .or_else(|| event["data"]["refund"]["order_id"].as_str())
+        .or_else(|| event["data"]["dispute"]["order_details"]["order_id"].as_str())
+        .or_else(|| event["data"]["order_details"]["order_id"].as_str())
         .ok_or_else(|| AppError::BadRequest("Missing provider order ID".into()))?;
     let id: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM commercial_live_orders WHERE gateway_order_id=$1")
