@@ -357,6 +357,18 @@ pub async fn get_lifecycle(
                         THEN GREATEST(0, CEIL(EXTRACT(EPOCH FROM (s.current_period_end - NOW())) / 86400))::bigint
                         ELSE 0 END
                 ) END,
+            'promotion_cycle', jsonb_build_object(
+                'cycle_number', COALESCE(pc.cycle_number, 1)
+                    + CASE WHEN pc.used_count = 3 THEN 1 ELSE 0 END,
+                'used_days', CASE WHEN pc.used_count = 3 THEN '[]'::jsonb
+                    ELSE COALESCE(pc.used_days, '[]'::jsonb) END,
+                'available_days', CASE WHEN pc.used_count = 3 THEN '[7,15,30]'::jsonb
+                    ELSE to_jsonb(ARRAY(
+                        SELECT d FROM unnest(ARRAY[7,15,30]) AS durations(d)
+                        WHERE NOT (COALESCE(pc.used_days, '[]'::jsonb) @> jsonb_build_array(d))
+                        ORDER BY d
+                    )) END
+            ),
             'promotion', CASE WHEN pr.id IS NULL THEN NULL ELSE
                 jsonb_build_object(
                     'status', CASE WHEN pr.status = 'ACTIVE' AND pr.ends_at <= NOW()
@@ -379,6 +391,15 @@ pub async fn get_lifecycle(
             LIMIT 1
         ) s ON TRUE
         LEFT JOIN plant_promotions pr ON pr.plant_id = p.id
+        LEFT JOIN LATERAL (
+            SELECT purchase.cycle_number, COUNT(*) AS used_count,
+                   jsonb_agg(purchase.duration_days ORDER BY purchase.duration_days) AS used_days
+            FROM plant_promotion_cycle_purchases purchase
+            WHERE purchase.plant_id = p.id
+            GROUP BY purchase.cycle_number
+            ORDER BY purchase.cycle_number DESC
+            LIMIT 1
+        ) pc ON TRUE
         WHERE p.is_active AND (
             ($2 IN ('owner', 'plant_owner') AND p.owner_id = $1)
             OR EXISTS (
