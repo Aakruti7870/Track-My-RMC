@@ -273,3 +273,104 @@ async fn annual_launch_policy_requires_current_verified_annual_period(db: PgPool
         .unwrap();
     assert!(!annual(&db, plant).await);
 }
+
+#[sqlx::test]
+async fn refund_instruction_requires_verified_payment_and_dual_control(db: PgPool) {
+    let (owner, plant) = fixture(&db, "REFUND-INSTRUCTION").await;
+    let (reviewer, _) = fixture(&db, "REFUND-REVIEWER").await;
+    let order = reserve(&db, owner, plant, "ESSENTIAL_1M", "refund", 999900)
+        .await
+        .unwrap();
+    let gateway = format!("trmc_live_{}", order.simple());
+    let id = Uuid::new_v4();
+    let insert = "INSERT INTO commercial_refund_requests
+        (id,live_order_id,gateway_order_id,payment_id,merchant_refund_id,amount_minor,reason,requested_by)
+        VALUES($1,$2,$3,'901',$4,$5,'Synthetic refund reason',$6)";
+    let pending = sqlx::query(insert)
+        .bind(id)
+        .bind(order)
+        .bind(&gateway)
+        .bind(format!("tmr{}", id.simple()))
+        .bind(100_i64)
+        .bind(owner)
+        .execute(&db)
+        .await;
+    assert!(pending.is_err());
+    verify(&db, order, "901").await.unwrap();
+    let excessive = sqlx::query(insert)
+        .bind(id)
+        .bind(order)
+        .bind(&gateway)
+        .bind(format!("tmr{}", id.simple()))
+        .bind(999901_i64)
+        .bind(owner)
+        .execute(&db)
+        .await;
+    assert!(excessive.is_err());
+    sqlx::query(insert)
+        .bind(id)
+        .bind(order)
+        .bind(&gateway)
+        .bind(format!("tmr{}", id.simple()))
+        .bind(100_i64)
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    let duplicate = Uuid::new_v4();
+    let second = sqlx::query(insert)
+        .bind(duplicate)
+        .bind(order)
+        .bind(&gateway)
+        .bind(format!("tmr{}", duplicate.simple()))
+        .bind(100_i64)
+        .bind(owner)
+        .execute(&db)
+        .await;
+    assert!(second.is_err());
+    let approve = "UPDATE commercial_refund_requests SET status='SUBMITTING',
+        decided_by=$2,decision_reason='Synthetic approved refund',decided_at=NOW() WHERE id=$1";
+    let self_approval = sqlx::query(approve)
+        .bind(id)
+        .bind(owner)
+        .execute(&db)
+        .await;
+    assert!(self_approval.is_err());
+    sqlx::query(approve)
+        .bind(id)
+        .bind(reviewer)
+        .execute(&db)
+        .await
+        .unwrap();
+    let mutation =
+        sqlx::query("UPDATE commercial_refund_requests SET amount_minor=200 WHERE id=$1")
+            .bind(id)
+            .execute(&db)
+            .await;
+    assert!(mutation.is_err());
+    let unverified_success =
+        sqlx::query("UPDATE commercial_refund_requests SET status='SUCCESS' WHERE id=$1")
+            .bind(id)
+            .execute(&db)
+            .await;
+    assert!(unverified_success.is_err());
+    sqlx::query("UPDATE commercial_refund_requests SET status='SUCCESS',provider_status='SUCCESS',
+        provider_refund_id='902' WHERE id=$1")
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let reversal =
+        sqlx::query("UPDATE commercial_refund_requests SET status='PENDING' WHERE id=$1")
+            .bind(id)
+            .execute(&db)
+            .await;
+    assert!(reversal.is_err());
+    let invoice: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM commercial_live_invoices WHERE order_id=$1")
+            .bind(order)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(invoice, 1);
+}
