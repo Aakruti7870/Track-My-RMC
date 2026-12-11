@@ -1287,6 +1287,10 @@ pub fn build_app_router(state: AppState) -> Router {
         )
         // --- Plant Subscriptions & Commercial Plans ---
         .route(
+            "/api/payments/cashfree/commercial-sandbox/plants/:plant_id",
+            get(commercial_cashfree_sandbox::context),
+        )
+        .route(
             "/api/payments/cashfree/commercial-sandbox/checkout",
             post(commercial_cashfree_sandbox::checkout),
         )
