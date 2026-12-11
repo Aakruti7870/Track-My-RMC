@@ -144,6 +144,14 @@ pub async fn context(
     if !member(&state, &user, plant).await? {
         return Err(AppError::NotFound("Commercial plant unavailable".into()));
     }
+    let can_purchase = purchase_role_allowed(&user.role)
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM rmc_plants WHERE id=$1 AND owner_id=$2 AND is_active)",
+        )
+        .bind(plant)
+        .bind(user.user_id)
+        .fetch_one(&state.db)
+        .await?;
     let catalog = read_catalog(&state).await?;
     let packages: Vec<Value> = [
         ("ESSENTIAL_1M", "Essential Monthly"),
@@ -194,7 +202,7 @@ pub async fn context(
         "seller":seller.seller,"seller_address":seller.address,"terms_version":seller.terms_version,
         "terms_url":seller.terms_url,"refund_url":seller.refund_url,"catalog_version":catalog.version,
         "packages":packages,"pending":pending,"other_pending":other_pending,"recent":recent,"promotion_cycle":cycle,
-        "can_purchase":purchase_role_allowed(&user.role),
+        "can_purchase":can_purchase,
         "tax_minor":0,"tax_mode":"UNREGISTERED_APPROVED"})),
     ))
 }
@@ -276,9 +284,7 @@ pub async fn checkout(
         WHERE p.id=$1 AND p.is_active AND u.is_active AND u.role=$3 AND u.work_email_verified_at IS NOT NULL
         AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED')
         AND NOT EXISTS(SELECT 1 FROM play_review_fixtures f WHERE f.plant_id=p.id OR f.user_id=u.id)
-        AND (($3 IN ('owner','plant_owner') AND p.owner_id=u.id) OR EXISTS(
-        SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=u.id AND ps.role=$3
-        AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE')) FOR UPDATE OF p")
+        AND $3 IN ('owner','plant_owner') AND p.owner_id=u.id FOR UPDATE OF p")
         .bind(input.plant_id).bind(user.user_id).bind(&user.role).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Forbidden("Approved plant payer required".into()))?;
     let existing = sqlx::query(
