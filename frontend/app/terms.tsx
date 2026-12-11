@@ -1,5 +1,6 @@
 import React from "react";
 import { ScrollView, View } from "react-native";
+import { Link } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/src/components/ui/AppText";
@@ -32,6 +33,10 @@ export default function Terms() {
         <Section title="Payments and third parties">Cashfree and other payment, mapping, KYC, notification and authentication providers may have their own terms. TrackMyRMC does not store card details, CVV or UPI PIN and cannot guarantee third-party availability. Payments for digital subscriptions or software access are not part of the customer RMC prepaid checkout.</Section>
         <Section title="Acceptable use">Do not misuse the service, attempt unauthorized access, submit fraudulent records, interfere with tracking or security controls, or use TrackMyRMC for unlawful activity.</Section>
         <Section title="Service availability and changes">Features and security controls may change as the service evolves. Reasonable efforts are made to keep TrackMyRMC available, but uninterrupted operation cannot be guaranteed where networks, devices, maintenance or third-party services are outside our control.</Section>
+        <Card style={{gap:spacing.sm}}>
+          <Link href="/commercial-terms"><AppText color={colors.brand}>Commercial subscription terms</AppText></Link>
+          <Link href="/refund-policy"><AppText color={colors.brand}>Commercial cancellation and refund policy</AppText></Link>
+        </Card>
         <Section title="Contact">Questions about these terms can be sent to support@trackmyrmc.com or support@goldetech.com.</Section>
       </ScrollView>
     </View>
