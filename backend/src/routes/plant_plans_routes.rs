@@ -425,20 +425,35 @@ pub async fn get_lifecycle(
 }
 
 
+// Commercial catalog is authoritative for the isolated checkout adapter.
+pub(super) fn commercial_price_minor(sku: &str) -> Option<i64> {
+    match sku {
+        "ESSENTIAL_1M" => Some(999900),
+        "PROFESSIONAL_3M" => Some(2599900),
+        "BUSINESS_6M" => Some(4499900),
+        "ENTERPRISE_12M" => Some(7999900),
+        "PROMOTION_7D" => Some(49900),
+        "PROMOTION_15D" => Some(89900),
+        "PROMOTION_30D" => Some(149900),
+        _ => None,
+    }
+}
+
 /// Proposed launch price display, not an authorization to collect money.
 /// Prices in integer paise; no free commercial SKU or reviewer exemption here.
 /// Replace with a versioned admin-approved price catalog before enabling checkout.
 pub async fn get_launch_catalog() -> impl IntoResponse {
-    const MONTHLY_MINOR: i64 = 999900;
+    let monthly_minor = commercial_price_minor("ESSENTIAL_1M").expect("monthly SKU");
     let plans: Vec<_> = [
-        ("ESSENTIAL_1M", "Essential Monthly", "1 month", 1_i64, MONTHLY_MINOR, 0),
-        ("PROFESSIONAL_3M", "Professional Quarterly", "3 months", 3, 2599900, 0),
-        ("BUSINESS_6M", "Business Plus", "6 months", 6, 4499900, 0),
-        ("ENTERPRISE_12M", "Enterprise 360 Annual", "12 months", 12, 7999900, 3),
+        ("ESSENTIAL_1M", "Essential Monthly", "1 month", 1_i64, 0),
+        ("PROFESSIONAL_3M", "Professional Quarterly", "3 months", 3, 0),
+        ("BUSINESS_6M", "Business Plus", "6 months", 6, 0),
+        ("ENTERPRISE_12M", "Enterprise 360 Annual", "12 months", 12, 3),
     ]
     .into_iter()
-    .map(|(sku, name, duration, months, amount_minor, multi_role_accounts)| {
-        let reference_minor = MONTHLY_MINOR * months;
+    .map(|(sku, name, duration, months, multi_role_accounts)| {
+        let amount_minor = commercial_price_minor(sku).expect("catalog SKU");
+        let reference_minor = monthly_minor * months;
         let savings_minor = reference_minor - amount_minor;
         json!({
             "sku": sku, "name": name, "duration": duration, "days": 0,
@@ -460,9 +475,9 @@ pub async fn get_launch_catalog() -> impl IntoResponse {
             "tax_policy": "ADDITIONAL_WHERE_APPLICABLE",
             "plans": plans,
             "promotions": [
-                {"sku":"PROMOTION_7D","days":7,"amount_minor":49900},
-                {"sku":"PROMOTION_15D","days":15,"amount_minor":89900},
-                {"sku":"PROMOTION_30D","days":30,"amount_minor":149900}
+                {"sku":"PROMOTION_7D","days":7,"amount_minor":commercial_price_minor("PROMOTION_7D")},
+                {"sku":"PROMOTION_15D","days":15,"amount_minor":commercial_price_minor("PROMOTION_15D")},
+                {"sku":"PROMOTION_30D","days":30,"amount_minor":commercial_price_minor("PROMOTION_30D")}
             ]
         })),
     )
