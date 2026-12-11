@@ -66,6 +66,43 @@ async fn fetch(keys: &(String, String, Uuid), gateway: &str, suffix: &str) -> Re
     response.json().await.map_err(|_| AppError::Conflict("Invalid Cashfree response".into()))
 }
 
+/// Only a dedicated authorized test plant gets the web checkout capability.
+pub async fn context(State(state): State<AppState>, user: AuthUser, Path(plant): Path<Uuid>) -> Result<impl IntoResponse, AppError> {
+    let keys = configured(&state)?;
+    if !role_allowed(&user.role) || plant != keys.2 {
+        return Err(AppError::NotFound("Sandbox checkout unavailable".into()));
+    }
+    let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rmc_plants p JOIN users u ON u.id=$2
+        WHERE p.id=$1 AND p.is_active AND u.is_active AND u.role=$3
+          AND NOT EXISTS(SELECT 1 FROM play_review_fixtures f WHERE f.plant_id=p.id OR f.user_id=u.id)
+          AND (($3 IN ('owner','plant_owner') AND p.owner_id=u.id) OR EXISTS(
+            SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=u.id
+            AND ps.role=$3 AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE')))")
+        .bind(plant).bind(user.user_id).bind(&user.role).fetch_one(&state.db).await?;
+    if !allowed { return Err(AppError::NotFound("Sandbox checkout unavailable".into())); }
+    let pending: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'sku',sku,'request_key',request_key,
+        'status',status,'amount_minor',amount_minor) FROM commercial_cashfree_sandbox_orders
+        WHERE plant_id=$1 AND payer_id=$2 AND status IN ('PENDING','REVIEW') LIMIT 1")
+        .bind(plant).bind(user.user_id).fetch_optional(&state.db).await?;
+    let other_pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commercial_cashfree_sandbox_orders
+        WHERE plant_id=$1 AND payer_id<>$2 AND status IN ('PENDING','REVIEW'))")
+        .bind(plant).bind(user.user_id).fetch_one(&state.db).await?;
+    let recent: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',o.id,'sku',o.sku,'amount_minor',o.amount_minor,
+        'status',o.status,'receipt_number',r.receipt_number,'email_status',r.email_status)
+        FROM commercial_cashfree_sandbox_orders o LEFT JOIN commercial_cashfree_sandbox_receipts r ON r.order_id=o.id
+        WHERE o.plant_id=$1 AND o.payer_id=$2 AND o.status='VERIFIED' ORDER BY o.verified_at DESC LIMIT 10")
+        .bind(plant).bind(user.user_id).fetch_all(&state.db).await?;
+    let packages: Vec<Value> = [
+        ("ESSENTIAL_1M","Essential Monthly"),("PROFESSIONAL_3M","Professional Quarterly"),
+        ("BUSINESS_6M","Business Plus"),("ENTERPRISE_12M","Enterprise 360 Annual"),
+        ("PROMOTION_7D","Visibility Boost — 7 days"),("PROMOTION_15D","Growth Boost — 15 days"),
+        ("PROMOTION_30D","Maximum Reach — 30 days")
+    ].into_iter().map(|(sku,name)|json!({"sku":sku,"name":name,"amount_minor":commercial_price_minor(sku)})).collect();
+    Ok((crate::auth::NO_STORE,Json(json!({"environment":"sandbox","terms_version":TERMS,
+        "plant_id":plant,"packages":packages,"pending":pending,"other_pending":other_pending,"recent":recent,
+        "terms_text":"Test mode only. No real funds, tax invoice, promotion or subscription access. Use Cashfree test payment details. Test receipts may be emailed only to the configured test mailbox. Do not enter real card or bank information."}))))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkout {
