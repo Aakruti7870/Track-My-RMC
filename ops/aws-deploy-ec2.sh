@@ -769,6 +769,7 @@ flags = (
     "COMMERCIAL_LIVE_REQUIRE_ANNUAL",
     "COMMERCIAL_LIVE_MERCHANT_APPROVED",
     "COMMERCIAL_LIVE_RECONCILE_ENABLED",
+    "COMMERCIAL_LIVE_REFUNDS_ENABLED",
     "COMMERCIAL_LIVE_EMAIL_ENABLED",
     "COMMERCIAL_LIVE_REMINDERS_ENABLED",
 )
@@ -798,6 +799,8 @@ for key in fields:
 if values["COMMERCIAL_LIVE_RECONCILE_ENABLED"] == "true":
     if not values["COMMERCIAL_LIVE_CLIENT_ID"].strip() or len(values["COMMERCIAL_LIVE_CLIENT_SECRET"]) < 16:
         sys.exit("Dedicated live commercial credentials required for reconciliation")
+if values["COMMERCIAL_LIVE_REFUNDS_ENABLED"] == "true" and (values["COMMERCIAL_LIVE_MERCHANT_APPROVED"] != "true" or values["COMMERCIAL_LIVE_RECONCILE_ENABLED"] != "true"):
+    sys.exit("Live refunds require approved merchant and reconciliation configuration")
 if values["COMMERCIAL_LIVE_REQUIRE_ANNUAL"] == "true" and values["COMMERCIAL_LIVE_MERCHANT_APPROVED"] != "true":
     sys.exit("Annual-only launch requires approved commercial merchant configuration")
 if values["COMMERCIAL_REGISTRATION_CHECKOUT_ENABLED"] == "true" and values["COMMERCIAL_LIVE_CHECKOUT_ENABLED"] != "true":
