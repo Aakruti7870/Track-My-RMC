@@ -29,6 +29,9 @@ try {
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage'];
     const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
     let registeredManual=false;const addedStaff=[];let stepUpVerified=false;
+    const catalogSkus=['ESSENTIAL_1M','PROFESSIONAL_3M','BUSINESS_6M','ENTERPRISE_12M','PROMOTION_7D','PROMOTION_15D','PROMOTION_30D'];
+    let catalogVersion=1,catalogPrices=[999900,2599900,4499900,7999900,49900,89900,149900];
+    let catalogReadFails=true,catalogWrites=0;
     const consentByPhone=new Map();
     const campaigns=[{id:'synthetic-campaign',name:'Test Release Campaign',segment:'Regional Builders',
       template:'synthetic_approved_template',status:'DRAFT'}];
@@ -50,6 +53,21 @@ try {
       }
       if(path.endsWith('/auth/me'))return reply({permissions:sessionPermissions});
       if(path==='/api/control-center/capabilities')return reply({permissions:sessionPermissions});
+      if(path==='/api/plant-plans/launch-catalog'&&route.request().method()==='GET'){
+        if(catalogReadFails){catalogReadFails=false;return route.fulfill({status:503,json:{message:'Synthetic catalog unavailable'}});}
+        const items=catalogSkus.map((sku,i)=>({sku,amount_minor:catalogPrices[i]}));
+        return reply({catalog_version:catalogVersion,checkout_available:false,plans:items.slice(0,4),promotions:items.slice(4)});
+      }
+      if(path==='/api/control-center/commercial-catalog'&&route.request().method()==='POST'){
+        assert.equal(route.request().headers().authorization,'Bearer synthetic-token-'+currentEmail);
+        if(!stepUpVerified)return route.fulfill({status:403,json:{message:'Recent authenticator verification is required for this action'}});
+        const body=route.request().postDataJSON();
+        assert.equal(body.expected_version,catalogVersion);
+        assert.deepEqual(body.prices,[999900,2599900,4499900,7999900,49900,89900,150000]);
+        assert.equal(body.reason,'Synthetic promotion price revision');
+        catalogPrices=[...body.prices];catalogVersion++;catalogWrites++;
+        return reply({catalog_version:catalogVersion,checkout_available:false});
+      }
       if(path.endsWith('/summary'))return reply({kpis:[{label:'Onboarding Requests',value:1}]});
       if(path==='/api/control-center/whatsapp/stats')return reply({counts:{conversations:0,unread:0,incoming_today:0},replies_enabled:false});
       if(path==='/api/control-center/whatsapp/chats')return reply({threads:[]});
@@ -270,6 +288,31 @@ try {
     await goAdmin('Plant Master');
     assert.equal(await adminNav('Plant Master').getAttribute('aria-current'), 'page');
     await page.getByLabel('Plant Master search').waitFor();
+    const catalog=page.getByRole('region',{name:'Commercial plan pricing'});
+    await catalog.getByText('Could not load commercial catalog. Refresh before editing.').waitFor();
+    assert.equal(await catalog.getByRole('button',{name:'Publish price version'}).count(),0,'Unavailable catalog cannot be published');
+    await catalog.getByRole('button',{name:'Refresh pricing'}).click();
+    await catalog.getByText('Catalog version 1',{exact:true}).waitFor();
+    const promotionPrice=catalog.getByLabel('Promotion · 30 days (INR)',{exact:true});
+    const revisionReason=catalog.getByLabel('Reason for revision (10–500 characters)',{exact:true});
+    const publishPrice=catalog.getByRole('button',{name:'Publish price version',exact:true});
+    assert.equal(await promotionPrice.inputValue(),'1499.00');
+    assert.equal(await publishPrice.isDisabled(),true,'Catalog changes require an audit reason');
+    await revisionReason.fill('Synthetic promotion price revision');
+    await promotionPrice.fill('1500.001');
+    assert.equal(await publishPrice.isDisabled(),true,'Reject fractional paise');
+    await promotionPrice.fill('1500.00');
+    await publishPrice.click();
+    await page.getByLabel('Step-up authenticator code',{exact:true}).fill('123456');
+    assert.equal(catalogWrites,0,'No pricing publication before MFA');
+    await button('Verify and continue').click();
+    await catalog.getByText('Catalog version 2',{exact:true}).waitFor();
+    assert.equal(catalogWrites,1,'Publish one version only');
+    assert.equal(await promotionPrice.inputValue(),'1500.00');
+    assert.equal(await revisionReason.inputValue(),'');
+    await promotionPrice.fill('1600.00');
+    await revisionReason.fill('Unpublished synthetic edit');
+    stepUpVerified=false;
     await goAdmin('Settings');
     await button('Light').click();
     assert.match(await page.locator('main').getAttribute('class')||'',/tm-light/,'light theme should use warm app tokens');
@@ -406,6 +449,11 @@ try {
     assert.equal(await page.getByText('Second Custom Channel',{exact:true}).count(),0);
     assert.equal(await page.getByRole('heading',{name:/Step 2 — Channel Created:/}).count(),0);
     assert.equal(await button('Close plant record').count(),0);
+    await goAdmin('Plant Master');
+    await catalog.getByText('Catalog version 2',{exact:true}).waitFor();
+    assert.equal(await promotionPrice.inputValue(),'1500.00','Only saved catalog prices survive account switch');
+    assert.equal(await revisionReason.inputValue(),'','Unpublished pricing reasons do not survive sign-out');
+    assert.equal(catalogWrites,1,'Navigation or session changes cannot publish prices');
     await goAdmin('Approval Queue');
     await button('Plant Owner approvals and access').click();
     for(const label of ['Registered Plant Owner account ID','Reason for privileged change'])assert.equal(await page.getByLabel(label,{exact:true}).inputValue(),'');
