@@ -1296,6 +1296,10 @@ pub fn build_app_router(state: AppState) -> Router {
             get(commercial_cashfree_live::context),
         )
         .route(
+            "/api/payments/cashfree/commercial-live/plants/:plant_id/history",
+            get(commercial_cashfree_live::history),
+        )
+        .route(
             "/api/payments/cashfree/commercial-live/checkout",
             post(commercial_cashfree_live::checkout),
         )
