@@ -7,7 +7,7 @@ import { Button } from "@/src/components/ui/Button";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { spacing } from "@/src/theme/tokens";
 
-type Plan = { sku: string; name: string; duration: string; days: number; months: number; amount_minor: number; multi_role_accounts: number };
+type Plan = { sku: string; name: string; duration: string; days: number; months: number; amount_minor: number; multi_role_accounts: number; monthly_reference_minor: number; savings_minor: number; savings_percent: number };
 type Promotion = { sku: string; days: number; amount_minor: number };
 type Catalog = { plans: Plan[]; promotions: Promotion[]; checkout_available: boolean };
 
@@ -41,6 +41,10 @@ export function PlantPlanInformation({ promotions = false }: { promotions?: bool
         <AppText variant="caption">{plan.duration}</AppText>
         <AppText variant="heading">{plan.name}</AppText>
         <AppText variant="title" color={colors.brand}>{price(plan.amount_minor)}</AppText>
+        {plan.savings_minor > 0 ? <>
+          <AppText variant="caption">Monthly plan equivalent: {price(plan.monthly_reference_minor)}</AppText>
+          <AppText variant="label" color={colors.success}>Save {price(plan.savings_minor)} · {plan.savings_percent}%</AppText>
+        </> : null}
         <AppText variant="bodyMuted">Standard plant modules and individual staff role access.</AppText>
         {plan.multi_role_accounts > 0 ? <AppText variant="label">Planned annual benefit: up to {plan.multi_role_accounts} owner-authorized multi-role staff accounts.</AppText> : null}
       </Card>)}
