@@ -10,6 +10,7 @@ type Refund = {
 };
 
 type Payment = {
+  provider?: 'cashfree'|'razorpay';
   id: string;
   sku: string;
   amount_minor: number;
@@ -23,6 +24,7 @@ type Payment = {
 };
 
 type RegistrationPayment = {
+  provider?: 'cashfree'|'razorpay';
   id: string; request_number: string; sku: string; amount_minor: number;
   status: string; verified_at: string | null;
 };
@@ -133,7 +135,7 @@ export function CommercialPayments({ plantId, canReconcile }: { plantId: string;
     {orders !== null && <p role="status">{orders.length === 0 ? 'No commercial payment records.' : orders.length + ' most recent commercial orders.'}</p>}
     {registrations.map(item=><article key={item.id} style={{marginTop:10,padding:12,border:'1px solid var(--tm-border)',borderRadius:8}}>
       <strong>Registration {item.request_number} · {item.sku} · {money(item.amount_minor)}</strong>
-      <p>Payment: {item.status} · Verified: {date(item.verified_at)}</p>
+      <p>Payment: {item.status} · Gateway: {item.provider==='razorpay'?'Razorpay':'Cashfree'} · Verified: {date(item.verified_at)}</p>
       <p>Link only after confirming this registration belongs to the selected, approved plant and owner. No new charge is created.</p>
       {canReconcile && item.status==='PAID_AWAITING_APPROVAL' && selectedRegistration!==item.id &&
         <button type="button" disabled={busy} onClick={()=>{setSelectedRegistration(item.id);setSelectedOrder(null);setReason('');}}>Link verified registration payment</button>}
@@ -145,7 +147,7 @@ export function CommercialPayments({ plantId, canReconcile }: { plantId: string;
     </article>)}
     {orders?.map(order=><article key={order.id} style={{marginTop:10,padding:12,border:'1px solid var(--tm-border)',borderRadius:8,overflowWrap:'anywhere'}}>
       <strong>{order.sku} · {money(order.amount_minor)}</strong>
-      <p style={{fontSize:13,margin:'6px 0'}}>Payment: {order.status} · Invoice: {order.invoice_number ?? 'Not issued'} · Email: {order.email_status ?? 'Not queued'}</p>
+      <p style={{fontSize:13,margin:'6px 0'}}>Payment: {order.status} · Gateway: {order.provider==='razorpay'?'Razorpay':'Cashfree'} · Invoice: {order.invoice_number ?? 'Not issued'} · Email: {order.email_status ?? 'Not queued'}</p>
       <p style={{fontSize:12,margin:'4px 0'}}>Order: {order.id}</p>
       <p style={{fontSize:12,margin:'4px 0'}}>Created: {date(order.created_at)} · Verified: {date(order.verified_at)}</p>
       {(order.refund_review || order.status === 'REVIEW') && <p role="status" style={{fontWeight:600}}>Financial review required. Reconcile with the provider before taking any action.</p>}
