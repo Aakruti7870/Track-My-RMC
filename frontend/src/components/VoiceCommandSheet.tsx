@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
@@ -124,6 +124,7 @@ export function VoiceCommandSheet({
   const [query, setQuery] = useState("");
   const [lang, setLang] = useState<SpeechLang>("en-IN");
   const [listening, setListening] = useState(false);
+  const [speechError, setSpeechError] = useState("");
   const inputRef = useRef<TextInput>(null);
   const recognitionRef = useRef<WebSpeechRecognition | null>(null);
 
@@ -137,45 +138,71 @@ export function VoiceCommandSheet({
         (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition
     );
 
-  const stopRecognition = () => {
-    try {
-      recognitionRef.current?.stop();
-    } catch {
-      // Ignore Web Speech stop errors when already inactive.
-    }
+  const disposeRecognition = useCallback(() => {
+    const previous = recognitionRef.current;
     recognitionRef.current = null;
+    if (!previous) return;
+    previous.onresult = null;
+    previous.onerror = null;
+    previous.onend = null;
+    try {
+      previous.stop();
+    } catch {
+      // Recognition may already be inactive.
+    }
+  }, []);
+  const stopRecognition = useCallback(() => {
+    disposeRecognition();
     setListening(false);
-  };
+  }, [disposeRecognition]);
 
   useEffect(() => {
     if (!visible) {
       stopRecognition();
       setQuery("");
+      setSpeechError("");
     }
-  }, [visible]);
-
-  useEffect(() => () => stopRecognition(), []);
+  }, [visible, stopRecognition]);
+  useEffect(() => () => disposeRecognition(), [disposeRecognition]);
 
   const startRecognition = (targetLang: SpeechLang) => {
-    const rec = createWebSpeechRecognition(targetLang);
+    stopRecognition();
+    setSpeechError("");
+    let rec: WebSpeechRecognition | null;
+    try {
+      rec = createWebSpeechRecognition(targetLang);
+    } catch {
+      setSpeechError("Voice recognition could not start. Type your command instead.");
+      inputRef.current?.focus();
+      return;
+    }
     if (!rec) {
-      // On Android/iOS AAB (RECORD_AUDIO intentionally blocked for Play compliance),
-      // focusing the TextInput lets users tap the OS keyboard mic with zero extra permissions.
+      // Native uses the existing OS keyboard dictation; no new audio permission.
       inputRef.current?.focus();
       return;
     }
     recognitionRef.current = rec;
     rec.onresult = event => {
-      const latest = event.results[event.results.length - 1]?.[0]?.transcript;
-      if (latest) setQuery(latest);
+      if (recognitionRef.current !== rec) return;
+      const transcript = Array.from(event.results, result => result[0]?.transcript ?? "").join(" ").trim();
+      if (transcript) setQuery(transcript);
     };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
+    rec.onerror = () => {
+      if (recognitionRef.current !== rec) return;
+      stopRecognition();
+      setSpeechError("Voice recognition unavailable. Check browser microphone access or type your command.");
+    };
+    rec.onend = () => {
+      if (recognitionRef.current !== rec) return;
+      recognitionRef.current = null;
+      setListening(false);
+    };
     try {
       setListening(true);
       rec.start();
     } catch {
-      setListening(false);
+      stopRecognition();
+      setSpeechError("Voice recognition could not start. Type your command instead.");
     }
   };
 
@@ -199,6 +226,7 @@ export function VoiceCommandSheet({
 
   const runCommand = (cmd: ParsedVoiceCommand) => {
     if (cmd.intent === "unknown") return;
+    stopRecognition();
     triggerSuccessHaptic();
     onClose();
     onExecute(cmd);
@@ -313,6 +341,8 @@ export function VoiceCommandSheet({
               />
             </Pressable>
           </View>
+
+          {speechError ? <AppText accessibilityRole="alert" variant="caption">{speechError}</AppText> : null}
 
           {query.trim().length > 0 ? (
             <Pressable

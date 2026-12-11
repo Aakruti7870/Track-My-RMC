@@ -346,6 +346,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [marketingImageId,setMarketingImageId]=useState('');
   const [marketingTemplates,setMarketingTemplates]=useState<Array<{name:string;language?:string;category?:string;image_required?:boolean}>>([]);
   const [marketingBusy,setMarketingBusy]=useState(false);
+  const marketingLoadVersion=useRef(0);
   const [showMarketing,setShowMarketing]=useState(false);
   const [placesQuery,setPlacesQuery]=useState('');
   const [googlePlaces,setGooglePlaces]=useState<GooglePlace[]>([]);
@@ -767,28 +768,32 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     finally{setGovBusy(false);}
   }
   async function loadMarketing() {
+    const requestVersion=++marketingLoadVersion.current;
     setShowMarketing(true);setMarketingBusy(true);setMarketingError('');
+    setMarketingTemplates([]);setMarketingTemplate('');setMarketingImageId('');
     try{
-      const [overviewRes, tplRes] = await Promise.all([
-        apiClient.get('/api/control-center/marketing/overview'),
-        apiClient.get('/api/control-center/whatsapp/templates').catch(()=>({data:{templates:[]}})),
-      ]);
+      const overviewRes = await apiClient.get('/api/control-center/marketing/overview');
+      if(requestVersion!==marketingLoadVersion.current)return;
       const data = overviewRes.data as MarketingStats;
       setMarketing(data);
-      const tpls = Array.isArray(tplRes.data?.templates) ? tplRes.data.templates.filter((t:{category?:string;language?:string})=>t.category==='MARKETING'&&(!data.sender_locale||t.language===data.sender_locale)) : [];
-      setMarketingTemplates(tpls);
-      if (!tpls.some((t:{name:string})=>t.name===marketingTemplate) && tpls.length > 0 && tpls[0]?.name) {
-        setMarketingTemplate(String(tpls[0].name));
-      }
       setMarketingSegment(current => {
         if (current && data.segments.some(s => s.id === current)) return current;
         return data.segments[0]?.id || '';
       });
-    }catch(e){setMarketingError(errorMessage(e));}
-    finally{setMarketingBusy(false);}
+      if(!data.sender_phone_id || !data.sender_role || !data.sender_locale) {
+        setMarketingError('Marketing sender configuration is incomplete. Contact the administrator before sending.');
+        return;
+      }
+      const tplRes=await apiClient.get('/api/control-center/whatsapp/templates?sender='+encodeURIComponent(data.sender_role));
+      if(requestVersion!==marketingLoadVersion.current)return;
+      const tpls = Array.isArray(tplRes.data?.templates) ? tplRes.data.templates.filter((t:{category?:string;language?:string})=>t.category==='MARKETING'&&t.language===data.sender_locale) : [];
+      setMarketingTemplates(tpls);
+    }catch(e){if(requestVersion===marketingLoadVersion.current)setMarketingError(errorMessage(e));}
+    finally{if(requestVersion===marketingLoadVersion.current)setMarketingBusy(false);}
   }
 
   async function startChannelMessaging() {
+    if(marketingBusy || !marketing?.sender_phone_id || !marketing.sender_role || !marketing.sender_locale)return;
     const channel = marketing?.segments.find(s => s.id === marketingSegment);
     if (!channel) {
       setMarketingError('Create or select a channel first.');
@@ -2249,7 +2254,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                               Broadcast: {activeChannel.name}
                             </h3>
                             <p style={{fontSize:12,color:'var(--tm-muted)',margin:'4px 0 0'}}>
-                              {activeChannel.members} contacts in this channel{activeChannel.ready!==undefined ? ' · '+activeChannel.ready+' consented for this sender' : ''}. STOP opt-outs are automatically excluded from sending.
+                              Active sender: {marketing.sender_role==='secondary'?'Secondary':marketing.sender_role==='primary'?'Primary':'Not configured'}{marketing.sender_locale?' · '+marketing.sender_locale:''}. {activeChannel.members} contacts in this channel{activeChannel.ready!==undefined ? ' · '+activeChannel.ready+' consented for this sender' : ''}. STOP opt-outs are automatically excluded from sending.
                             </p>
                           </div>
                           {marketing.sender_role && <MarketingContactConsent
@@ -2268,8 +2273,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                             </label>
                           )}
                           {marketingTemplates.find(t=>t.name===marketingTemplate)?.image_required && <label style={{fontSize:12}}>Meta-uploaded JPEG/PNG media ID (active sender)<input style={inputStyle} value={marketingImageId} inputMode="numeric" maxLength={32} onChange={e=>setMarketingImageId(e.target.value)} disabled={marketingBusy}/></label>}
-                          {!marketingTemplates.length&&<p role="status" style={{fontSize:12,margin:0}}>No approved WhatsApp template available. Refresh marketing data after template approval.</p>}
-                          <button type="button" disabled={marketingBusy||!marketingTemplates.some(t=>t.name===marketingTemplate)||activeChannel.members===0||(marketing.send_enabled&&activeChannel.ready===0)||Boolean(marketingTemplates.find(t=>t.name===marketingTemplate)?.image_required&&!/^\d{1,32}$/.test(marketingImageId.trim()))}
+                          {!marketingTemplates.length&&<p role="status" style={{fontSize:12,margin:0}}>No compatible approved WhatsApp template loaded for this sender and language. Refresh marketing data to retry.</p>}
+                          <button type="button" disabled={marketingBusy||!marketing.sender_phone_id||!marketing.sender_role||!marketing.sender_locale||!marketingTemplates.some(t=>t.name===marketingTemplate)||activeChannel.members===0||(marketing.send_enabled&&activeChannel.ready===0)||Boolean(marketingTemplates.find(t=>t.name===marketingTemplate)?.image_required&&!/^\d{1,32}$/.test(marketingImageId.trim()))}
                             onClick={()=>void startChannelMessaging()} style={{...buttonStyle,marginTop:2}}>
                             {marketingBusy ? 'Starting Messaging…' : 'Start Messaging'}
                           </button>

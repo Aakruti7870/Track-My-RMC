@@ -598,6 +598,11 @@ body { margin: 0; }
 .swc-warning{color:var(--tm-warning-text)!important}
 .swc-error{color:var(--tm-error-text)!important}
 .swc-stats{font-size:12px}
+.staff-workspace-config .swc-check{display:flex;align-items:center;gap:8px;min-height:36px;overflow-wrap:anywhere}
+.staff-workspace-config .swc-check input[type="checkbox"]{width:18px;height:18px;flex:0 0 18px;padding:0;margin:0;accent-color:var(--tm-orange-action)}
+.staff-workspace-config fieldset{min-width:0;margin:0;padding:8px;border:1px solid var(--tm-border);border-radius:8px}
+.swc-stats[aria-label="Configuration progress"]{justify-content:flex-start}
+.swc-stats[aria-label="Configuration progress"] span{padding:6px 8px;border:1px solid var(--tm-border);border-radius:6px;overflow-wrap:anywhere}
 .staff-workspace-config button{padding:9px 12px;border:1px solid var(--tm-control-outline);border-radius:7px;background:var(--tm-raised);color:var(--tm-text);cursor:pointer}
 .staff-workspace-config button.swc-primary{background:var(--tm-orange-action);color:var(--tm-on-action)}
 .staff-workspace-config button:disabled{opacity:.6;cursor:not-allowed}
