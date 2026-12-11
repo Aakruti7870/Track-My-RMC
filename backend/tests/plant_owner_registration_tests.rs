@@ -226,6 +226,56 @@ async fn subscription_lifecycle_is_tenant_scoped_and_preserves_expired_history(d
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plant_plan_subscriptions")
         .fetch_one(&db).await.unwrap();
     assert_eq!(count, 2);
+
+    // Synthetic paid records exercise the internal cycle recorder only;
+    // they are not evidence of actual provider verification or activation.
+    let mut payments = Vec::new();
+    for index in 0..5 {
+        let payment: Uuid = sqlx::query_scalar(
+            "INSERT INTO plant_plan_payments(plant_id,order_number,amount,payment_status,paid_at)
+             VALUES($1,$2,499,'PAID',NOW()) RETURNING id",
+        )
+        .bind(a)
+        .bind(format!("cycle-test-{index}"))
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        payments.push(payment);
+    }
+    async fn record(db: &PgPool, plant: Uuid, days: i32, payment: Uuid) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar("SELECT record_verified_plant_promotion_cycle($1,$2,$3)")
+            .bind(plant)
+            .bind(days)
+            .bind(payment)
+            .fetch_one(db)
+            .await
+    }
+    assert_eq!(record(&db, a, 15, payments[0]).await.unwrap(), 1);
+    assert_eq!(record(&db, a, 15, payments[0]).await.unwrap(), 1);
+    assert!(record(&db, a, 15, payments[1]).await.is_err());
+    assert!(record(&db, b, 7, payments[1]).await.is_err());
+    assert!(record(&db, a, 10, payments[1]).await.is_err());
+    let (_, own) = lifecycle_get(&app, owner, "owner").await;
+    let (_, assigned) = lifecycle_get(&app, staff, "accountant").await;
+    let first_cycle = &own["plants"][0]["promotion_cycle"];
+    assert_eq!(first_cycle["cycle_number"], 1);
+    assert_eq!(first_cycle["used_days"], json!([15]));
+    assert_eq!(first_cycle["available_days"], json!([7, 30]));
+    assert_eq!(&assigned["plants"][0]["promotion_cycle"], first_cycle);
+    assert_eq!(own["plants"][1]["promotion_cycle"]["available_days"], json!([7, 15, 30]));
+
+    assert_eq!(record(&db, a, 30, payments[2]).await.unwrap(), 1);
+    assert_eq!(record(&db, a, 7, payments[3]).await.unwrap(), 1);
+    let (_, reset) = lifecycle_get(&app, staff, "accountant").await;
+    assert_eq!(reset["plants"][0]["promotion_cycle"]["cycle_number"], 2);
+    assert_eq!(reset["plants"][0]["promotion_cycle"]["used_days"], json!([]));
+    assert_eq!(reset["plants"][0]["promotion_cycle"]["available_days"], json!([7, 15, 30]));
+    assert_eq!(record(&db, a, 7, payments[4]).await.unwrap(), 2);
+    // Replay of an old successful payment must never consume a new cycle slot.
+    assert_eq!(record(&db, a, 15, payments[0]).await.unwrap(), 1);
+    let (_, next) = lifecycle_get(&app, owner, "owner").await;
+    assert_eq!(next["plants"][0]["promotion_cycle"]["used_days"], json!([7]));
+    assert_eq!(next["plants"][0]["promotion_cycle"]["available_days"], json!([15, 30]));
 }
 
 
