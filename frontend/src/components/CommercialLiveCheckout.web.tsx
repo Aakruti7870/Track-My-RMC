@@ -8,19 +8,21 @@ import { Button } from "@/src/components/ui/Button";
 import { Card } from "@/src/components/ui/Card";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { spacing } from "@/src/theme/tokens";
+import { openRazorpayLive, type RazorpayLiveOrder } from "./RazorpayStandardCheckout.web";
 
 const BASE = "/payments/cashfree/commercial-live";
 const WEBSITE = "https://trackmyrmc.com";
 type Package = { sku: string; name: string; amount_minor: number };
 type Quote = { sku: string; key: string; version: number; amount: number; terms: string };
-type Order = { id: string; sku: string; request_key: string; status: string; amount_minor: number; catalog_version: number; terms_version: string; terms_url: string; refund_url: string };
+type Provider = "cashfree" | "razorpay";
+type Order = { provider?: Provider; id: string; sku: string; request_key: string; status: string; amount_minor: number; catalog_version: number; terms_version: string; terms_url: string; refund_url: string };
 type Refund = { id: string; amount_minor: number; status: string };
 type History = { id: string; sku: string; amount_minor: number; status: string; invoice_number: string | null; email_status: string | null; refund_review: boolean; refunds: Refund[] };
-type Context = { can_purchase: boolean; environment: string; plant_id: string; seller: string; seller_address: string; terms_version: string; terms_url: string; refund_url: string; catalog_version: number;
+type Context = { provider?: Provider; can_purchase: boolean; environment: string; plant_id: string; seller: string; seller_address: string; terms_version: string; terms_url: string; refund_url: string; catalog_version: number;
   packages: Package[]; pending: Order | null; other_pending: boolean; promotion_cycle: { cycle_number: number; used_days: number[] }; tax_minor: number; tax_mode: string };
-type Created = { id: string; environment: string; payment_session_id: string; amount_minor: number };
+type Created = RazorpayLiveOrder | { provider?: "cashfree"; id: string; environment: string; payment_session_id: string; amount_minor: number };
 type Result = { id: string; status: string; environment: string; invoice_number: string | null; email_status: string | null; refund_review: boolean; entitlement_activated: boolean };
-type Invoice = { document_type: string; invoice_number: string; issued_at: string; seller_name: string; seller_address: string; buyer_name: string; buyer_address: string; buyer_email: string; sku: string; currency: string; subtotal_minor: number; gst_minor: number; total_minor: number; payment_id: string; gateway_order_id: string; starts_at: string; ends_at: string; catalog_version: number; terms_version: string };
+type Invoice = { payment_provider?: Provider; provider_order_id?: string; document_type: string; invoice_number: string; issued_at: string; seller_name: string; seller_address: string; buyer_name: string; buyer_address: string; buyer_email: string; sku: string; currency: string; subtotal_minor: number; gst_minor: number; total_minor: number; payment_id: string; gateway_order_id: string; starts_at: string; ends_at: string; catalog_version: number; terms_version: string };
 type CashfreeFactory = (options: { mode: "production" }) => { checkout(options: { paymentSessionId: string; redirectTarget: "_modal" }): Promise<unknown> };
 let scriptPromise: Promise<CashfreeFactory> | null = null;
 
@@ -62,7 +64,7 @@ function downloadInvoice(invoice: Invoice) {
   doc.head.appendChild(style);
   const heading = doc.createElement("h1"); heading.textContent = "TrackMyRMC · Commercial invoice"; doc.body.appendChild(heading);
   const list = doc.createElement("dl");
-  const fields = [["Invoice",invoice.invoice_number],["Issued",date(invoice.issued_at)],["Seller",invoice.seller_name],["Seller address",invoice.seller_address],["Buyer",invoice.buyer_name],["Buyer address",invoice.buyer_address],["Billing email",invoice.buyer_email],["Package",invoice.sku],["Service starts",date(invoice.starts_at)],["Service ends",date(invoice.ends_at)],["Subtotal",money(invoice.subtotal_minor)],["GST collected",money(invoice.gst_minor)],["Amount paid",money(invoice.total_minor)],["Provider payment",invoice.payment_id],["Provider order",invoice.gateway_order_id],["Price version",String(invoice.catalog_version)],["Terms version",invoice.terms_version]];
+  const fields = [["Invoice",invoice.invoice_number],["Issued",date(invoice.issued_at)],["Seller",invoice.seller_name],["Seller address",invoice.seller_address],["Buyer",invoice.buyer_name],["Buyer address",invoice.buyer_address],["Billing email",invoice.buyer_email],["Package",invoice.sku],["Service starts",date(invoice.starts_at)],["Service ends",date(invoice.ends_at)],["Subtotal",money(invoice.subtotal_minor)],["GST collected",money(invoice.gst_minor)],["Amount paid",money(invoice.total_minor)],["Provider payment",invoice.payment_id],["Payment provider",invoice.payment_provider??"cashfree"],["Provider order",invoice.provider_order_id??invoice.gateway_order_id],["Price version",String(invoice.catalog_version)],["Terms version",invoice.terms_version]];
   for (const [label,value] of fields) {
     const dt=doc.createElement("dt");dt.textContent=label;const dd=doc.createElement("dd");dd.textContent=value;list.append(dt,dd);
   }
@@ -129,12 +131,24 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
         const key=pending?.request_key||retry.current?.key||window.crypto.randomUUID();
         retry.current={sku:selected.sku,key,version,amount,terms};
         const created=await apiPost<Created>(BASE+"/checkout",token,{plant_id:plantId,sku:selected.sku,idempotency_key:key,catalog_version:version,terms_version:terms,accepted:true});
-        if(created.environment!=="production"||created.amount_minor!==amount||!created.payment_session_id)throw new Error("Unexpected checkout response");
+        if(created.environment!=="production"||created.amount_minor!==amount)throw new Error("Unexpected checkout response");
         if(!active.current)return;
-        const factory=await cashfreeFactory();
-        if(!active.current)return;
-        try{await factory({mode:"production"}).checkout({paymentSessionId:created.payment_session_id,redirectTarget:"_modal"});}
-        finally{if(active.current)await reconcile(created.id);}
+        if(created.provider==="razorpay"){
+          const proof=await openRazorpayLive(created,()=>{if(active.current)setNotice("Payment failed. Retry only the same order.");},()=>active.current);
+          if(!active.current)return;
+          if(proof){
+            const verified=await apiPost<{id:string;signature_verified:boolean;payment_verified:boolean}>(
+              "/payments/razorpay/commercial-live/verify-payment",token,{id:created.id,...proof});
+            if(verified.id!==created.id||!verified.signature_verified)throw new Error("Invalid payment verification result");
+          } else setNotice("Checkout closed. Checking the existing payment.");
+          await reconcile(created.id);
+        }else{
+          if(!created.payment_session_id)throw new Error("Unexpected Cashfree session");
+          const factory=await cashfreeFactory();
+          if(!active.current)return;
+          try{await factory({mode:"production"}).checkout({paymentSessionId:created.payment_session_id,redirectTarget:"_modal"});}
+          finally{if(active.current)await reconcile(created.id);}
+        }
       }
     }catch(error){
       if(active.current)setNotice(apiErrorDetail(error,"Payment status uncertain. Refresh the same order before retrying."));
@@ -176,7 +190,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
         onPress={()=>setAccepted(v=>!v)} style={{paddingVertical:spacing.sm}}>
         <AppText variant="label">{accepted?"☑":"☐"} I accept the displayed package, price, terms and refund policy ({terms}).</AppText>
       </Pressable>
-      <Button label={pending?"Resume secure checkout":"Pay with Cashfree"} disabled={busy||!accepted||!canPurchase||context.other_pending||pending?.status==="REVIEW"} loading={busy} onPress={()=>{void run();}}/>
+      <Button label={pending?"Resume secure checkout":(context.provider==="razorpay"?"Pay with Razorpay":"Pay with Cashfree")} disabled={busy||!accepted||!canPurchase||context.other_pending||pending?.status==="REVIEW"} loading={busy} onPress={()=>{void run();}}/>
       {pending?<Button label="Reconcile existing payment" variant="outline" disabled={busy} onPress={()=>{void run(pending.id);}}/>:null}
     </View>:<AppText variant="bodyMuted">{context ? "Only the registered plant owner can purchase packages. Your previous orders remain accessible below." : "New checkout is unavailable. Previously issued invoices remain accessible."}</AppText>}
     <Button label="Refresh billing" variant="ghost" disabled={busy} onPress={()=>{void refetch();void history.refetch();}}/>
