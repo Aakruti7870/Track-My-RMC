@@ -90,21 +90,22 @@ async fn verified_payment_posts_once_and_preserves_exact_entitlement(db: PgPool)
     let first = reserve(&db, owner, plant, "ESSENTIAL_1M", "monthly", 999900)
         .await
         .unwrap();
-    assert!(reserve(&db, owner, plant, "ENTERPRISE_12M", "blocked", 7999900)
-        .await
-        .is_err());
+    assert!(
+        reserve(&db, owner, plant, "ENTERPRISE_12M", "blocked", 7999900)
+            .await
+            .is_err()
+    );
     assert_eq!(verify(&db, first, "101").await.unwrap(), first);
     assert_eq!(verify(&db, first, "101").await.unwrap(), first);
     assert!(verify(&db, first, "102").await.is_err());
     assert!(!annual(&db, plant).await);
     assert!(annual(&db, other_plant).await);
-    let snapshot: Value = sqlx::query_scalar(
-        "SELECT snapshot FROM commercial_live_invoices WHERE order_id=$1",
-    )
-    .bind(first)
-    .fetch_one(&db)
-    .await
-    .unwrap();
+    let snapshot: Value =
+        sqlx::query_scalar("SELECT snapshot FROM commercial_live_invoices WHERE order_id=$1")
+            .bind(first)
+            .fetch_one(&db)
+            .await
+            .unwrap();
     assert_eq!(snapshot["total_minor"], 999900);
     assert_eq!(snapshot["gst_minor"], 0);
     assert_eq!(snapshot["document_type"], "COMMERCIAL_INVOICE");
@@ -134,9 +135,16 @@ async fn verified_payment_posts_once_and_preserves_exact_entitlement(db: PgPool)
     assert!(contiguous);
     // A scheduled annual renewal must not authorize cross-role access early.
     assert!(!annual(&db, plant).await);
-    let annual_order = reserve(&db, other_owner, other_plant, "ENTERPRISE_12M", "annual", 7999900)
-        .await
-        .unwrap();
+    let annual_order = reserve(
+        &db,
+        other_owner,
+        other_plant,
+        "ENTERPRISE_12M",
+        "annual",
+        7999900,
+    )
+    .await
+    .unwrap();
     verify(&db, annual_order, "104").await.unwrap();
     assert!(annual(&db, other_plant).await);
     sqlx::query("UPDATE commercial_live_entitlements SET refund_review=TRUE WHERE order_id=$1")
@@ -145,16 +153,20 @@ async fn verified_payment_posts_once_and_preserves_exact_entitlement(db: PgPool)
         .await
         .unwrap();
     assert!(!annual(&db, other_plant).await);
-    assert!(sqlx::query("UPDATE commercial_live_invoices SET snapshot='{}'::jsonb WHERE order_id=$1")
-        .bind(first)
-        .execute(&db)
-        .await
-        .is_err());
-    assert!(sqlx::query("UPDATE commercial_live_orders SET amount_minor=100 WHERE id=$1")
-        .bind(first)
-        .execute(&db)
-        .await
-        .is_err());
+    assert!(sqlx::query(
+        "UPDATE commercial_live_invoices SET snapshot='{}'::jsonb WHERE order_id=$1"
+    )
+    .bind(first)
+    .execute(&db)
+    .await
+    .is_err());
+    assert!(
+        sqlx::query("UPDATE commercial_live_orders SET amount_minor=100 WHERE id=$1")
+            .bind(first)
+            .execute(&db)
+            .await
+            .is_err()
+    );
 }
 
 #[sqlx::test]
