@@ -1307,6 +1307,10 @@ pub fn build_app_router(state: AppState) -> Router {
             post(commercial_cashfree_sandbox::webhook),
         )
         .route(
+            "/api/control-center/commercial-catalog",
+            post(plant_plans_routes::publish_catalog),
+        )
+        .route(
             "/api/plant-plans/launch-catalog",
             get(plant_plans_routes::get_launch_catalog),
         )
