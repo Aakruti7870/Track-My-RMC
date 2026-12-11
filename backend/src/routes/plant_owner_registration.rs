@@ -319,9 +319,8 @@ pub async fn verified_status(
     State(state): State<AppState>,
     Json(body): Json<RegistrationStatusRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    let invalid = || {
-        AppError::Unauthorized("Registration session expired. Verify your email again.".into())
-    };
+    let invalid =
+        || AppError::Unauthorized("Registration session expired. Verify your email again.".into());
     if body.token.len() != 48 || !body.token.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(invalid());
     }
