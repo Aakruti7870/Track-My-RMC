@@ -111,7 +111,13 @@ DECLARE
     used_count BIGINT;
 BEGIN
     PERFORM id FROM rmc_plants WHERE id=NEW.plant_id AND is_active FOR UPDATE;
-    IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM plant_listing_requests
+    IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM users u JOIN rmc_plants p ON p.id=NEW.plant_id
+        WHERE u.id=NEW.payer_id AND u.is_active AND u.work_email_verified_at IS NOT NULL
+        AND ((p.owner_id=u.id AND u.role IN ('owner','plant_owner')) OR EXISTS(
+            SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=u.id
+              AND ps.role=u.role AND ps.role IN ('admin','dispatcher','supervisor','operator','quality_engineer','accountant','store_manager','fleet_manager')
+              AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE')))
+        OR NOT EXISTS(SELECT 1 FROM plant_listing_requests
         WHERE plant_id=NEW.plant_id AND status='APPROVED') OR EXISTS(
         SELECT 1 FROM play_review_fixtures WHERE plant_id=NEW.plant_id OR user_id=NEW.payer_id) THEN
         RAISE EXCEPTION 'Approved commercial plant required' USING ERRCODE='23514';
@@ -258,7 +264,7 @@ BEGIN
         'TrackMyRMC payment confirmed - '||invoice,
         'Payment verified. Commercial invoice '||invoice||E'\nSeller: '||o.seller_name||E'\n'||o.seller_address||
         E'\nBuyer: '||o.billing_name||E'\n'||o.billing_address||E'\nPackage: '||o.sku||
-        E'\nPaid INR: '||(o.amount_minor::numeric/100)::text||E'\nGST not collected. Not a GST tax invoice.'||
+        E'\nPaid INR: '||to_char(o.amount_minor::numeric/100,'FM999999990.00')||E'\nGST not collected. Not a GST tax invoice.'||
         E'\nPayment reference: '||payment_ref||E'\nService period: '||(starts AT TIME ZONE 'Asia/Kolkata')::text||
         ' IST to '||(ends AT TIME ZONE 'Asia/Kolkata')::text||E' IST\nSupport: +91 74982 86760 / support@trackmyrmc.com');
     INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
