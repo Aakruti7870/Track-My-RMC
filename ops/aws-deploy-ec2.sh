@@ -755,6 +755,75 @@ LIVE_KYC_API_SECRET=$LIVE_KYC_API_SECRET
 EMAIL_API_KEY=$EMAIL_KEY
 EMAIL_FROM_ADDRESS=$EMAIL_FROM
 EOF
+# Commercial billing uses dedicated credentials and opt-in switches. Validate
+# without logging secret values; quote systemd EnvironmentFile values safely.
+TRACKMYRMC_COMMERCIAL_CONFIG="$APP_JSON" python3 - "$APP_ENV_TMP" <<'PY'
+import json
+import os
+import sys
+
+config = json.loads(os.environ["TRACKMYRMC_COMMERCIAL_CONFIG"])
+flags = (
+    "COMMERCIAL_LIVE_CHECKOUT_ENABLED",
+    "COMMERCIAL_LIVE_MERCHANT_APPROVED",
+    "COMMERCIAL_LIVE_RECONCILE_ENABLED",
+    "COMMERCIAL_LIVE_EMAIL_ENABLED",
+    "COMMERCIAL_LIVE_REMINDERS_ENABLED",
+)
+fields = (
+    "COMMERCIAL_LIVE_CLIENT_ID",
+    "COMMERCIAL_LIVE_CLIENT_SECRET",
+    "COMMERCIAL_LIVE_TAX_MODE",
+    "COMMERCIAL_LIVE_SELLER_NAME",
+    "COMMERCIAL_LIVE_SELLER_ADDRESS",
+    "COMMERCIAL_LIVE_TERMS_VERSION",
+    "COMMERCIAL_LIVE_TERMS_URL",
+    "COMMERCIAL_LIVE_REFUND_URL",
+)
+values = {}
+for key in flags:
+    value = config.get(key, False)
+    if type(value) is bool:
+        value = "true" if value else "false"
+    if value not in ("true", "false"):
+        sys.exit("Invalid commercial activation flag: " + key)
+    values[key] = value
+for key in fields:
+    value = config.get(key, "")
+    if not isinstance(value, str) or (value and not value.isprintable()) or len(value) > 2048:
+        sys.exit("Invalid commercial configuration field: " + key)
+    values[key] = value
+if values["COMMERCIAL_LIVE_RECONCILE_ENABLED"] == "true":
+    if not values["COMMERCIAL_LIVE_CLIENT_ID"].strip() or len(values["COMMERCIAL_LIVE_CLIENT_SECRET"]) < 16:
+        sys.exit("Dedicated live commercial credentials required for reconciliation")
+if values["COMMERCIAL_LIVE_CHECKOUT_ENABLED"] == "true":
+    for key in ("COMMERCIAL_LIVE_MERCHANT_APPROVED", "COMMERCIAL_LIVE_RECONCILE_ENABLED", "COMMERCIAL_LIVE_EMAIL_ENABLED"):
+        if values[key] != "true":
+            sys.exit("Commercial checkout requires " + key)
+    if values["COMMERCIAL_LIVE_TAX_MODE"] != "UNREGISTERED_APPROVED":
+        sys.exit("Approved commercial tax mode required")
+    for key, minimum, maximum in (
+        ("COMMERCIAL_LIVE_SELLER_NAME", 2, 200),
+        ("COMMERCIAL_LIVE_SELLER_ADDRESS", 5, 500),
+        ("COMMERCIAL_LIVE_TERMS_VERSION", 3, 100),
+        ("COMMERCIAL_LIVE_TERMS_URL", 25, 500),
+        ("COMMERCIAL_LIVE_REFUND_URL", 25, 500),
+    ):
+        if not minimum <= len(values[key].strip()) <= maximum:
+            sys.exit("Commercial checkout requires valid " + key)
+    for key in ("COMMERCIAL_LIVE_TERMS_URL", "COMMERCIAL_LIVE_REFUND_URL"):
+        value = values[key]
+        if not value.startswith("https://trackmyrmc.com/") or any(c.isspace() for c in value) or "\\" in value:
+            sys.exit("Commercial policy URL must use the approved website: " + key)
+    if not config.get("EMAIL_API_KEY"):
+        sys.exit("Commercial checkout requires configured email delivery")
+# EnvironmentFile double-quoted values preserve spaces and punctuation. Escape
+# backslashes and double quotes and reject line breaks/control characters above.
+with open(sys.argv[1], "a", encoding="utf-8") as env:
+    for key, value in values.items():
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        env.write(key + '="' + escaped + '"\n')
+PY
 mv -Tf -- "$APP_ENV_TMP" /etc/trackmyrmc/app.env
 APP_ENV_TMP=""
 
