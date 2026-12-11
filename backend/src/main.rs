@@ -242,6 +242,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // This worker cannot send live payment confirmation emails.
+    if std::env::var("COMMERCIAL_CASHFREE_SANDBOX_ENABLED").ok().as_deref() == Some("true")
+        && !config.environment.eq_ignore_ascii_case("production")
+    {
+        let receipt_state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+            loop {
+                interval.tick().await;
+                if trackmyrmc_backend::routes::commercial_cashfree_sandbox::tick_email(&receipt_state).await.is_err() {
+                    tracing::error!("Commercial sandbox receipt email queue failed");
+                }
+            }
+        });
+    }
+
     // Disabled until real-device and Firebase provider acceptance.
     if std::env::var("PUSH_NOTIFICATIONS_ENABLED").ok().as_deref() == Some("true") {
         let mut worker =
