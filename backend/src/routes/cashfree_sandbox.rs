@@ -72,7 +72,12 @@ pub(super) fn ensure_key(key: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-pub(super) fn verify_signature(secret: &str, timestamp: &str, signature: &str, body: &[u8]) -> bool {
+pub(super) fn verify_signature(
+    secret: &str,
+    timestamp: &str,
+    signature: &str,
+    body: &[u8],
+) -> bool {
     if body.is_empty() || body.len() > MAX_WEBHOOK_BYTES || timestamp.len() > 16 {
         return false;
     }
