@@ -26,6 +26,7 @@ pub mod driver_routes;
 pub mod finance_ops_routes;
 pub mod health;
 pub mod hr_routes;
+pub mod industrial_integrations;
 pub mod invoice_print;
 pub mod invoice_workflow;
 pub mod loads_routes;
@@ -72,6 +73,22 @@ use axum::{
 
 pub fn build_app_router(state: AppState) -> Router {
     Router::new()
+        .route(
+            "/api/integrations/v1/plants/:plant",
+            get(industrial_integrations::owner_status),
+        )
+        .route(
+            "/api/integrations/v1/plants/:plant/:category/request",
+            post(industrial_integrations::request_setup),
+        )
+        .route(
+            "/api/integrations/v1/admin/plants/:plant",
+            get(industrial_integrations::admin_status),
+        )
+        .route(
+            "/api/integrations/v1/admin/plants/:plant/:category/review",
+            post(industrial_integrations::review),
+        )
         .route(
             "/api/admin/auth/logout",
             post(crate::auth::control_center::logout),

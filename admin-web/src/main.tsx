@@ -11,6 +11,7 @@ import { WhatsAppChats } from './WhatsAppChats';
 import { MarketingVcfChannel, MarketingContactConsent } from './MarketingVcfChannel';
 import { AdminSecurity } from './AdminSecurity';
 import { BulkOnboarding } from './BulkOnboarding';
+import { IndustrialIntegrations } from './IndustrialIntegrations';
 import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
 import apiClient, { markCentralSignedOut, registerStepUpHandler, rememberCentralSession, restoreCentralSession, setAccessToken, type StepUpKind } from './api';
 
@@ -2132,6 +2133,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       </form>:<p style={{fontSize:12,color:'var(--tm-muted)'}}>Owner assignment permission required.</p>}
                       {permissions.includes('plant_owners.manage')&&<button type="button" style={{...buttonStyle,marginTop:8}} onClick={()=>{navigateAdmin('approvals');void loadOwnerRequests();}}>Open owner onboarding requests</button>}
                     </div>
+                    {user?.role==='central_admin'&&permissions.includes('automation.manage')&&permissions.includes('plant.view')&&<IndustrialIntegrations key={masterDetail.plant.id} plantId={masterDetail.plant.id} />}
                     {user?.role==='central_admin'&&permissions.includes('plant_owners.manage')&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<StaffWorkspaceConfiguration key={masterDetail.plant.id} plantId={masterDetail.plant.id} staff={masterDetail.staff} onStaffChanged={staff=>setMasterDetail(current=>current&&current.plant.id===masterDetail.plant.id?{...current,staff}:current)}/>}
                     <h4 style={{margin:'15px 0 6px'}}>Staff roles ({masterDetail.staff.length} assigned)</h4>
                     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:8}}>
