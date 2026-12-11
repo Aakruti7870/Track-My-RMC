@@ -2,7 +2,7 @@
 //! A provider acknowledgement never establishes settlement.
 use super::{
     cashfree_sandbox, flag, get, live_keys, order_matches, payment_ref, provider_exceptions,
-    refund_minor, API, VERSION,
+    razorpay, refund_minor, require_cashfree, API, VERSION,
 };
 use crate::{auth::control_center::WebAdmin, error::AppError, state::AppState};
 use axum::{
@@ -24,6 +24,7 @@ struct Target {
     registration: bool,
     gateway: String,
     payment: Option<String>,
+    session: Option<String>,
     minor: i64,
     status: String,
 }
@@ -42,11 +43,16 @@ async fn authorize(
     crate::routes::control_center_routes::require_recent_step_up(state, admin, headers).await
 }
 
-fn enabled(state: &AppState) -> bool {
+fn enabled(state: &AppState, gateway: &str) -> bool {
     state.config.environment.eq_ignore_ascii_case("production")
         && flag("COMMERCIAL_LIVE_REFUNDS_ENABLED")
         && flag("COMMERCIAL_LIVE_MERCHANT_APPROVED")
         && flag("COMMERCIAL_LIVE_RECONCILE_ENABLED")
+        && if razorpay::is_order(gateway) {
+            flag("RAZORPAY_LIVE_REFUNDS_ENABLED") && razorpay::keys().is_ok()
+        } else {
+            live_keys(state).and_then(|keys| require_cashfree(&keys)).is_ok()
+        }
 }
 
 fn reason(value: &str) -> Result<&str, AppError> {
@@ -64,8 +70,8 @@ async fn target(tx: &mut Tx<'_>, scope: &Scope) -> Result<Target, AppError> {
     let registration = kind == "registration";
     let row = if registration {
         // Registration scope is its contact lead; no placeholder plant needed.
-        sqlx::query("SELECT id,gateway_order_id,provider_payment_id,amount_minor,status
-            FROM commercial_registration_orders WHERE registration_id=$1 AND $1=$2 AND linked_order_id IS NULL FOR UPDATE")
+        sqlx::query("SELECT id,gateway_order_id,provider_payment_id,amount_minor,status,session_id
+            FROM commercial_registration_orders WHERE registration_id=$1 AND (id=$2 OR $1=$2) AND linked_order_id IS NULL FOR UPDATE")
             .bind(scope_id).bind(order_id).fetch_optional(&mut **tx).await?
     } else if kind == "plant" {
         sqlx::query("SELECT id FROM rmc_plants WHERE id=$1 FOR UPDATE")
@@ -73,7 +79,7 @@ async fn target(tx: &mut Tx<'_>, scope: &Scope) -> Result<Target, AppError> {
             .execute(&mut **tx)
             .await?;
         sqlx::query(
-            "SELECT id,gateway_order_id,provider_payment_id,amount_minor,status
+            "SELECT id,gateway_order_id,provider_payment_id,amount_minor,status,session_id
             FROM commercial_live_orders WHERE plant_id=$1 AND id=$2 FOR UPDATE",
         )
         .bind(scope_id)
@@ -90,6 +96,7 @@ async fn target(tx: &mut Tx<'_>, scope: &Scope) -> Result<Target, AppError> {
         registration,
         gateway: row.get("gateway_order_id"),
         payment: row.get("provider_payment_id"),
+        session: row.get("session_id"),
         minor: row.get("amount_minor"),
         status: row.get("status"),
     })
@@ -129,7 +136,7 @@ async fn records(
     Ok(
         json!({"order_id":target.id,"payment_status":target.status,"paid_minor":target.minor,
         "remaining_minor":target.minor.saturating_sub(refunded),"execution_enabled":available,
-        "verified":target.verified().is_ok(),"requests":requests}),
+        "verified":target.verified().is_ok(),"provider":if razorpay::is_order(&target.gateway) {"razorpay"} else {"cashfree"},"requests":requests}),
     )
 }
 
@@ -142,7 +149,7 @@ pub async fn list(
     authorize(&state, &admin, &headers, false).await?;
     let mut tx = state.db.begin().await?;
     let t = target(&mut tx, &scope).await?;
-    let result = records(&mut tx, &t, admin.user_id, enabled(&state)).await?;
+    let result = records(&mut tx, &t, admin.user_id, enabled(&state, &t.gateway)).await?;
     tx.commit().await?;
     Ok((crate::auth::NO_STORE, Json(result)))
 }
@@ -240,6 +247,9 @@ async fn validate_remaining(
     amount: i64,
 ) -> Result<(), AppError> {
     let payment = t.verified()?;
+    if razorpay::is_order(&t.gateway) {
+        razorpay::assert_session(&t.gateway,t.session.as_deref().ok_or_else(|| AppError::Conflict("Missing provider order".into()))?).await?;
+    }
     let order = get(keys, &t.gateway, "").await?;
     if !order_matches(&order, &t.gateway, t.minor) || order["order_status"].as_str() != Some("PAID")
     {
@@ -379,7 +389,7 @@ pub async fn decide(
     let merchant_ref: String = row.get("merchant_refund_id");
     let payment: String = row.get("payment_id");
     let keys = if input.approve {
-        if !enabled(&state) {
+        if !enabled(&state, &t.gateway) {
             return Err(AppError::Conflict(
                 "Live refund execution is disabled".into(),
             ));
@@ -422,13 +432,20 @@ pub async fn decide(
     if let Some(keys) = keys {
         // The instruction is committed BEFORE the network call. On timeout,
         // never send a new refund ID or automatically repeat a financial POST.
-        let response=cashfree_sandbox::http()?.post(format!("{API}/orders/{}/refunds",t.gateway))
-            .header("x-client-id",&keys.0).header("x-client-secret",&keys.1).header("x-api-version",VERSION)
-            .header("x-idempotency-key",id.to_string()).json(&json!({"refund_id":merchant_ref,
-                "refund_amount":amount as f64/100.0,"refund_note":"TrackMyRMC authorized commercial refund","refund_speed":"STANDARD"}))
-            .send().await;
-        // Never interpret the POST body or HTTP success as settlement.
-        drop(response);
+        if razorpay::is_order(&t.gateway) {
+            // An uncertain POST stays bound to the original instruction and
+            // stable idempotency key. Never fall back to another provider.
+            let _ = razorpay::submit_refund(&payment, &merchant_ref, amount, &id.to_string()).await;
+        } else {
+            require_cashfree(&keys)?;
+            let response=cashfree_sandbox::http()?.post(format!("{API}/orders/{}/refunds",t.gateway))
+                .header("x-client-id",&keys.0).header("x-client-secret",&keys.1).header("x-api-version",VERSION)
+                .header("x-idempotency-key",id.to_string()).json(&json!({"refund_id":merchant_ref,
+                    "refund_amount":amount as f64/100.0,"refund_note":"TrackMyRMC authorized commercial refund","refund_speed":"STANDARD"}))
+                .send().await;
+            drop(response);
+        }
+        // Acknowledge uncertainty until independently fetched provider evidence exists.
         sqlx::query(
             "UPDATE commercial_refund_requests SET status='UNCERTAIN'
             WHERE id=$1 AND status='SUBMITTING'",
@@ -567,13 +584,13 @@ pub(super) async fn sync_from_list(
             sqlx::query("INSERT INTO commercial_live_outbox(event_key,plant_id,order_id,recipient_user,recipient,subject,body)
                 SELECT 'refund-success/'||$1::uuid::text,o.plant_id,o.id,o.payer_id,o.billing_email,
                 'TrackMyRMC refund confirmed by payment provider',
-                'Refund INR '||to_char($2::bigint::numeric/100,'FM999999990.00')||' confirmed by Cashfree. Bank credit may take additional time. Reference: '||$3::text
+                'Refund INR '||to_char($2::bigint::numeric/100,'FM999999990.00')||' confirmed by the payment provider. Bank credit may take additional time. Reference: '||$3::text
                 FROM commercial_live_orders o WHERE o.id=$4 ON CONFLICT(event_key) DO NOTHING")
                 .bind(id).bind(amount).bind(reference).bind(row.get::<Option<Uuid>,_>("live_order_id")).execute(&mut **tx).await?;
             sqlx::query("INSERT INTO commercial_live_outbox(event_key,registration_id,recipient,subject,body)
                 SELECT 'refund-success/'||$1::uuid::text,o.registration_id,o.billing_email,
                 'TrackMyRMC registration refund confirmed by payment provider',
-                'Refund INR '||to_char($2::bigint::numeric/100,'FM999999990.00')||' confirmed by Cashfree. Bank credit may take additional time. Reference: '||$3::text
+                'Refund INR '||to_char($2::bigint::numeric/100,'FM999999990.00')||' confirmed by the payment provider. Bank credit may take additional time. Reference: '||$3::text
                 FROM commercial_registration_orders o WHERE o.id=$4 ON CONFLICT(event_key) DO NOTHING")
                 .bind(id).bind(amount).bind(reference).bind(row.get::<Option<Uuid>,_>("registration_order_id")).execute(&mut **tx).await?;
         }
@@ -606,10 +623,13 @@ pub async fn refresh(
     ) {
         let reference: String = row.get("merchant_refund_id");
         let payment: String = row.get("payment_id");
+        if razorpay::is_order(&t.gateway) {
+            razorpay::assert_session(&t.gateway,t.session.as_deref().ok_or_else(|| AppError::Conflict("Missing provider order".into()))?).await?;
+        }
         let value = get(&keys, &t.gateway, &format!("/refunds/{reference}")).await?;
         sync_from_list(&mut tx, &t.gateway, &payment, &json!([value])).await?;
     }
-    let result = records(&mut tx, &t, admin.user_id, enabled(&state)).await?;
+    let result = records(&mut tx, &t, admin.user_id, enabled(&state, &t.gateway)).await?;
     tx.commit().await?;
     Ok((crate::auth::NO_STORE, Json(result)))
 }
