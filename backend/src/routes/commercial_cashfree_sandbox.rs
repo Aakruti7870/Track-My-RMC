@@ -1,0 +1,243 @@
+//! Commercial SaaS checkout acceptance harness, isolated from physical RMC payments.
+//! Sandbox only, explicitly allowlisted staging plant. Never creates live entitlements.
+use super::{cashfree_sandbox, plant_plans_routes::commercial_price_minor};
+use crate::{auth::AuthUser, error::AppError, state::AppState};
+use axum::{body::Bytes, extract::{Path, State}, http::HeaderMap, Json};
+use bigdecimal::BigDecimal;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::Row;
+use uuid::Uuid;
+
+const API: &str = "https://sandbox.cashfree.com/pg";
+const VERSION: &str = "2025-01-01";
+const TERMS: &str = "commercial-sandbox-v1";
+
+fn configured(state: &AppState) -> Result<(String, String, Uuid), AppError> {
+    if state.config.environment.eq_ignore_ascii_case("production")
+        || std::env::var("COMMERCIAL_CASHFREE_SANDBOX_ENABLED").ok().as_deref() != Some("true")
+    {
+        return Err(AppError::Conflict("Commercial payment sandbox is disabled".into()));
+    }
+    let (id, secret) = cashfree_sandbox::enabled()?;
+    let plant = std::env::var("COMMERCIAL_CASHFREE_SANDBOX_PLANT_ID").ok()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(|| AppError::Conflict("A dedicated staging plant is required".into()))?;
+    Ok((id, secret, plant))
+}
+
+fn role_allowed(role: &str) -> bool {
+    matches!(role, "owner" | "plant_owner" | "admin")
+        || super::staff_lifecycle::ROLES.contains(&role)
+}
+
+fn amount_matches(value: &Value, minor: i64) -> bool {
+    value.is_number() && value.to_string().parse::<BigDecimal>().ok()
+        .is_some_and(|n| n * BigDecimal::from(100) == BigDecimal::from(minor))
+}
+
+fn order_matches(value: &Value, gateway: &str, minor: i64) -> bool {
+    value["order_id"].as_str() == Some(gateway)
+        && value["order_currency"].as_str() == Some("INR")
+        && amount_matches(&value["order_amount"], minor)
+}
+
+fn successful_payment(value: &Value, gateway: &str, minor: i64) -> Option<String> {
+    if value["order_id"].as_str() != Some(gateway)
+        || value["payment_status"].as_str() != Some("SUCCESS")
+        || value["payment_currency"].as_str() != Some("INR")
+        || !amount_matches(&value["payment_amount"], minor)
+    {
+        return None;
+    }
+    let id = &value["cf_payment_id"];
+    let id = id.as_str().map(str::to_owned).or_else(|| id.as_u64().map(|n| n.to_string()))?;
+    (!id.is_empty() && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
+async fn fetch(keys: &(String, String, Uuid), gateway: &str, suffix: &str) -> Result<Value, AppError> {
+    let response = cashfree_sandbox::http()?.get(format!("{API}/orders/{gateway}{suffix}"))
+        .header("x-client-id", &keys.0).header("x-client-secret", &keys.1)
+        .header("x-api-version", VERSION).send().await
+        .map_err(|_| AppError::Conflict("Cashfree verification unavailable; check again".into()))?;
+    if !response.status().is_success() {
+        return Err(AppError::Conflict("Cashfree could not verify this order".into()));
+    }
+    response.json().await.map_err(|_| AppError::Conflict("Invalid Cashfree response".into()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkout {
+    plant_id: Uuid,
+    sku: String,
+    idempotency_key: String,
+    terms_version: String,
+    accepted: bool,
+}
+
+pub async fn checkout(State(state): State<AppState>, user: AuthUser, Json(input): Json<Checkout>) -> Result<Json<Value>, AppError> {
+    let keys = configured(&state)?;
+    if !role_allowed(&user.role) || input.plant_id != keys.2 {
+        return Err(AppError::Forbidden("Sandbox plant access denied".into()));
+    }
+    if !input.accepted || input.terms_version != TERMS {
+        return Err(AppError::BadRequest("Accept the current sandbox test terms".into()));
+    }
+    cashfree_sandbox::ensure_key(&input.idempotency_key)?;
+    let minor = commercial_price_minor(&input.sku).ok_or_else(|| AppError::BadRequest("Unknown commercial SKU".into()))?;
+    let mut tx = state.db.begin().await?;
+    // Scope to exact active membership, never the first plant or a reviewer fixture.
+    let plant = sqlx::query("SELECT p.name,u.email,u.phone FROM rmc_plants p JOIN users u ON u.id=$2
+        WHERE p.id=$1 AND p.is_active AND u.is_active AND u.role=$3
+          AND NOT EXISTS(SELECT 1 FROM play_review_fixtures f WHERE f.plant_id=p.id OR f.user_id=u.id)
+          AND (($3 IN ('owner','plant_owner') AND p.owner_id=u.id) OR EXISTS(
+            SELECT 1 FROM plant_staff ps WHERE ps.plant_id=p.id AND ps.user_id=u.id
+              AND ps.role=$3 AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE'))
+        FOR UPDATE OF p")
+        .bind(input.plant_id).bind(user.user_id).bind(&user.role)
+        .fetch_optional(&mut *tx).await?.ok_or_else(|| AppError::Forbidden("Sandbox plant access denied".into()))?;
+    let name: String = plant.get("name");
+    let email = plant.get::<Option<String>, _>("email").filter(|v| !v.is_empty())
+        .ok_or_else(|| AppError::Conflict("A billing email is required".into()))?;
+    let phone: String = plant.get("phone");
+    let new_id = Uuid::new_v4();
+    let gateway = format!("trmc_saas_test_{}", new_id.simple());
+    sqlx::query("INSERT INTO commercial_cashfree_sandbox_orders
+        (id,plant_id,payer_id,request_key,gateway_order_id,sku,amount_minor,terms_version,business_name,billing_email)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        ON CONFLICT(payer_id,request_key) DO NOTHING")
+        .bind(new_id).bind(input.plant_id).bind(user.user_id).bind(&input.idempotency_key)
+        .bind(gateway).bind(&input.sku).bind(minor).bind(TERMS).bind(name).bind(&email)
+        .execute(&mut *tx).await.map_err(|e| {
+            if e.as_database_error().is_some_and(|d| d.is_unique_violation()) {
+                AppError::Conflict("A plant checkout is pending; reconcile it before retrying".into())
+            } else { e.into() }
+        })?;
+    tx.commit().await?;
+    // Commit order identity before contacting provider; same request key always resumes it.
+    let mut tx = state.db.begin().await?;
+    let row = sqlx::query("SELECT * FROM commercial_cashfree_sandbox_orders WHERE payer_id=$1 AND request_key=$2 FOR UPDATE")
+        .bind(user.user_id).bind(&input.idempotency_key).fetch_one(&mut *tx).await?;
+    if row.get::<Uuid,_>("plant_id") != input.plant_id || row.get::<String,_>("sku") != input.sku
+        || row.get::<i64,_>("amount_minor") != minor || row.get::<String,_>("terms_version") != TERMS
+        || row.get::<String,_>("status") != "PENDING" {
+        return Err(AppError::Conflict("Checkout identity changed or is no longer pending".into()));
+    }
+    let id: Uuid = row.get("id");
+    let gateway: String = row.get("gateway_order_id");
+    let session: String = if let Some(session) = row.get::<Option<String>,_>("session_id") { session } else {
+        let response = cashfree_sandbox::http()?.post(format!("{API}/orders"))
+            .header("x-client-id", &keys.0).header("x-client-secret", &keys.1)
+            .header("x-api-version", VERSION).header("x-idempotency-key", id.to_string())
+            .json(&json!({
+                "order_id":gateway, "order_amount": minor as f64 / 100.0, "order_currency":"INR",
+                "customer_details":{"customer_id":user.user_id.to_string(),"customer_phone":phone,"customer_email":row.get::<String,_>("billing_email")}
+            })).send().await.map_err(|_| AppError::Conflict("Cashfree unavailable; retry with the same key".into()))?;
+        if !response.status().is_success() { return Err(AppError::Conflict("Cashfree rejected the sandbox order".into())); }
+        let value: Value = response.json().await.map_err(|_| AppError::Conflict("Invalid checkout response".into()))?;
+        if !order_matches(&value, &gateway, minor) { return Err(AppError::Conflict("Cashfree order mismatch".into())); }
+        let session = value["payment_session_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 2048)
+            .ok_or_else(|| AppError::Conflict("No payment session returned".into()))?.to_owned();
+        sqlx::query("UPDATE commercial_cashfree_sandbox_orders SET session_id=$2 WHERE id=$1")
+            .bind(id).bind(&session).execute(&mut *tx).await?;
+        session
+    };
+    tx.commit().await?;
+    Ok(Json(json!({"id":id,"gateway_order_id":gateway,"payment_session_id":session,"amount_minor":minor,
+        "environment":"sandbox","status":"PENDING","entitlement_activated":false})))
+}
+
+async fn reconcile(state: &AppState, id: Uuid, keys: &(String,String,Uuid)) -> Result<Value, AppError> {
+    let row = sqlx::query("SELECT * FROM commercial_cashfree_sandbox_orders WHERE id=$1 AND plant_id=$2")
+        .bind(id).bind(keys.2).fetch_optional(&state.db).await?.ok_or_else(|| AppError::NotFound("Order not found".into()))?;
+    let gateway: String = row.get("gateway_order_id");
+    let minor: i64 = row.get("amount_minor");
+    let initial: String = row.get("status");
+    if initial != "VERIFIED" {
+        let order = fetch(keys, &gateway, "").await?;
+        if !order_matches(&order, &gateway, minor) {
+            return Err(AppError::Conflict("Provider order identity or amount mismatch".into()));
+        }
+        let paid = order["order_status"].as_str() == Some("PAID");
+        let mut payment_id = None;
+        if paid {
+            let payments = fetch(keys, &gateway, "/payments").await?;
+            let mut matched: Vec<_> = payments.as_array().ok_or_else(|| AppError::Conflict("Payment list missing".into()))?
+                .iter().filter_map(|p| successful_payment(p, &gateway, minor)).collect();
+            matched.sort(); matched.dedup();
+            if matched.len() != 1 { return Err(AppError::Conflict("Expected exactly one matching successful payment; reconcile manually".into())); }
+            payment_id = matched.pop();
+        }
+        let mut tx = state.db.begin().await?;
+        let locked = sqlx::query("SELECT status,business_name,billing_email,sku,terms_version FROM commercial_cashfree_sandbox_orders WHERE id=$1 FOR UPDATE")
+            .bind(id).fetch_one(&mut *tx).await?;
+        if locked.get::<String,_>("status") != "VERIFIED" {
+            if let Some(payment) = payment_id {
+                let receipt = json!({"document_type":"SANDBOX_TEST_RECEIPT","seller":"TrackMyRMC (test only)",
+                    "business_name":locked.get::<String,_>("business_name"),"billing_email":locked.get::<String,_>("billing_email"),
+                    "sku":locked.get::<String,_>("sku"),"order_id":gateway,"payment_id":payment,
+                    "currency":"INR","total_minor":minor,"terms_version":locked.get::<String,_>("terms_version"),
+                    "not_a_tax_invoice":true,"entitlement_activated":false});
+                sqlx::query("UPDATE commercial_cashfree_sandbox_orders SET status='VERIFIED',provider_payment_id=$2,verified_at=NOW() WHERE id=$1")
+                    .bind(id).bind(&payment).execute(&mut *tx).await?;
+                sqlx::query("INSERT INTO commercial_cashfree_sandbox_receipts(order_id,receipt_number,receipt_snapshot)
+                    VALUES($1,$2,$3)")
+                    .bind(id).bind(format!("TEST-{}",id.simple())).bind(receipt).execute(&mut *tx).await?;
+            } else if order["order_status"].as_str() == Some("EXPIRED") {
+                // Retain the reservation for manual review until expiry/late-payment policy is verified.
+                sqlx::query("UPDATE commercial_cashfree_sandbox_orders SET status='REVIEW' WHERE id=$1")
+                    .bind(id).execute(&mut *tx).await?;
+            }
+        }
+        tx.commit().await?;
+    }
+    let current = sqlx::query("SELECT o.status,r.receipt_number,r.receipt_snapshot FROM commercial_cashfree_sandbox_orders o
+        LEFT JOIN commercial_cashfree_sandbox_receipts r ON r.order_id=o.id WHERE o.id=$1")
+        .bind(id).fetch_one(&state.db).await?;
+    Ok(json!({"id":id,"status":current.get::<String,_>("status"),"environment":"sandbox",
+        "receipt_number":current.get::<Option<String>,_>("receipt_number"),
+        "receipt":current.get::<Option<Value>,_>("receipt_snapshot"),"entitlement_activated":false}))
+}
+
+pub async fn status(State(state): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> Result<Json<Value>, AppError> {
+    let keys = configured(&state)?;
+    let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commercial_cashfree_sandbox_orders o
+        JOIN rmc_plants p ON p.id=o.plant_id WHERE o.id=$1 AND o.payer_id=$2 AND p.id=$3 AND p.is_active
+        AND (($4 IN ('owner','plant_owner') AND p.owner_id=$2) OR EXISTS(SELECT 1 FROM plant_staff ps
+            WHERE ps.plant_id=p.id AND ps.user_id=$2 AND ps.role=$4 AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE')))")
+        .bind(id).bind(user.user_id).bind(keys.2).bind(&user.role).fetch_one(&state.db).await?;
+    if !role_allowed(&user.role) || !allowed { return Err(AppError::NotFound("Order not found".into())); }
+    Ok(Json(reconcile(&state,id,&keys).await?))
+}
+
+pub async fn webhook(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Result<Json<Value>, AppError> {
+    let keys = configured(&state)?;
+    let timestamp = headers.get("x-webhook-timestamp").and_then(|v|v.to_str().ok()).unwrap_or("");
+    let signature = headers.get("x-webhook-signature").and_then(|v|v.to_str().ok()).unwrap_or("");
+    if !cashfree_sandbox::verify_signature(&keys.1,timestamp,signature,&body) {
+        return Err(AppError::Unauthorized("Invalid webhook signature".into()));
+    }
+    let event: Value = serde_json::from_slice(&body).map_err(|_| AppError::BadRequest("Invalid webhook".into()))?;
+    let gateway = event["data"]["order"]["order_id"].as_str().ok_or_else(|| AppError::BadRequest("Missing order ID".into()))?;
+    let id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM commercial_cashfree_sandbox_orders WHERE gateway_order_id=$1 AND plant_id=$2")
+        .bind(gateway).bind(keys.2).fetch_optional(&state.db).await?;
+    if let Some(id) = id { reconcile(&state,id,&keys).await?; }
+    Ok(Json(json!({"accepted":true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_amount_and_provider_identity() {
+        let order = json!({"order_id":"test","order_currency":"INR","order_amount":79999.00});
+        assert!(order_matches(&order,"test",7999900));
+        assert!(!order_matches(&order,"test",7999901));
+        assert!(!order_matches(&order,"other",7999900));
+        let payment = json!({"order_id":"test","payment_status":"SUCCESS","payment_currency":"INR","payment_amount":79999.00,"cf_payment_id":123});
+        assert_eq!(successful_payment(&payment,"test",7999900).as_deref(),Some("123"));
+        assert!(successful_payment(&payment,"test",7999901).is_none());
+        assert!(successful_payment(&payment,"other",7999900).is_none());
+    }
+}
