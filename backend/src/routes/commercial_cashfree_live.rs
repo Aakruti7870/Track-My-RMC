@@ -104,6 +104,13 @@ fn role_allowed(role: &str) -> bool {
         || super::staff_lifecycle::ROLES.contains(&role)
 }
 
+// Commercial purchases create a financial obligation. Operational staff may
+// read lifecycle status and reconcile their own historical payments, but
+// only the registered owner can initiate or resume a live checkout.
+fn purchase_role_allowed(role: &str) -> bool {
+    matches!(role, "owner" | "plant_owner")
+}
+
 fn web_origin(headers: &HeaderMap) -> Result<(), AppError> {
     if headers.get("origin").and_then(|h| h.to_str().ok()) != Some(ORIGIN) {
         return Err(AppError::Forbidden(
@@ -187,6 +194,7 @@ pub async fn context(
         "seller":seller.seller,"seller_address":seller.address,"terms_version":seller.terms_version,
         "terms_url":seller.terms_url,"refund_url":seller.refund_url,"catalog_version":catalog.version,
         "packages":packages,"pending":pending,"other_pending":other_pending,"recent":recent,"promotion_cycle":cycle,
+        "can_purchase":purchase_role_allowed(&user.role),
         "tax_minor":0,"tax_mode":"UNREGISTERED_APPROVED"})),
     ))
 }
@@ -254,9 +262,9 @@ pub async fn checkout(
     let seller = merchant(&state)?;
     let keys = live_keys(&state)?;
     web_origin(&headers)?;
-    if !role_allowed(&user.role) || !input.accepted {
+    if !purchase_role_allowed(&user.role) || !input.accepted {
         return Err(AppError::Forbidden(
-            "Approved payer and consent required".into(),
+            "Registered plant owner and consent required".into(),
         ));
     }
     cashfree_sandbox::ensure_key(&input.idempotency_key)?;
