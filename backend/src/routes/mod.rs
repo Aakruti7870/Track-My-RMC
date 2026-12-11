@@ -1320,6 +1320,22 @@ pub fn build_app_router(state: AppState) -> Router {
             post(commercial_cashfree_live::admin_reconcile),
         )
         .route(
+            "/api/payments/cashfree/commercial-registration/context",
+            post(commercial_cashfree_live::registration_context),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-registration/checkout",
+            post(commercial_cashfree_live::registration_checkout),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-registration/status",
+            post(commercial_cashfree_live::registration_status),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/commercial-registration/link",
+            post(commercial_cashfree_live::admin_link_registration),
+        )
+        .route(
             "/api/payments/cashfree/commercial-live/webhook",
             post(commercial_cashfree_live::webhook),
         )
