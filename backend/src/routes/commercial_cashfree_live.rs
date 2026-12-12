@@ -665,8 +665,29 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
     let minor: i64 = row.get("amount_minor");
     let mut payment: Option<String> = row.get("provider_payment_id");
     if razorpay::is_order(&gateway) {
-        let Some(session) = row.get::<Option<String>, _>("session_id") else {
-            return Ok(());
+        let session = if let Some(session) = row.get::<Option<String>, _>("session_id") {
+            session
+        } else {
+            let Some(recovered) = razorpay::recover_session(&gateway, minor).await? else {
+                return Ok(());
+            };
+            sqlx::query(
+                "UPDATE commercial_live_orders SET session_id=$2 WHERE id=$1 AND session_id IS NULL",
+            )
+            .bind(id)
+            .bind(&recovered)
+            .execute(&state.db)
+            .await?;
+            let saved: Option<String> = sqlx::query_scalar(
+                "SELECT session_id FROM commercial_live_orders WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+            if saved.as_deref() != Some(recovered.as_str()) {
+                return Err(AppError::Conflict("Provider order identity changed".into()));
+            }
+            recovered
         };
         razorpay::assert_session(&gateway, &session).await?;
         if let Some(prior) = payment.as_deref() {
@@ -1321,8 +1342,29 @@ async fn reconcile_registration(
     let gateway: String = row.get("gateway_order_id");
     let minor: i64 = row.get("amount_minor");
     if razorpay::is_order(&gateway) {
-        let Some(session) = row.get::<Option<String>, _>("session_id") else {
-            return Ok(());
+        let session = if let Some(session) = row.get::<Option<String>, _>("session_id") {
+            session
+        } else {
+            let Some(recovered) = razorpay::recover_session(&gateway, minor).await? else {
+                return Ok(());
+            };
+            sqlx::query(
+                "UPDATE commercial_registration_orders SET session_id=$2 WHERE id=$1 AND session_id IS NULL",
+            )
+            .bind(id)
+            .bind(&recovered)
+            .execute(&state.db)
+            .await?;
+            let saved: Option<String> = sqlx::query_scalar(
+                "SELECT session_id FROM commercial_registration_orders WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+            if saved.as_deref() != Some(recovered.as_str()) {
+                return Err(AppError::Conflict("Provider order identity changed".into()));
+            }
+            recovered
         };
         razorpay::assert_session(&gateway, &session).await?;
     }
