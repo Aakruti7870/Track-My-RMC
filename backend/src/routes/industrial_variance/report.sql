@@ -44,16 +44,20 @@ WITH scope AS (
     ) a ON true
     WHERE d.code IS NOT NULL AND d.material_id IS NOT NULL AND d.target>0
       AND d.unit IN ('kg','litre')
+), group_scope AS (
+    SELECT mix_design_id,mix_design_version,concrete_grade,period,
+           count(*) AS expected_batches,sum(quantity) AS volume_m3
+    FROM batches GROUP BY mix_design_id,mix_design_version,concrete_grade,period
 ), totals AS (
     SELECT mix_design_id,mix_design_version,concrete_grade,code,material_id,unit,period,
-        count(*) AS expected_batches,count(actual) AS reviewed_batches,
-        sum(quantity) AS volume_m3,
-        sum(quantity) FILTER (WHERE actual IS NOT NULL) AS reviewed_volume_m3,
-        CASE WHEN count(*)>=5 AND count(actual)=count(*) THEN
-            sum(greatest(actual-target,0))/nullif(sum(quantity),0)
+        g.expected_batches,count(DISTINCT m.id) FILTER (WHERE actual IS NOT NULL) AS reviewed_batches,
+        g.volume_m3,
+        CASE WHEN g.expected_batches>=5 AND count(*)=g.expected_batches
+                  AND count(DISTINCT m.id)=g.expected_batches AND count(actual)=g.expected_batches THEN
+            sum(greatest(actual-target,0))/nullif(g.volume_m3,0)
         END AS excess_per_m3
-    FROM matched
-    GROUP BY mix_design_id,mix_design_version,concrete_grade,code,material_id,unit,period
+    FROM matched m JOIN group_scope g USING(mix_design_id,mix_design_version,concrete_grade,period)
+    GROUP BY mix_design_id,mix_design_version,concrete_grade,code,material_id,unit,period,g.expected_batches,g.volume_m3
 ), pairs AS (
     SELECT b.mix_design_id,b.mix_design_version,b.concrete_grade,b.code,b.material_id,b.unit,
            b.expected_batches AS baseline_batches,b.reviewed_batches AS baseline_reviewed,
@@ -69,7 +73,7 @@ WITH scope AS (
     SELECT o.device_id,o.event_id,o.batch_id,o.observed_at,b.batch_reference,b.quantity,
            b.mix_design_id,b.mix_design_version,
            o.envelope->'payload'->'materials' AS measured,
-           b.material_consumption AS design_materials,
+           CASE WHEN jsonb_typeof(b.material_consumption)='array' THEN b.material_consumption ELSE '[]'::jsonb END AS design_materials,
            r.outcome,r.evidence_reference,r.reviewed_at
     FROM industrial_observations o JOIN scope s ON s.id=o.plant_id
     JOIN production_batches b ON b.id=o.batch_id AND b.plant_id=s.id

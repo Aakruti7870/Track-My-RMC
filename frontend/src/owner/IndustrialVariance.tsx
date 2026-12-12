@@ -82,6 +82,7 @@ export function IndustrialVariance({plantId}:{plantId:string}) {
             const observed=actual?nonnegativeNumber(actual.quantity):null;
             return <AppText key={d.code+":"+i}>{d.code}: target {d.design_quantity} · observed {observed??"Missing"} · delta {observed===null?"Unknown":format(observed-d.design_quantity)} {d.design_unit}</AppText>;
           })}
+          {item.measured.filter(m=>!item.design_materials.some(d=>d.code===m.code&&d.design_unit===m.unit)).map(m=><AppText key={m.code}>Unmatched observation: {m.code} · {m.quantity} {m.unit} (excluded from matched comparison)</AppText>)}
           {!item.outcome?<Button label={selected===item.event_id?"Close review":"Review source batch report"} variant="outline" disabled={busy}
             onPress={()=>{setSelected(selected===item.event_id?null:item.event_id);setReference("");setReason("");}} />:null}
           {selected===item.event_id&&!item.outcome ? <>

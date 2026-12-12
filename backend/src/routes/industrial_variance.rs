@@ -1,6 +1,13 @@
 //! Owner-attested pilot material variance and comparison evidence. Read-only ERP.
-use crate::{auth::{middleware::check_role, AuthUser}, error::AppError, state::AppState};
-use axum::{extract::{Path, State}, Json};
+use crate::{
+    auth::{middleware::check_role, AuthUser},
+    error::AppError,
+    state::AppState,
+};
+use axum::{
+    extract::{Path, State},
+    Json,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -45,7 +52,9 @@ pub async fn review(
         || !printable(&body.evidence_reference, 5, 150)
         || !printable(&body.reason, 10, 500)
     {
-        return Err(AppError::BadRequest("Outcome, evidence reference and reason required".into()));
+        return Err(AppError::BadRequest(
+            "Outcome, evidence reference and reason required".into(),
+        ));
     }
     let mut tx = state.db.begin().await?;
     sqlx::query_scalar::<_, Uuid>(
@@ -62,6 +71,8 @@ pub async fn review(
          JOIN production_batches b ON b.id=o.batch_id AND b.plant_id=o.plant_id
          WHERE o.plant_id=$1 AND o.device_id=$2 AND o.event_id=$3 AND o.source_mode='PILOT'
            AND o.kind='batch' AND o.batch_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM play_review_fixtures f
+                           WHERE f.plant_id=b.plant_id OR f.user_id=b.batcher_id)
          ON CONFLICT DO NOTHING",
     )
     .bind(plant)

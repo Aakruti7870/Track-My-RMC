@@ -26,6 +26,8 @@ jobs:
         run: npm ci
       - name: Type Check
         run: npm run typecheck
+      - name: Industrial ROI regression tests
+        run: node --experimental-strip-types --test scripts/test-industrial-roi.mjs
       - name: Lint frontend JSX and hooks
         run: npm run lint
       - name: Shared UI, responsive controls and consent-sheet regressions
