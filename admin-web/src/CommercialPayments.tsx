@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import apiClient from './api';
 import { CommercialRefunds } from './CommercialRefunds';
+import { CommercialOperations } from './CommercialOperations';
 
 type Refund = {
   id: string;
@@ -165,5 +166,6 @@ export function CommercialPayments({ plantId, canReconcile }: { plantId: string;
         <p>Provider reference: {refund.id} · Last checked: {date(refund.last_checked_at)}</p>
       </div>)}
     </article>)}
+    <CommercialOperations plantId={plantId} canManage={canReconcile}/>
   </section>;
 }

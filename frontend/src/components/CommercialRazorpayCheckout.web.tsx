@@ -12,7 +12,7 @@ import { spacing } from "@/src/theme/tokens";
 const BASE = "/payments/razorpay/test";
 type Package = {sku:string;name:string;amount_minor:number};
 type Pending = {id:string;sku:string;request_key:string;catalog_version:number;amount_minor:number;status:string};
-type Context = {environment:string;plant_id:string;catalog_version:number;terms_version:string;packages:Package[];pending:Pending|null};
+type Context = {environment:string;plant_id:string;catalog_version:number;terms_version:string;packages:Package[];pending:Pending|null;verified?:{id:string;amount_minor:number;provider_payment_id:string;refund_verified:boolean}|null};
 type Created = {id:string;order_id:string;amount:number;currency:string;key_id:string;environment:string};
 type Proof = {razorpay_order_id:string;razorpay_payment_id:string;razorpay_signature:string};
 type Result = {id:string;success:boolean;status:string;environment:string;entitlement_activated:boolean};
@@ -119,6 +119,19 @@ function Checkout({plantId,token}:{plantId:string;token:string}) {
     catch(error){if(active.current)setNotice(apiErrorDetail(error,"Test payment is not yet verified."));}
     finally{inFlight.current=false;if(active.current){setBusy(false);void refetch();}}
   };
+  const verifyRefund=async()=>{
+    const verified=context.verified;
+    if(inFlight.current||!verified)return;
+    inFlight.current=true;setBusy(true);setNotice("");
+    try{
+      const result=await apiPost<{id:string;environment:string;refund_verified:boolean;amount_minor:number;entitlement_activated:boolean}>(
+        BASE+"/orders/"+encodeURIComponent(verified.id)+"/verify-refund",token);
+      if(result.id!==verified.id||result.environment!=="test"||!result.refund_verified||
+        result.amount_minor!==verified.amount_minor||result.entitlement_activated)throw new Error("Unexpected refund verification response");
+      if(active.current)setNotice("Full test refund independently verified. No real funds or live entitlement were affected.");
+    }catch(error){if(active.current)setNotice(apiErrorDetail(error,"Test refund not yet confirmed."));}
+    finally{inFlight.current=false;if(active.current){setBusy(false);void refetch();}}
+  };
   return <Card variant="muted" style={{gap:spacing.sm}} testID="commercial-razorpay-test">
     <AppText variant="heading">Razorpay Standard Checkout · Test only</AppText>
     <AppText variant="caption" color={colors.warning}>No real funds, invoices, plant approval or entitlement activation. Use Razorpay test payment details only.</AppText>
@@ -137,6 +150,12 @@ function Checkout({plantId,token}:{plantId:string;token:string}) {
     <Button label={context.pending?"Resume Razorpay test payment":"Pay with Razorpay (test)"} disabled={busy||!accepted||!selected||!!pendingProof.current} loading={busy} onPress={()=>void run()}/>
     {pendingProof.current?<Button label="Retry signature and capture verification" disabled={busy} variant="outline" onPress={()=>void retryVerification()}/>:null}
     {context.pending?<Button label="Check existing test payment" disabled={busy} variant="outline" onPress={()=>void recover()}/>:null}
+    {context.verified?<>
+      <AppText variant="label">Latest verified test payment · {money(context.verified.amount_minor)}</AppText>
+      <AppText variant="caption">Payment ID: {context.verified.provider_payment_id}</AppText>
+      <AppText variant="caption">{context.verified.refund_verified?"Full test refund verified.":"In Razorpay Test Mode, refund this test payment in the dashboard, then verify below."}</AppText>
+      <Button label="Verify test refund" disabled={busy} variant="outline" onPress={()=>void verifyRefund()}/>
+    </>:null}
     <Button label="Refresh test checkout" disabled={busy} variant="ghost" onPress={()=>void refetch()}/>
     {notice?<AppText variant="bodyMuted">{notice}</AppText>:null}
   </Card>;

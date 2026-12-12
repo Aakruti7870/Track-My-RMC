@@ -525,3 +525,198 @@ async fn live_provider_binding_rejects_cross_gateway_payments(db: PgPool) {
     assert_eq!(count, 1);
     assert_eq!(provider, "pay_Fixture1");
 }
+
+#[sqlx::test]
+async fn webhook_inbox_deduplicates_and_bounds_retries(db: PgPool) {
+    let digest = "a".repeat(64);
+    let insert = "INSERT INTO commercial_razorpay_webhook_inbox
+        (event_digest,event_type,provider_order_id)
+        VALUES($1,'order.paid','order_Fixture') ON CONFLICT(event_digest) DO NOTHING";
+    for expected in [1, 0] {
+        let result = sqlx::query(insert)
+            .bind(&digest)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(result.rows_affected(), expected);
+    }
+    assert!(sqlx::query(
+        "UPDATE commercial_razorpay_webhook_inbox SET attempts=21 WHERE event_digest=$1"
+    )
+    .bind(&digest)
+    .execute(&db)
+    .await
+    .is_err());
+    sqlx::query("UPDATE commercial_razorpay_webhook_inbox SET attempts=20 WHERE event_digest=$1")
+        .bind(&digest)
+        .execute(&db)
+        .await
+        .unwrap();
+    let exhausted: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM commercial_razorpay_webhook_exhausted WHERE event_digest=$1",
+    )
+    .bind(&digest)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(exhausted, 1);
+    let entitlements: i64 = sqlx::query_scalar("SELECT count(*) FROM commercial_live_entitlements")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(entitlements, 0);
+}
+
+#[sqlx::test]
+async fn failed_refund_recovery_requires_complete_terminal_evidence(db: PgPool) {
+    let (owner, plant) = fixture(&db, "REFUND-RECOVERY").await;
+    let (reviewer, _) = fixture(&db, "REFUND-RECOVERY-REVIEWER").await;
+    let order = reserve(&db, owner, plant, "ENTERPRISE_12M", "recovery", 7999900)
+        .await
+        .unwrap();
+    verify(&db, order, "991").await.unwrap();
+    assert!(annual(&db, plant).await);
+    let gateway = format!("trmc_live_{}", order.simple());
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO commercial_refund_requests
+         (id,live_order_id,gateway_order_id,payment_id,merchant_refund_id,amount_minor,reason,requested_by)
+         VALUES($1,$2,$3,'991',$4,100,'Synthetic recovery refund',$5)",
+    )
+    .bind(id)
+    .bind(order)
+    .bind(&gateway)
+    .bind(format!("tmr{}", id.simple()))
+    .bind(owner)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE commercial_refund_requests SET status='SUBMITTING',decided_by=$2,
+         decision_reason='Synthetic approved refund',decided_at=NOW() WHERE id=$1",
+    )
+    .bind(id)
+    .bind(reviewer)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE commercial_live_entitlements SET refund_review=TRUE WHERE order_id=$1")
+        .bind(order)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(!annual(&db, plant).await);
+    let release = "SELECT commercial_release_failed_refund_hold($1,$2)";
+    let refs = vec!["992".to_owned()];
+    let blocked: bool = sqlx::query_scalar(release)
+        .bind(order)
+        .bind(&refs)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!blocked);
+    sqlx::query(
+        "UPDATE commercial_refund_requests SET status='FAILED',provider_status='FAILED',
+         provider_refund_id='992' WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO commercial_provider_exceptions
+         (gateway_order_id,kind,provider_id,payment_id,amount_minor,provider_status,requires_review)
+         VALUES($1,'REFUND','992','991',100,'FAILED',FALSE)",
+    )
+    .bind(&gateway)
+    .execute(&db)
+    .await
+    .unwrap();
+    let missing: bool = sqlx::query_scalar(release)
+        .bind(order)
+        .bind(Vec::<String>::new())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!missing);
+    let restored: bool = sqlx::query_scalar(release)
+        .bind(order)
+        .bind(&refs)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(restored);
+    assert!(annual(&db, plant).await);
+    let repeated: bool = sqlx::query_scalar(release)
+        .bind(order)
+        .bind(&refs)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!repeated);
+}
+
+#[sqlx::test]
+async fn full_unfulfilled_refund_releases_only_the_original_purchase_slot(db: PgPool) {
+    let (owner, plant) = fixture(&db, "REFUNDED-UNFULFILLED").await;
+    let id = reserve(&db, owner, plant, "ESSENTIAL_1M", "original", 999900)
+        .await
+        .unwrap();
+    let close = "SELECT commercial_close_fully_refunded_unfulfilled($1,$2,$3)";
+    let refs = vec!["993".to_owned()];
+    let blocked: bool = sqlx::query_scalar(close)
+        .bind(id)
+        .bind("994")
+        .bind(&refs)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!blocked);
+    sqlx::query(
+        "INSERT INTO commercial_live_refunds
+         (provider_refund_id,order_id,provider_payment_id,amount_minor,status)
+         VALUES('993',$1,'994',999900,'SUCCESS')",
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
+    let missing: bool = sqlx::query_scalar(close)
+        .bind(id)
+        .bind("994")
+        .bind(Vec::<String>::new())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!missing);
+    let closed: bool = sqlx::query_scalar(close)
+        .bind(id)
+        .bind("994")
+        .bind(&refs)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(closed);
+    assert!(verify(&db, id, "994").await.is_err());
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM commercial_live_orders WHERE id=$1")
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(status, "REFUNDED_UNFULFILLED");
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM commercial_live_entitlements WHERE order_id=$1),
+                (SELECT count(*) FROM commercial_live_invoices WHERE order_id=$1)",
+    )
+    .bind(id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 0));
+    assert!(
+        reserve(&db, owner, plant, "ESSENTIAL_1M", "replacement", 999900)
+            .await
+            .is_ok()
+    );
+}

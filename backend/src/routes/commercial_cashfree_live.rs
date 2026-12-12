@@ -1,5 +1,6 @@
 //! Live merchant commercial checkout. Never uses sandbox credentials or
 //! physical-order payment routes. Collection is off until explicitly approved.
+pub mod operations;
 mod razorpay;
 pub mod refunds;
 
@@ -665,8 +666,28 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
     let minor: i64 = row.get("amount_minor");
     let mut payment: Option<String> = row.get("provider_payment_id");
     if razorpay::is_order(&gateway) {
-        let Some(session) = row.get::<Option<String>, _>("session_id") else {
-            return Ok(());
+        let session = if let Some(session) = row.get::<Option<String>, _>("session_id") {
+            session
+        } else {
+            let Some(recovered) = razorpay::recover_session(&gateway, minor).await? else {
+                return Ok(());
+            };
+            sqlx::query(
+                "UPDATE commercial_live_orders SET session_id=$2 WHERE id=$1 AND session_id IS NULL",
+            )
+            .bind(id)
+            .bind(&recovered)
+            .execute(&state.db)
+            .await?;
+            let saved: Option<String> =
+                sqlx::query_scalar("SELECT session_id FROM commercial_live_orders WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&state.db)
+                    .await?;
+            if saved.as_deref() != Some(recovered.as_str()) {
+                return Err(AppError::Conflict("Provider order identity changed".into()));
+            }
+            recovered
         };
         razorpay::assert_session(&gateway, &session).await?;
         if let Some(prior) = payment.as_deref() {
@@ -843,6 +864,37 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
         return Err(AppError::Conflict(
             "Recorded refunds exceed verified payment".into(),
         ));
+    }
+    if prior.is_none() && successful == minor && stored_total == minor {
+        // Release only an unfulfilled, fully refunded order whose complete
+        // provider evidence matches the recorded ledger. A payable or merely
+        // expired order remains reserved; no duplicate order can be charged.
+        let checked_refs: Vec<String> = exceptions
+            .iter()
+            .filter(|entry| entry.kind == "REFUND")
+            .map(|entry| entry.id.clone())
+            .collect();
+        sqlx::query("SELECT commercial_close_fully_refunded_unfulfilled($1,$2,$3)")
+            .bind(id)
+            .bind(&payment)
+            .bind(&checked_refs)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if !review && stored_total == 0 && prior.is_some() {
+        // Only terminal evidence observed in this complete provider response
+        // may release an existing failed-refund hold. The SQL guard preserves
+        // successful refunds, unresolved instructions and all dispute holds.
+        let checked_refs: Vec<String> = exceptions
+            .iter()
+            .filter(|entry| entry.kind == "REFUND" && !entry.requires_review)
+            .map(|entry| entry.id.clone())
+            .collect();
+        sqlx::query("SELECT commercial_release_failed_refund_hold($1,$2)")
+            .bind(id)
+            .bind(&checked_refs)
+            .execute(&mut *tx)
+            .await?;
     }
     if review || stored_total > 0 {
         // Preserve invoices, cycle history, individual role access, and operational records.
@@ -1306,8 +1358,29 @@ async fn reconcile_registration(
     let gateway: String = row.get("gateway_order_id");
     let minor: i64 = row.get("amount_minor");
     if razorpay::is_order(&gateway) {
-        let Some(session) = row.get::<Option<String>, _>("session_id") else {
-            return Ok(());
+        let session = if let Some(session) = row.get::<Option<String>, _>("session_id") {
+            session
+        } else {
+            let Some(recovered) = razorpay::recover_session(&gateway, minor).await? else {
+                return Ok(());
+            };
+            sqlx::query(
+                "UPDATE commercial_registration_orders SET session_id=$2 WHERE id=$1 AND session_id IS NULL",
+            )
+            .bind(id)
+            .bind(&recovered)
+            .execute(&state.db)
+            .await?;
+            let saved: Option<String> = sqlx::query_scalar(
+                "SELECT session_id FROM commercial_registration_orders WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+            if saved.as_deref() != Some(recovered.as_str()) {
+                return Err(AppError::Conflict("Provider order identity changed".into()));
+            }
+            recovered
         };
         razorpay::assert_session(&gateway, &session).await?;
     }
@@ -1723,7 +1796,7 @@ pub async fn razorpay_webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, AppError> {
-    let keys = live_keys(&state)?;
+    live_keys(&state)?;
     razorpay::keys()?;
     let signature = headers
         .get("x-razorpay-signature")
@@ -1756,23 +1829,52 @@ pub async fn razorpay_webhook(
     if !supported {
         return Ok(Json(json!({"accepted":true})));
     }
-    let order = if let Some(order) = payload["order"]["entity"]["id"]
+    let order = payload["order"]["entity"]["id"]
         .as_str()
-        .or_else(|| payload["payment"]["entity"]["order_id"].as_str())
+        .or_else(|| payload["payment"]["entity"]["order_id"].as_str());
+    let payment = payload["refund"]["entity"]["payment_id"]
+        .as_str()
+        .or_else(|| payload["dispute"]["entity"]["payment_id"].as_str())
+        .or_else(|| payload["payment"]["entity"]["id"].as_str());
+    if order.is_some_and(|v| !razorpay::provider_id(v, "order_"))
+        || payment.is_some_and(|v| !razorpay::provider_id(v, "pay_"))
+        || (order.is_none() && payment.is_none())
     {
-        order.to_owned()
-    } else {
-        let payment = payload["refund"]["entity"]["payment_id"]
-            .as_str()
-            .or_else(|| payload["dispute"]["entity"]["payment_id"].as_str())
-            .ok_or_else(|| AppError::BadRequest("Missing provider payment identity".into()))?;
-        razorpay::payment_order(payment).await?
-    };
-    if !razorpay::provider_id(&order, "order_") {
-        return Err(AppError::BadRequest(
-            "Invalid Razorpay order identity".into(),
-        ));
+        return Err(AppError::BadRequest("Invalid provider identity".into()));
     }
+    // Acknowledge only after the signed event has been durably recorded.
+    // No provider network call or entitlement mutation occurs on this path.
+    use sha2::{Digest, Sha256};
+    let digest = hex::encode(Sha256::digest(&body));
+    sqlx::query(
+        "INSERT INTO commercial_razorpay_webhook_inbox
+         (event_digest,event_type,provider_order_id,provider_payment_id)
+         VALUES($1,$2,$3,$4) ON CONFLICT(event_digest) DO NOTHING",
+    )
+    .bind(digest)
+    .bind(event_type)
+    .bind(order)
+    .bind(payment)
+    .execute(&state.db)
+    .await?;
+    Ok(Json(json!({"accepted":true})))
+}
+
+async fn reconcile_razorpay_event(
+    state: &AppState,
+    keys: &(String, String),
+    order: Option<String>,
+    payment: Option<String>,
+) -> Result<(), AppError> {
+    let order = match order {
+        Some(id) => id,
+        None => {
+            let payment = payment
+                .as_deref()
+                .ok_or_else(|| AppError::Conflict("Missing provider payment identity".into()))?;
+            razorpay::payment_order(payment).await?
+        }
+    };
     let id: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM commercial_live_orders WHERE session_id=$1
         AND gateway_order_id ~ '^rz[lr]_[0-9a-f]{32}$'",
@@ -1781,20 +1883,78 @@ pub async fn razorpay_webhook(
     .fetch_optional(&state.db)
     .await?;
     if let Some(id) = id {
-        reconcile(&state, id, &keys).await?;
-    } else {
-        let id: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM commercial_registration_orders WHERE session_id=$1
-            AND gateway_order_id ~ '^rzr_[0-9a-f]{32}$' AND status<>'LINKED'",
-        )
-        .bind(&order)
-        .fetch_optional(&state.db)
-        .await?;
-        if let Some(id) = id {
-            reconcile_registration(&state, id, &keys).await?;
-        }
+        return reconcile(state, id, keys).await;
     }
-    Ok(Json(json!({"accepted":true})))
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM commercial_registration_orders WHERE session_id=$1
+        AND gateway_order_id ~ '^rzr_[0-9a-f]{32}$' AND status<>'LINKED'",
+    )
+    .bind(&order)
+    .fetch_optional(&state.db)
+    .await?;
+    if let Some(id) = id {
+        return reconcile_registration(state, id, keys).await;
+    }
+    // A valid event may arrive before the checkout session is committed.
+    // Preserve it for bounded retries rather than acknowledge it as processed.
+    Err(AppError::Conflict("Provider order not yet bound".into()))
+}
+
+async fn tick_razorpay_webhooks(state: &AppState, keys: &(String, String)) -> Result<(), AppError> {
+    if razorpay::keys().is_err() {
+        return Ok(());
+    }
+    let lease = Uuid::new_v4();
+    let row = sqlx::query(
+        "WITH due AS (
+            SELECT event_digest FROM commercial_razorpay_webhook_inbox
+            WHERE completed_at IS NULL AND attempts<20 AND next_attempt_at<=clock_timestamp()
+            ORDER BY next_attempt_at,received_at,event_digest LIMIT 1 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE commercial_razorpay_webhook_inbox i SET attempts=i.attempts+1,
+             lease_token=$1,next_attempt_at=clock_timestamp()+INTERVAL '5 minutes'
+         FROM due WHERE i.event_digest=due.event_digest
+         RETURNING i.event_digest,i.provider_order_id,i.provider_payment_id,i.attempts",
+    )
+    .bind(lease)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    let digest: String = row.get("event_digest");
+    let attempts: i32 = row.get("attempts");
+    let order: Option<String> = row.get("provider_order_id");
+    let payment: Option<String> = row.get("provider_payment_id");
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        reconcile_razorpay_event(state, keys, order, payment),
+    )
+    .await;
+    if matches!(result, Ok(Ok(()))) {
+        sqlx::query(
+            "UPDATE commercial_razorpay_webhook_inbox SET completed_at=clock_timestamp(),
+             lease_token=NULL WHERE event_digest=$1 AND lease_token=$2",
+        )
+        .bind(&digest)
+        .bind(lease)
+        .execute(&state.db)
+        .await?;
+    } else {
+        let delay = 15_i64 * 2_i64.pow(attempts.clamp(0, 8) as u32);
+        sqlx::query(
+            "UPDATE commercial_razorpay_webhook_inbox SET lease_token=NULL,
+             next_attempt_at=clock_timestamp()+make_interval(secs=>$3::double precision)
+             WHERE event_digest=$1 AND lease_token=$2",
+        )
+        .bind(&digest)
+        .bind(lease)
+        .bind(delay as f64)
+        .execute(&state.db)
+        .await?;
+        tracing::warn!("Razorpay webhook reconciliation deferred");
+    }
+    Ok(())
 }
 
 /// Reconcile with a lease so concurrent workers cannot continually duplicate calls.
@@ -1803,9 +1963,12 @@ pub async fn tick_reconcile(state: &AppState) -> Result<(), AppError> {
     let Ok(keys) = live_keys(state) else {
         return Ok(());
     };
+    if tick_razorpay_webhooks(state, &keys).await.is_err() {
+        tracing::warn!("Razorpay webhook inbox requires review");
+    }
     let id:Option<Uuid>=sqlx::query_scalar("WITH due AS (SELECT id FROM commercial_live_orders
         WHERE next_reconcile_at<=clock_timestamp() ORDER BY next_reconcile_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-        UPDATE commercial_live_orders o SET next_reconcile_at=clock_timestamp()+CASE WHEN o.status='VERIFIED'
+        UPDATE commercial_live_orders o SET next_reconcile_at=clock_timestamp()+CASE WHEN o.status IN ('VERIFIED','REFUNDED_UNFULFILLED')
         THEN INTERVAL '1 hour' ELSE INTERVAL '2 minutes' END FROM due WHERE o.id=due.id RETURNING o.id")
         .fetch_optional(&state.db).await?;
     if let Some(id) = id {

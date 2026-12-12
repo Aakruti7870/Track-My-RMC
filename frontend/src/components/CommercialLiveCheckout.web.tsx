@@ -119,6 +119,9 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
       if(res.status==="VERIFIED"&&res.invoice_number){
         retry.current=null;
         setNotice(res.refund_review?"Verified payment is under financial review.":"Payment verified. Your commercial invoice is available.");
+      }else if(res.status==="REFUNDED_UNFULFILLED"){
+        retry.current=null;
+        setNotice("The provider confirmed the full refund. No package was activated. You may start a new order after refreshing billing.");
       }else setNotice("Payment not yet confirmed. Check the existing order or contact billing support.");
     }
   };
@@ -174,6 +177,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
       <AppText variant="caption">Manual prepaid purchase · Per plant · INR · No GST collected under the approved billing profile.</AppText>
       {context.other_pending?<AppText variant="bodyMuted">Another authorized payer has an unresolved order for this plant. Contact support before starting a new payment.</AppText>:null}
       {pending?<AppText variant="label">Existing order · {pending.status}</AppText>:null}
+      {pending?<AppText variant="caption">Closing checkout does not cancel the provider order. Check or resume the same payment; contact support if you need to change the package.</AppText>:null}
       <AppText variant="caption">Promotion cycle {context.promotion_cycle.cycle_number} · {context.promotion_cycle.used_days.length}/3 packages used</AppText>
       {context.packages.map(p=><Pressable key={p.sku} accessibilityRole="radio"
         accessibilityState={{checked:selected?.sku===p.sku,disabled:busy||!available(p)||!!pending||!!retry.current}}
@@ -201,7 +205,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
       <AppText variant="caption">{order.status} · {order.provider==="razorpay"?"Razorpay":"Cashfree"} · Email: {order.email_status??"Not queued"}{order.refund_review?" · Financial review":""}</AppText>
       {order.refunds.map(refund=><AppText key={refund.id} variant="caption">Refund · {money(refund.amount_minor)} · {refund.status}</AppText>)}
       {order.invoice_number?<Button label={"Download "+order.invoice_number} variant="outline" disabled={busy} onPress={()=>{void download(order.id);}}/>:null}
-      {order.status!=="VERIFIED"?<Button label="Check payment" variant="ghost" disabled={busy} onPress={()=>{void run(order.id);}}/>:null}
+      {order.status!=="VERIFIED"&&order.status!=="REFUNDED_UNFULFILLED"?<Button label="Check payment" variant="ghost" disabled={busy} onPress={()=>{void run(order.id);}}/>:null}
     </View>)}
     <AppText variant="caption">Billing support: +91 74982 86760 · support@trackmyrmc.com</AppText>
   </Card>;

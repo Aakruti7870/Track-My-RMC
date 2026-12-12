@@ -1,5 +1,5 @@
 //! Standard Web Checkout acceptance harness. Test keys only; no commercial
-//! fulfillment, invoices, refunds or live access changes are possible here.
+//! fulfillment, invoices, live refunds or live access changes are possible here.
 use super::plant_plans_routes::{read_catalog, CommercialCatalog};
 use crate::{auth::AuthUser, error::AppError, state::AppState};
 use axum::{
@@ -177,10 +177,23 @@ pub async fn context(
     .bind(user.user_id)
     .fetch_optional(&state.db)
     .await?;
+    let verified: Option<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',o.id,'amount_minor',o.amount_minor,
+         'provider_payment_id',o.provider_payment_id,'refund_verified',r.order_id IS NOT NULL)
+         FROM commercial_razorpay_test_orders o
+         LEFT JOIN commercial_razorpay_test_refund_evidence r ON r.order_id=o.id
+         WHERE o.plant_id=$1 AND o.payer_id=$2 AND o.status='VERIFIED'
+         ORDER BY o.verified_at DESC LIMIT 1",
+    )
+    .bind(plant)
+    .bind(user.user_id)
+    .fetch_optional(&state.db)
+    .await?;
     Ok((
         crate::auth::NO_STORE,
         Json(json!({"environment":"test","plant_id":plant,
-        "catalog_version":catalog.version,"terms_version":TERMS,"packages":packages,"pending":pending})),
+        "catalog_version":catalog.version,"terms_version":TERMS,"packages":packages,
+        "pending":pending,"verified":verified})),
     ))
 }
 
@@ -503,6 +516,131 @@ pub async fn reconcile(
     ))
 }
 
+/// Inspect a refund initiated separately in Razorpay Test Mode. This route
+/// performs GET requests only and cannot submit or repeat a refund.
+pub async fn verify_refund(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    let c = config(&state)?;
+    let row = sqlx::query(
+        "SELECT plant_id,provider_order_id,provider_payment_id,amount_minor,receipt
+         FROM commercial_razorpay_test_orders
+         WHERE id=$1 AND payer_id=$2 AND status='VERIFIED'",
+    )
+    .bind(id)
+    .bind(user.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(disabled)?;
+    allowed(&state, &user, &c, row.get("plant_id")).await?;
+    let order: String = row.get("provider_order_id");
+    let payment: String = row.get("provider_payment_id");
+    let amount: i64 = row.get("amount_minor");
+    let receipt: String = row.get("receipt");
+    let provider_order = get(&c, &format!("orders/{order}")).await?;
+    let p = get(&c, &format!("payments/{payment}")).await?;
+    if !order_matches(&provider_order, &receipt, amount)
+        || provider_order["id"].as_str() != Some(order.as_str())
+        || provider_order["status"].as_str() != Some("paid")
+        || provider_order["amount_paid"].as_i64() != Some(amount)
+        || p["entity"].as_str() != Some("payment")
+        || p["id"].as_str() != Some(payment.as_str())
+        || p["order_id"].as_str() != Some(order.as_str())
+        || p["currency"].as_str() != Some("INR")
+        || p["amount"].as_i64() != Some(amount)
+        || p["amount_refunded"].as_i64() != Some(amount)
+        || p["status"].as_str() != Some("refunded")
+    {
+        return Err(AppError::Conflict(
+            "Full test refund not yet confirmed".into(),
+        ));
+    }
+    let list = get(&c, &format!("payments/{payment}/refunds?count=100")).await?;
+    let ids = complete_test_refunds(&list, &payment, amount)?;
+    sqlx::query(
+        "INSERT INTO commercial_razorpay_test_refund_evidence
+         (order_id,provider_payment_id,amount_minor,provider_refund_ids)
+         VALUES($1,$2,$3,$4) ON CONFLICT(order_id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(&payment)
+    .bind(amount)
+    .bind(&ids)
+    .execute(&state.db)
+    .await?;
+    let saved: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM commercial_razorpay_test_refund_evidence
+         WHERE order_id=$1 AND provider_payment_id=$2 AND amount_minor=$3
+           AND provider_refund_ids=$4)",
+    )
+    .bind(id)
+    .bind(&payment)
+    .bind(amount)
+    .bind(&ids)
+    .fetch_one(&state.db)
+    .await?;
+    if !saved {
+        return Err(AppError::Conflict("Test refund identity changed".into()));
+    }
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({"id":id,"environment":"test","refund_verified":true,
+            "amount_minor":amount,"entitlement_activated":false})),
+    ))
+}
+
+fn complete_test_refunds(
+    list: &Value,
+    payment: &str,
+    amount: i64,
+) -> Result<Vec<String>, AppError> {
+    let entries = list["items"].as_array().ok_or_else(provider_error)?;
+    if entries.is_empty()
+        || entries.len() >= 100
+        || list["entity"].as_str() != Some("collection")
+        || list["count"].as_u64() != Some(entries.len() as u64)
+    {
+        return Err(AppError::Conflict(
+            "Complete test refund list required".into(),
+        ));
+    }
+    let mut ids = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0_i64;
+    for r in entries {
+        let id = r["id"].as_str().ok_or_else(provider_error)?;
+        if !provider_id(id, "rfnd_")
+            || !seen.insert(id)
+            || r["entity"].as_str() != Some("refund")
+            || r["payment_id"].as_str() != Some(payment)
+            || r["currency"].as_str() != Some("INR")
+        {
+            return Err(AppError::Conflict("Test refund identity mismatch".into()));
+        }
+        match r["status"].as_str() {
+            Some("processed") => {
+                let minor = r["amount"]
+                    .as_i64()
+                    .filter(|v| *v > 0 && *v <= amount)
+                    .ok_or_else(provider_error)?;
+                total = total.checked_add(minor).ok_or_else(provider_error)?;
+                ids.push(id.to_owned());
+            }
+            Some("failed") => {}
+            _ => return Err(AppError::Conflict("Test refund remains unresolved".into())),
+        }
+    }
+    if total != amount {
+        return Err(AppError::Conflict(
+            "Full test refund amount not confirmed".into(),
+        ));
+    }
+    ids.sort();
+    Ok(ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,6 +664,21 @@ mod tests {
         assert!(!verify_signature("wrong", order, payment, &signature));
         assert!(!verify_signature(secret, order, payment, "00"));
         assert!(!verify_signature(secret, order, "../pay_bad", &signature));
+    }
+
+    #[test]
+    fn refund_evidence_requires_exact_full_processed_amount() {
+        let mut list = json!({"entity":"collection","count":1,"items":[
+            {"entity":"refund","id":"rfnd_Test1","payment_id":"pay_Test1",
+             "currency":"INR","amount":100,"status":"processed"}]});
+        assert_eq!(
+            complete_test_refunds(&list, "pay_Test1", 100).unwrap(),
+            vec!["rfnd_Test1".to_owned()]
+        );
+        assert!(complete_test_refunds(&list, "pay_Other", 100).is_err());
+        assert!(complete_test_refunds(&list, "pay_Test1", 101).is_err());
+        list["items"][0]["status"] = json!("pending");
+        assert!(complete_test_refunds(&list, "pay_Test1", 100).is_err());
     }
 
     #[test]
