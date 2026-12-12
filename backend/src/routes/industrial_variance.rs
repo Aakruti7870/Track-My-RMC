@@ -85,7 +85,9 @@ pub async fn review(
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {
-        return Err(AppError::Conflict("Observation unavailable or already reviewed".into()));
+        return Err(AppError::Conflict(
+            "Observation unavailable or already reviewed".into(),
+        ));
     }
     sqlx::query(
         "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
