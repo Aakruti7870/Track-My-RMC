@@ -1842,10 +1842,7 @@ async fn reconcile_razorpay_event(
     Err(AppError::Conflict("Provider order not yet bound".into()))
 }
 
-async fn tick_razorpay_webhooks(
-    state: &AppState,
-    keys: &(String, String),
-) -> Result<(), AppError> {
+async fn tick_razorpay_webhooks(state: &AppState, keys: &(String, String)) -> Result<(), AppError> {
     if razorpay::keys().is_err() {
         return Ok(());
     }
