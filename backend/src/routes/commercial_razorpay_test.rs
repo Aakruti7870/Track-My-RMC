@@ -589,17 +589,16 @@ pub async fn verify_refund(
     ))
 }
 
-fn complete_test_refunds(
-    list: &Value,
-    payment: &str,
-    amount: i64,
-) -> Result<Vec<String>, AppError> {
+fn complete_test_refunds(list: &Value, payment: &str, amount: i64) -> Result<Vec<String>, AppError> {
     let entries = list["items"].as_array().ok_or_else(provider_error)?;
     if entries.is_empty()
         || entries.len() >= 100
+        || list["entity"].as_str() != Some("collection")
         || list["count"].as_u64() != Some(entries.len() as u64)
     {
-        return Err(AppError::Conflict("Complete test refund list required".into()));
+        return Err(AppError::Conflict(
+            "Complete test refund list required".into(),
+        ));
     }
     let mut ids = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -616,7 +615,9 @@ fn complete_test_refunds(
         }
         match r["status"].as_str() {
             Some("processed") => {
-                let minor = r["amount"].as_i64().filter(|v| *v > 0 && *v <= amount)
+                let minor = r["amount"]
+                    .as_i64()
+                    .filter(|v| *v > 0 && *v <= amount)
                     .ok_or_else(provider_error)?;
                 total = total.checked_add(minor).ok_or_else(provider_error)?;
                 ids.push(id.to_owned());
@@ -626,7 +627,9 @@ fn complete_test_refunds(
         }
     }
     if total != amount {
-        return Err(AppError::Conflict("Full test refund amount not confirmed".into()));
+        return Err(AppError::Conflict(
+            "Full test refund amount not confirmed".into(),
+        ));
     }
     ids.sort();
     Ok(ids)
@@ -655,6 +658,21 @@ mod tests {
         assert!(!verify_signature("wrong", order, payment, &signature));
         assert!(!verify_signature(secret, order, payment, "00"));
         assert!(!verify_signature(secret, order, "../pay_bad", &signature));
+    }
+
+    #[test]
+    fn refund_evidence_requires_exact_full_processed_amount() {
+        let mut list = json!({"entity":"collection","count":1,"items":[
+            {"entity":"refund","id":"rfnd_Test1","payment_id":"pay_Test1",
+             "currency":"INR","amount":100,"status":"processed"}]});
+        assert_eq!(
+            complete_test_refunds(&list, "pay_Test1", 100).unwrap(),
+            vec!["rfnd_Test1".to_owned()]
+        );
+        assert!(complete_test_refunds(&list, "pay_Other", 100).is_err());
+        assert!(complete_test_refunds(&list, "pay_Test1", 101).is_err());
+        list["items"][0]["status"] = json!("pending");
+        assert!(complete_test_refunds(&list, "pay_Test1", 100).is_err());
     }
 
     #[test]
