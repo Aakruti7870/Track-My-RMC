@@ -31,6 +31,7 @@ pub mod health;
 pub mod hr_routes;
 pub mod industrial_gateway;
 pub mod industrial_integrations;
+pub mod industrial_variance;
 pub mod invoice_print;
 pub mod invoice_workflow;
 pub mod loads_routes;
@@ -88,6 +89,14 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/integrations/v1/devices/:device/events",
             post(industrial_gateway::ingest).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/integrations/v1/plants/:plant/material-variance",
+            get(industrial_variance::report),
+        )
+        .route(
+            "/api/integrations/v1/plants/:plant/material-variance/:device/:event/review",
+            post(industrial_variance::review).layer(DefaultBodyLimit::max(8 * 1024)),
         )
         .route(
             "/api/integrations/v1/plants/:plant",
