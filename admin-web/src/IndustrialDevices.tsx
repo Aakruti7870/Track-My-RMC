@@ -46,6 +46,7 @@ export function IndustrialDevices({plantId}:{plantId:string}) {
     <p>Staging and development only. Enroll only an approved read-only interface; no equipment control or accounting posting. Credentials expire after 30 days; revoke and enroll again to rotate.</p>
     <button type="button" disabled={busy} onClick={()=>void run('list')}>Load or refresh devices</button>
     {error&&<p role="alert">{error}</p>}
+    <label>Enrollment or revocation reason <input value={reason} minLength={10} maxLength={500} onChange={e=>setReason(e.target.value)} disabled={busy}/></label>
     {enabled&&<form onSubmit={e=>{e.preventDefault();void run('enroll');}} style={{display:'grid',gap:6}}>
       <label>Category <select value={category} onChange={e=>setCategory(e.target.value)} disabled={busy}>
         <option value="batch">Batching</option><option value="weighbridge">Weighbridge</option><option value="accounting">Accounting preview</option>
@@ -56,7 +57,6 @@ export function IndustrialDevices({plantId}:{plantId:string}) {
       <label>Equipment model <input value={model} required maxLength={100} onChange={e=>setModel(e.target.value)} disabled={busy}/></label>
       <label>Firmware/version <input value={firmware} required maxLength={100} onChange={e=>setFirmware(e.target.value)} disabled={busy}/></label>
       <label>Approved read-only interface <input value={iface} required maxLength={100} onChange={e=>setIface(e.target.value)} disabled={busy}/></label>
-      <label>Enrollment or revocation reason <input value={reason} required minLength={10} maxLength={500} onChange={e=>setReason(e.target.value)} disabled={busy}/></label>
       <button type="submit" disabled={busy||reason.trim().length<10}>Enroll device</button>
     </form>}
     {credential&&<div role="status">

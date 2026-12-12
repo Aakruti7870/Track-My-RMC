@@ -18,7 +18,10 @@ use uuid::Uuid;
 type Reply = Result<Json<Value>, AppError>;
 
 fn staged(state: &AppState) -> Result<(), AppError> {
-    if !matches!(state.config.environment.as_str(), "test" | "staging" | "development") {
+    if !matches!(
+        state.config.environment.as_str(),
+        "test" | "staging" | "development"
+    ) {
         return Err(AppError::Forbidden("Industrial pilot runtime unavailable".into()));
     }
     Ok(())
@@ -184,7 +187,15 @@ pub async fn enroll(
     .bind(admin.user_id)
     .execute(&mut *tx)
     .await?;
-    audit(&mut tx, &admin, plant, device, "industrial.device.enroll", body.reason.trim()).await?;
+    audit(
+        &mut tx,
+        &admin,
+        plant,
+        device,
+        "industrial.device.enroll",
+        body.reason.trim(),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({"device_id":device,"credential":token,"expires_in_days":30})))
 }
@@ -219,7 +230,15 @@ pub async fn revoke(
     if result.rows_affected() != 1 {
         return Err(AppError::Conflict("Device missing or already revoked".into()));
     }
-    audit(&mut tx, &admin, plant, device, "industrial.device.revoke", body.reason.trim()).await?;
+    audit(
+        &mut tx,
+        &admin,
+        plant,
+        device,
+        "industrial.device.revoke",
+        body.reason.trim(),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({"revoked":true})))
 }
@@ -267,29 +286,51 @@ fn material_unit(code: &str) -> Option<&'static str> {
     }
 }
 
-fn validate(payload: &Payload, mode: &str, category: &str) -> Result<(&'static str, Option<Uuid>), AppError> {
+fn validate(
+    payload: &Payload,
+    mode: &str,
+    category: &str,
+) -> Result<(&'static str, Option<Uuid>), AppError> {
     match payload {
-        Payload::Batch { batch_id, materials } if category == "batch" => {
-            if batch_id.is_some() != (mode == "PILOT") || materials.is_empty() || materials.len() > 8 {
+        Payload::Batch {
+            batch_id,
+            materials,
+        } if category == "batch" => {
+            if batch_id.is_some() != (mode == "PILOT")
+                || materials.is_empty()
+                || materials.len() > 8
+            {
                 return Err(bad());
             }
             let mut seen = std::collections::HashSet::new();
             for m in materials {
                 if material_unit(&m.code) != Some(m.unit.as_str())
-                    || decimal(&m.quantity).is_none() || !seen.insert(&m.code)
+                    || decimal(&m.quantity).is_none()
+                    || !seen.insert(&m.code)
                 {
                     return Err(bad());
                 }
             }
             Ok(("batch", *batch_id))
         }
-        Payload::Weighbridge { slip_reference, gross_kg, tare_kg } if category == "weighbridge" => {
-            if !clean(slip_reference, 1, 100) || decimal(gross_kg).zip(decimal(tare_kg)).is_none_or(|(g,t)| g<t) {
+        Payload::Weighbridge {
+            slip_reference,
+            gross_kg,
+            tare_kg,
+        } if category == "weighbridge" => {
+            if !clean(slip_reference, 1, 100)
+                || decimal(gross_kg)
+                    .zip(decimal(tare_kg))
+                    .is_none_or(|(g, t)| g < t)
+            {
                 return Err(bad());
             }
             Ok(("weighbridge", None))
         }
-        Payload::AccountingPreview { reference, amount_minor } if category == "accounting" => {
+        Payload::AccountingPreview {
+            reference,
+            amount_minor,
+        } if category == "accounting" => {
             if !clean(reference, 1, 100) || *amount_minor == 0 || *amount_minor > 100_000_000 {
                 return Err(bad());
             }
@@ -313,8 +354,11 @@ pub async fn ingest(
     Json(event): Json<Event>,
 ) -> Reply {
     staged(&state)?;
-    let token = headers.get(AUTHORIZATION).and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer ")).filter(|s| s.len()==64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    let token = headers
+        .get(AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(unauthorized)?;
     let digest = Sha256::digest(token.as_bytes()).to_vec();
     let mut tx = state.db.begin().await?;
@@ -385,7 +429,9 @@ pub async fn ingest(
         .fetch_one(&mut *tx)
         .await?;
         if !valid {
-            return Err(AppError::BadRequest("Batch not in device scope or time window".into()));
+            return Err(AppError::BadRequest(
+                "Batch not in device scope or time window".into(),
+            ));
         }
     }
     let inserted = sqlx::query(
@@ -428,7 +474,11 @@ mod tests {
     fn synthetic_cannot_attach_to_batch() {
         let payload = Payload::Batch {
             batch_id: Some(Uuid::new_v4()),
-            materials: vec![Measurement { code: "cement".into(), unit: "kg".into(), quantity: "301".into() }],
+            materials: vec![Measurement {
+                code: "cement".into(),
+                unit: "kg".into(),
+                quantity: "301".into(),
+            }],
         };
         assert!(validate(&payload, "SIMULATED", "batch").is_err());
         assert!(validate(&payload, "PILOT", "weighbridge").is_err());
