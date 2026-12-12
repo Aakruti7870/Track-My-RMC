@@ -715,6 +715,27 @@ async fn industrial_insights_empty_owner_snapshot_and_cross_tenant_denial(db: Pg
     assert!(value["demand"]["daily_observed_order_baseline_m3"].is_null());
     assert_eq!(value["maintenance"], json!([]));
     assert_eq!(value["passports"], json!([]));
+    let foreign_plant = seed_plant(&db, other, "FOREIGN").await;
+    for (id, plate, mixer_status) in [
+        (plant, "MH01AI1234", "maintenance"),
+        (foreign_plant, "MH02AI5678", "idle"),
+    ] {
+        sqlx::query(
+            "INSERT INTO transit_mixers(plant_id,registration_number,capacity_m3,status) VALUES($1,$2,6,$3)",
+        )
+        .bind(id)
+        .bind(plate)
+        .bind(mixer_status)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let (status, value) = call_api(&app, Method::GET, &path, &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let maintenance = value["maintenance"].as_array().unwrap();
+    assert_eq!(maintenance.len(), 1);
+    assert_eq!(maintenance[0]["registration_number"], "MH01AI1234");
+    assert_eq!(maintenance[0]["review_signal"], "CURRENTLY_IN_MAINTENANCE");
     let (status, _) = call_api(&app, Method::GET, &path, &other_token, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = call_api(
@@ -726,4 +747,20 @@ async fn industrial_insights_empty_owner_snapshot_and_cross_tenant_denial(db: Pg
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test]
+async fn investor_evidence_query_executes_on_empty_database(db: PgPool) {
+    let result: Value =
+        sqlx::query_scalar(include_str!("../src/routes/industrial_insights/funding.sql"))
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(result["paid_plants"], 0);
+    assert_eq!(result["subscription_orders"], 0);
+    assert_eq!(result["subscription_gross_minor"], "0");
+    assert_eq!(result["promotion_gross_minor"], "0");
+    assert_eq!(result["known_cohort_refunds_minor"], "0");
+    assert_eq!(result["unlinked_registration_minor"], "0");
+    assert_eq!(result["production_batches"], 0);
 }
