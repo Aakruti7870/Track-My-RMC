@@ -120,10 +120,7 @@ async fn find_order(receipt: &str) -> Result<Option<Value>, AppError> {
 
 /// Recover an existing provider order after an uncertain response. Never POST
 /// or create a new order during reconciliation.
-pub(super) async fn recover_session(
-    receipt: &str,
-    amount: i64,
-) -> Result<Option<String>, AppError> {
+pub(super) async fn recover_session(receipt: &str, amount: i64) -> Result<Option<String>, AppError> {
     let Some(order) = find_order(receipt).await? else {
         return Ok(None);
     };
