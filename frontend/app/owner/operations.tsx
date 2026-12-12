@@ -9,6 +9,7 @@ import { ErrorView } from "@/src/components/StateViews";
 import { AppText } from "@/src/components/ui/AppText";
 import { OwnerFrame, OwnerGlass, OwnerList, useOwnerPalette } from "@/src/owner/OwnerUI";
 import { operationalStatus } from "@/src/theme/tokens";
+import { IndustrialInsights } from "@/src/owner/IndustrialInsights";
 
 import {
   OperationsTeam, OwnerRegisters, PlantSelector, WorkspaceAlert, WorkspaceTile,
@@ -52,6 +53,7 @@ export default function OwnerOperations() {
       {plant ? <>
         <OperationsTeam key={plant.id} plantId={plant.id} />
         <OwnerRegisters plantId={plant.id} />
+        <IndustrialInsights key={plant.id} plantId={plant.id} />
       </> : null}
       {!automationFirst ? automation : null}
     </OwnerList>

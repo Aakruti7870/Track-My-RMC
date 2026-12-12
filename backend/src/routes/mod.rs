@@ -29,6 +29,7 @@ pub mod driver_routes;
 pub mod finance_ops_routes;
 pub mod health;
 pub mod hr_routes;
+pub mod industrial_insights;
 pub mod invoice_print;
 pub mod invoice_workflow;
 pub mod loads_routes;
@@ -128,6 +129,14 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/control-center/whatsapp/ai/draft-reply",
             post(whatsapp_flows_ai::draft_reply),
+        )
+        .route(
+            "/api/owner/plants/:plant_id/industrial-insights",
+            get(industrial_insights::owner_snapshot),
+        )
+        .route(
+            "/api/control-center/investor-evidence",
+            get(industrial_insights::funding_snapshot),
         )
         // Wave 3: IS 4926:2003 2-hour concrete transit setting-time risk feed.
         .route(

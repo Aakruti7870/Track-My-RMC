@@ -696,3 +696,34 @@ async fn challan_route_allows_staff_with_challan_gate_pass_and_blocks_others(db:
     .await;
     assert_eq!(acc_status, StatusCode::FORBIDDEN);
 }
+
+#[sqlx::test]
+async fn industrial_insights_empty_owner_snapshot_and_cross_tenant_denial(db: PgPool) {
+    let state = test_state(db.clone());
+    let app = build_app_router(state.clone());
+    let owner = seed_user(&db, "plant_owner", "Insights Owner").await;
+    let other = seed_user(&db, "plant_owner", "Other Owner").await;
+    let plant = seed_plant(&db, owner, "INSIGHT").await;
+    let token =
+        generate_token(owner, "plant_owner", "", None, &state.config.jwt_secret, 1).unwrap();
+    let other_token =
+        generate_token(other, "plant_owner", "", None, &state.config.jwt_secret, 1).unwrap();
+    let path = format!("/api/owner/plants/{plant}/industrial-insights");
+    let (status, value) = call_api(&app, Method::GET, &path, &token, None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["demand"]["observed_order_days"], 0);
+    assert!(value["demand"]["daily_observed_order_baseline_m3"].is_null());
+    assert_eq!(value["maintenance"], json!([]));
+    assert_eq!(value["passports"], json!([]));
+    let (status, _) = call_api(&app, Method::GET, &path, &other_token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call_api(
+        &app,
+        Method::GET,
+        "/api/control-center/investor-evidence",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
