@@ -118,6 +118,23 @@ async fn find_order(receipt: &str) -> Result<Option<Value>, AppError> {
     }
 }
 
+/// Recover an existing provider order after an uncertain response. Never POST
+/// or create a new order during reconciliation.
+pub(super) async fn recover_session(
+    receipt: &str,
+    amount: i64,
+) -> Result<Option<String>, AppError> {
+    let Some(order) = find_order(receipt).await? else {
+        return Ok(None);
+    };
+    if order["amount"].as_i64() != Some(amount) {
+        return Err(error());
+    }
+    let id = order["id"].as_str().ok_or_else(error)?;
+    assert_session(receipt, id).await?;
+    Ok(Some(id.to_owned()))
+}
+
 pub(super) async fn create_session(receipt: &str, amount: i64) -> Result<String, AppError> {
     checkout_key()?;
     if !(100..=100000000).contains(&amount) || !is_order(receipt) {
