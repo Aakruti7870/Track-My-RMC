@@ -70,7 +70,7 @@ WITH scope AS (
     WHERE b.period='BASELINE' AND f.period='FOLLOWUP'
     ORDER BY b.concrete_grade,b.mix_design_id,b.code LIMIT 100
 ), recent AS (
-    SELECT o.device_id,o.event_id,o.batch_id,o.observed_at,b.batch_reference,b.quantity,
+    SELECT o.device_id,o.event_id,o.batch_id,o.observed_at,o.received_at,b.batch_reference,b.quantity,
            b.mix_design_id,b.mix_design_version,
            o.envelope->'payload'->'materials' AS measured,
            CASE WHEN jsonb_typeof(b.material_consumption)='array' THEN b.material_consumption ELSE '[]'::jsonb END AS design_materials,
@@ -81,12 +81,17 @@ WITH scope AS (
     WHERE o.source_mode='PILOT' AND o.kind='batch'
       AND NOT EXISTS (SELECT 1 FROM play_review_fixtures f
                        WHERE f.plant_id=b.plant_id OR f.user_id=b.batcher_id)
-    ORDER BY o.received_at DESC,o.event_id LIMIT 30
+    -- Drain the pending queue oldest-first; completed reviews cannot crowd it out.
+    ORDER BY (r.event_id IS NULL) DESC,
+             CASE WHEN r.event_id IS NULL THEN o.received_at END ASC,
+             o.received_at DESC,o.device_id,o.event_id LIMIT 30
 )
 SELECT jsonb_build_object(
     'as_of',z.as_of,'baseline_start',z.today-28,'followup_start',z.today-14,'end_exclusive',z.today,
     'eligible_batch_count',(SELECT count(*) FROM batches),
-    'recent',coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.observed_at DESC) FROM recent r),'[]'::jsonb),
+    'recent',coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY (r.outcome IS NULL) DESC,
+        CASE WHEN r.outcome IS NULL THEN r.received_at END ASC,
+        r.received_at DESC,r.device_id,r.event_id) FROM recent r),'[]'::jsonb),
     'comparisons',coalesce((SELECT jsonb_agg(to_jsonb(p)) FROM pairs p),'[]'::jsonb),
     'method','Owner-attested pilot observations only; comparison uses same mix identity/version and material, five or more batches per period with complete matching observations. Positive excess only; not waste or certified savings.'
 )

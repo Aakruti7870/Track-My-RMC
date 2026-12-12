@@ -72,7 +72,8 @@ export function IndustrialVariance({plantId}:{plantId:string}) {
       {loading?<AppText>Loading measurements…</AppText>:null}
       {error||failure?<AppText accessibilityRole="alert">{error||failure}</AppText>:null}
       {!loading&&!error&&data ? <>
-        <AppText variant="label">Recent pilot observations</AppText>
+        <AppText variant="label">Pilot review queue & recent reviews</AppText>
+        <AppText variant="caption">Oldest pending reviews appear first. Completing a review reveals the next pending observation, with recent completed reviews filling any remaining space.</AppText>
         {!data.recent.length?<AppText variant="caption">No matched pilot measurements available.</AppText>:null}
         {data.recent.map(item=><View key={item.event_id} style={{gap:5}}>
           <AppText variant="label">{item.batch_reference||item.batch_id} · {item.quantity} m³</AppText>
