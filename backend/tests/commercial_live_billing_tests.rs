@@ -698,11 +698,12 @@ async fn full_unfulfilled_refund_releases_only_the_original_purchase_slot(db: Pg
         .unwrap();
     assert!(closed);
     assert!(verify(&db, id, "994").await.is_err());
-    let status: String = sqlx::query_scalar("SELECT status FROM commercial_live_orders WHERE id=$1")
-        .bind(id)
-        .fetch_one(&db)
-        .await
-        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM commercial_live_orders WHERE id=$1")
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
     assert_eq!(status, "REFUNDED_UNFULFILLED");
     let counts: (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM commercial_live_entitlements WHERE order_id=$1),
@@ -713,7 +714,9 @@ async fn full_unfulfilled_refund_releases_only_the_original_purchase_slot(db: Pg
     .await
     .unwrap();
     assert_eq!(counts, (0, 0));
-    assert!(reserve(&db, owner, plant, "ESSENTIAL_1M", "replacement", 999900)
-        .await
-        .is_ok());
+    assert!(
+        reserve(&db, owner, plant, "ESSENTIAL_1M", "replacement", 999900)
+            .await
+            .is_ok()
+    );
 }
