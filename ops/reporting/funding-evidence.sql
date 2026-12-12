@@ -3,6 +3,7 @@
 \set ON_ERROR_STOP on
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout = '30s';
+SET LOCAL TIME ZONE 'UTC';
 WITH
 bounds AS (SELECT transaction_timestamp() AS as_of,
                   transaction_timestamp() - interval '30 days' AS since),
