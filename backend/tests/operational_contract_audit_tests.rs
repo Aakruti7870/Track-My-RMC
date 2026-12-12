@@ -751,11 +751,12 @@ async fn industrial_insights_empty_owner_snapshot_and_cross_tenant_denial(db: Pg
 
 #[sqlx::test]
 async fn investor_evidence_query_executes_on_empty_database(db: PgPool) {
-    let result: Value =
-        sqlx::query_scalar(include_str!("../src/routes/industrial_insights/funding.sql"))
-            .fetch_one(&db)
-            .await
-            .unwrap();
+    let result: Value = sqlx::query_scalar(include_str!(
+        "../src/routes/industrial_insights/funding.sql"
+    ))
+    .fetch_one(&db)
+    .await
+    .unwrap();
     assert_eq!(result["paid_plants"], 0);
     assert_eq!(result["subscription_orders"], 0);
     assert_eq!(result["subscription_gross_minor"], "0");
