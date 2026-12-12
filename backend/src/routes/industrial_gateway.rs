@@ -22,7 +22,9 @@ fn staged(state: &AppState) -> Result<(), AppError> {
         state.config.environment.as_str(),
         "test" | "staging" | "development"
     ) {
-        return Err(AppError::Forbidden("Industrial pilot runtime unavailable".into()));
+        return Err(AppError::Forbidden(
+            "Industrial pilot runtime unavailable".into(),
+        ));
     }
     Ok(())
 }
@@ -36,8 +38,7 @@ fn unauthorized() -> AppError {
 }
 
 fn clean(value: &str, min: usize, max: usize) -> bool {
-    (min..=max).contains(&value.trim().chars().count())
-        && !value.chars().any(char::is_control)
+    (min..=max).contains(&value.trim().chars().count()) && !value.chars().any(char::is_control)
 }
 
 // Strict nonnegative decimal strings, canonical kg/L inputs only.
@@ -48,7 +49,10 @@ fn decimal(value: &str) -> Option<bigdecimal::BigDecimal> {
         return None;
     }
     if let Some(fraction) = parts.next() {
-        if fraction.is_empty() || fraction.len() > 6 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        if fraction.is_empty()
+            || fraction.len() > 6
+            || !fraction.bytes().all(|b| b.is_ascii_digit())
+        {
             return None;
         }
     }
@@ -94,7 +98,9 @@ pub async fn list(
     .bind(plant)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!({"devices":rows,"pilot_runtime":staged(&state).is_ok()})))
+    Ok(Json(
+        json!({"devices":rows,"pilot_runtime":staged(&state).is_ok()}),
+    ))
 }
 
 async fn audit(
@@ -127,8 +133,10 @@ pub async fn enroll(
 ) -> Reply {
     staged(&state)?;
     admin_permissions(&admin)?;
-    if !matches!(body.category.as_str(), "batch" | "weighbridge" | "accounting")
-        || !matches!(body.source_mode.as_str(), "SIMULATED" | "PILOT")
+    if !matches!(
+        body.category.as_str(),
+        "batch" | "weighbridge" | "accounting"
+    ) || !matches!(body.source_mode.as_str(), "SIMULATED" | "PILOT")
         || !clean(&body.model, 1, 100)
         || !clean(&body.firmware, 1, 100)
         || !clean(&body.interface_name, 1, 100)
@@ -197,7 +205,9 @@ pub async fn enroll(
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"device_id":device,"credential":token,"expires_in_days":30})))
+    Ok(Json(
+        json!({"device_id":device,"credential":token,"expires_in_days":30}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -228,7 +238,9 @@ pub async fn revoke(
     .execute(&mut *tx)
     .await?;
     if result.rows_affected() != 1 {
-        return Err(AppError::Conflict("Device missing or already revoked".into()));
+        return Err(AppError::Conflict(
+            "Device missing or already revoked".into(),
+        ));
     }
     audit(
         &mut tx,
@@ -385,7 +397,12 @@ pub async fn ingest(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(unauthorized)?;
-    if !bool::from(profile.credential_digest.as_slice().ct_eq(digest.as_slice())) {
+    if !bool::from(
+        profile
+            .credential_digest
+            .as_slice()
+            .ct_eq(digest.as_slice()),
+    ) {
         return Err(unauthorized());
     }
     let (kind, batch) = validate(&event.payload, &profile.source_mode, &profile.category)?;
@@ -405,7 +422,8 @@ pub async fn ingest(
         return Ok(Json(json!({"accepted":true,"duplicate":true})));
     }
     let now = Utc::now();
-    if event.observed_at < now - Duration::days(7) || event.observed_at > now + Duration::minutes(5) {
+    if event.observed_at < now - Duration::days(7) || event.observed_at > now + Duration::minutes(5)
+    {
         return Err(bad());
     }
     let count: i64 = sqlx::query_scalar(
@@ -416,7 +434,9 @@ pub async fn ingest(
     .fetch_one(&mut *tx)
     .await?;
     if count >= 120 {
-        return Err(AppError::RateLimited("Device ingestion limit reached".into()));
+        return Err(AppError::RateLimited(
+            "Device ingestion limit reached".into(),
+        ));
     }
     if let Some(batch_id) = batch {
         let valid: bool = sqlx::query_scalar(
@@ -449,7 +469,9 @@ pub async fn ingest(
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {
-        return Err(AppError::Conflict("Batch observation already recorded".into()));
+        return Err(AppError::Conflict(
+            "Batch observation already recorded".into(),
+        ));
     }
     tx.commit().await?;
     Ok(Json(json!({"accepted":true,"duplicate":false})))
@@ -461,7 +483,16 @@ mod tests {
 
     #[test]
     fn decimal_and_unit_validation() {
-        for value in ["NaN", "-1", "1e3", "", "1000000000", "1.1234567", "1.", ".1"] {
+        for value in [
+            "NaN",
+            "-1",
+            "1e3",
+            "",
+            "1000000000",
+            "1.1234567",
+            "1.",
+            ".1",
+        ] {
             assert!(decimal(value).is_none());
         }
         assert!(decimal("0").is_some());
