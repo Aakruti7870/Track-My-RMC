@@ -547,13 +547,11 @@ async fn webhook_inbox_deduplicates_and_bounds_retries(db: PgPool) {
     .execute(&db)
     .await
     .is_err());
-    sqlx::query(
-        "UPDATE commercial_razorpay_webhook_inbox SET attempts=20 WHERE event_digest=$1",
-    )
-    .bind(&digest)
-    .execute(&db)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE commercial_razorpay_webhook_inbox SET attempts=20 WHERE event_digest=$1")
+        .bind(&digest)
+        .execute(&db)
+        .await
+        .unwrap();
     let exhausted: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM commercial_razorpay_webhook_exhausted WHERE event_digest=$1",
     )
