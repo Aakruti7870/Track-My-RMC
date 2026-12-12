@@ -10,6 +10,7 @@ import { RadioChoice } from "@/src/components/ui/RadioChoice";
 import { useGet } from "@/src/hooks/useApi";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { OwnerGlass, useOwnerPalette } from "./OwnerUI";
+import { IndustrialPlanning } from "./IndustrialPlanning";
 import {
   costingDate, deliveryCostPerM3, latestDieselRate, latestPurchaseRates, materialTotal, nonnegativeNumber, priceMix,
   type DieselEntry, type IngredientKey, type Material, type MixDesign, type PurchaseReceipt,
@@ -132,6 +133,8 @@ function RmcCostingPanel({ plantId, autoSelectFirst = false }: { plantId: string
       {materialsCost === null ? <AppText variant="bodyMuted">
         {lines.length ? "Complete the material rates below to calculate the estimate." : "This mix design has no material quantities."}
       </AppText> : null}
+
+      <IndustrialPlanning key={`${plantId}:${mix.id}:${mix.version}`} cost={total} lines={lines} delivered={tripOpen} />
 
       <Input label="Plant overhead (₹/m³)" value={overheadInput} onChangeText={setOverheadInput}
         keyboardType="decimal-pad" hint="Enter 0 to exclude overhead." testID="owner-rmc-overhead" />
