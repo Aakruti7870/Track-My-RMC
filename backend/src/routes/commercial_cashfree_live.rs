@@ -844,6 +844,21 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
             "Recorded refunds exceed verified payment".into(),
         ));
     }
+    if !review && stored_total == 0 && prior.is_some() {
+        // Only terminal evidence observed in this complete provider response
+        // may release an existing failed-refund hold. The SQL guard preserves
+        // successful refunds, unresolved instructions and all dispute holds.
+        let checked_refs: Vec<String> = exceptions
+            .iter()
+            .filter(|entry| entry.kind == "REFUND" && !entry.requires_review)
+            .map(|entry| entry.id.clone())
+            .collect();
+        sqlx::query("SELECT commercial_release_failed_refund_hold($1,$2)")
+            .bind(id)
+            .bind(&checked_refs)
+            .execute(&mut *tx)
+            .await?;
+    }
     if review || stored_total > 0 {
         // Preserve invoices, cycle history, individual role access, and operational records.
         // A financial reviewer must resolve credit notes and unused service periods.
