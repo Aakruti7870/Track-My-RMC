@@ -96,7 +96,7 @@ export function CommercialOperations({plantId, canManage}:{plantId:string;canMan
       <strong>{action.kind==='replay'?'Replay event '+action.digest.slice(0,12):'Review dispute '+action.dispute.id}</strong>
       {action.kind==='dispute'&&<label>Review outcome
         <select value={outcome} disabled={busy} onChange={e=>setOutcome(e.target.value as Outcome)}>
-          {outcomes.filter(v=>v!=='RESOLVED_EXTERNALLY'||!action.dispute.requires_review).map(v=><option key={v} value={v}>{v.replaceAll('_',' ')}</option>)}
+          {outcomes.filter(v=>v!=='RESOLVED_EXTERNALLY'||!action.dispute.requires_review).map(v=><option key={v} value={v}>{v.replace(/_/g,' ')}</option>)}
         </select>
       </label>}
       <label>Required audit reason<textarea required minLength={10} maxLength={500} rows={3} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
