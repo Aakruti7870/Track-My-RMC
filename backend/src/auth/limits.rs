@@ -40,6 +40,7 @@ pub(crate) async fn guard(
             "/api/admin/auth/",
             "/api/authority/auth/",
             "/api/account-deletion/",
+            "/api/integrations/v1/devices/",
         ]
         .iter()
         .any(|prefix| path.starts_with(prefix))
@@ -60,6 +61,8 @@ pub(crate) async fn guard(
     // User traffic from the same office network must not exhaust the admin window.
     mac.update(if path.starts_with("/api/admin/auth/") {
         b"central-admin-auth-source:"
+    } else if path.starts_with("/api/integrations/v1/devices/") {
+        b"industrial-device-source:"
     } else {
         b"auth-source:"
     });
