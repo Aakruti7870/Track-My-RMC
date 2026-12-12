@@ -1,4 +1,5 @@
 import { VectorSymbol } from "@/src/components/VectorSymbol";
+import { CivilEstimateTools } from "@/src/customer/CivilEstimateTools";
 import React, { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -16,7 +17,7 @@ import { useTheme } from "@/src/theme/ThemeProvider";
 import { fonts, fontSize, radius, spacing } from "@/src/theme/tokens";
 
 type Shape = "SLAB" | "FOOTING" | "BEAM" | "COLUMN" | "CIRCULAR";
-type Tool = "CALCULATE" | "GRADES" | "CHECKLIST" | "SAVED";
+type Tool = "CALCULATE" | "CIVIL" | "GRADES" | "CHECKLIST" | "SAVED";
 type Saved = { id: string; name: string; shape: Shape; quantity: number; grade?: string; wastage: number; created_at: string; checklist: Record<string, boolean> };
 type Grade = { name: string; strength: number; group: "Ordinary" | "Standard" | "High-strength"; summary: string; exposure?: string; structural: boolean };
 
@@ -101,13 +102,13 @@ export default function FreeRmcTools() {
       <View style={{ height: insets.top }} />
       <View style={[styles.header, { backgroundColor: colors.surfaceSecondary, borderBottomColor: colors.divider }]}>
         <Pressable testID="free-tools-back" onPress={() => router.back()}><Ionicons name="arrow-back" size={24} color={colors.onSurface} /></Pressable>
-        <View style={{ flex: 1 }}><AppText style={[styles.headerTitle, { color: colors.onSurface }]}>Free RMC Tools</AppText><AppText style={[styles.headerSub, { color: colors.onSurfaceSecondary }]}>Plan your concrete requirement safely</AppText></View>
+        <View style={{ flex: 1 }}><AppText style={[styles.headerTitle, { color: colors.onSurface }]}>Free Civil &amp; RMC Tools</AppText><AppText style={[styles.headerSub, { color: colors.onSurfaceSecondary }]}>Plan concrete and construction quantities</AppText></View>
         <VectorSymbol name="free-rmc-tools" size={26} color={colors.brand} />
       </View>
 
       <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: 90, gap: spacing.lg }} keyboardShouldPersistTaps="handled">
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }}>
-          {([["CALCULATE", "Calculate"], ["GRADES", "Grade Guide"], ["CHECKLIST", "Site Checklist"], ["SAVED", "Saved"]] as [Tool, string][]).map(([key, label]) =>
+          {([["CALCULATE", "Concrete"], ["CIVIL", "Civil Tools"], ["GRADES", "Grade Guide"], ["CHECKLIST", "Site Checklist"], ["SAVED", "Saved"]] as [Tool, string][]).map(([key, label]) =>
             <Chip key={key} label={label} selected={tool === key} onPress={() => setTool(key)} />)}
         </ScrollView>
 
@@ -133,7 +134,7 @@ export default function FreeRmcTools() {
             <Input label="Site / calculation name" value={saveName} onChangeText={setSaveName} placeholder="e.g. A Wing slab" />
             <View style={styles.row}><View style={{ flex: 1 }}><Button label="Save" variant="outline" onPress={save} /></View><View style={{ flex: 1 }}><Button label="Use in Order" onPress={() => openOrder()} /></View></View>
           </Card>
-        </> : tool === "GRADES" ? <>
+        </> : tool === "CIVIL" ? <CivilEstimateTools /> : tool === "GRADES" ? <>
           <Card style={{ gap: spacing.sm }}>
             <View style={styles.notice}><Ionicons name="information-circle-outline" size={19} color={colors.brand} /><AppText variant="caption" style={{ flex: 1 }}>IS 456 grade strength means characteristic compressive strength at 28 days. Final selection must follow approved structural drawings.</AppText></View>
           </Card>
