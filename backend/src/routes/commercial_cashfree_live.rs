@@ -2,6 +2,7 @@
 //! physical-order payment routes. Collection is off until explicitly approved.
 mod razorpay;
 pub mod refunds;
+pub mod operations;
 
 use super::{
     cashfree_sandbox,
