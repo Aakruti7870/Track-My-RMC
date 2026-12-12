@@ -7,9 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tower::ServiceExt;
-use trackmyrmc_backend::{
-    config::AppConfig, routes::build_app_router, state::AppState,
-};
+use trackmyrmc_backend::{config::AppConfig, routes::build_app_router, state::AppState};
 use uuid::Uuid;
 
 fn test_state(db: PgPool) -> AppState {
