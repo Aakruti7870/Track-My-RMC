@@ -13,6 +13,7 @@ import { AdminSecurity } from './AdminSecurity';
 import { BulkOnboarding } from './BulkOnboarding';
 import { IndustrialIntegrations } from './IndustrialIntegrations';
 import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
+import { InvestorEvidence } from './InvestorEvidence';
 import { CommercialCatalog } from './CommercialCatalog';
 import { CommercialPayments } from './CommercialPayments';
 import { CommercialRefunds } from './CommercialRefunds';
@@ -1951,6 +1952,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 </dl>
               </section>
             )}
+            {user.role === 'central_admin' && adminScreen==='overview' && permissions.includes('system.view') && permissions.includes('plant.view') && permissions.includes('payment.view') && <InvestorEvidence key={user.id} />}
             {user.role === 'central_admin' && adminScreen==='visibility' && permissions.includes('plant.view') && permissions.includes('user.view') && permissions.includes('plant_owners.manage') && (
               <PlantVisibility />
             )}

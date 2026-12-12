@@ -696,3 +696,122 @@ async fn challan_route_allows_staff_with_challan_gate_pass_and_blocks_others(db:
     .await;
     assert_eq!(acc_status, StatusCode::FORBIDDEN);
 }
+
+#[sqlx::test]
+async fn industrial_insights_empty_owner_snapshot_and_cross_tenant_denial(db: PgPool) {
+    let state = test_state(db.clone());
+    let app = build_app_router(state.clone());
+    let owner = seed_user(&db, "plant_owner", "Insights Owner").await;
+    let other = seed_user(&db, "plant_owner", "Other Owner").await;
+    let plant = seed_plant(&db, owner, "INSIGHT").await;
+    let token =
+        generate_token(owner, "plant_owner", "", None, &state.config.jwt_secret, 1).unwrap();
+    let other_token =
+        generate_token(other, "plant_owner", "", None, &state.config.jwt_secret, 1).unwrap();
+    let path = format!("/api/owner/plants/{plant}/industrial-insights");
+    let (status, value) = call_api(&app, Method::GET, &path, &token, None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["demand"]["observed_order_days"], 0);
+    assert!(value["demand"]["daily_observed_order_baseline_m3"].is_null());
+    assert_eq!(value["maintenance"], json!([]));
+    assert_eq!(value["passports"], json!([]));
+    let foreign_plant = seed_plant(&db, other, "FOREIGN").await;
+    for (id, plate, mixer_status) in [
+        (plant, "MH01AI1234", "maintenance"),
+        (foreign_plant, "MH02AI5678", "idle"),
+    ] {
+        sqlx::query(
+            "INSERT INTO transit_mixers(plant_id,registration_number,capacity_m3,status) VALUES($1,$2,6,$3)",
+        )
+        .bind(id)
+        .bind(plate)
+        .bind(mixer_status)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let (status, value) = call_api(&app, Method::GET, &path, &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let maintenance = value["maintenance"].as_array().unwrap();
+    assert_eq!(maintenance.len(), 1);
+    assert_eq!(maintenance[0]["registration_number"], "MH01AI1234");
+    assert_eq!(maintenance[0]["review_signal"], "CURRENTLY_IN_MAINTENANCE");
+    let (status, _) = call_api(&app, Method::GET, &path, &other_token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call_api(
+        &app,
+        Method::GET,
+        "/api/control-center/investor-evidence",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test]
+async fn investor_evidence_query_executes_on_empty_database(db: PgPool) {
+    let result: Value = sqlx::query_scalar(include_str!(
+        "../src/routes/industrial_insights/funding.sql"
+    ))
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(result["paid_plants"], 0);
+    assert_eq!(result["subscription_orders"], 0);
+    assert_eq!(result["subscription_gross_minor"], "0");
+    assert_eq!(result["promotion_gross_minor"], "0");
+    assert_eq!(result["known_cohort_refunds_minor"], "0");
+    assert_eq!(result["unlinked_registration_minor"], "0");
+    assert_eq!(result["production_batches"], 0);
+}
+
+#[sqlx::test]
+async fn industrial_demand_retains_scheduled_and_in_production_orders(db: PgPool) {
+    let owner = seed_user(&db, "plant_owner", "Demand Owner").await;
+    let customer = seed_user(&db, "customer", "Demand Buyer").await;
+    let plant = seed_plant(&db, owner, "DEMAND").await;
+    let site: Uuid = sqlx::query_scalar(
+        "INSERT INTO customer_sites(customer_id,name,address_line,city,state,pincode,latitude,longitude,contact_person,contact_phone)
+         VALUES($1,'Demand Site','Plot A','Mumbai','MH','400001',19.076,72.877,'Buyer','9999999999') RETURNING id",
+    )
+    .bind(customer)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    for (number, status, days) in [
+        ("DEMAND-A", "scheduled", 1_i32),
+        ("DEMAND-B", "in_production", 2),
+        ("DEMAND-C", "scheduled", -1),
+        ("DEMAND-D", "in_production", -2),
+        ("DEMAND-E", "cancelled", 1),
+    ] {
+        sqlx::query(
+            "INSERT INTO orders(order_number,customer_id,plant_id,site_id,concrete_grade,total_quantity_m3,delivery_date,delivery_time_slot,total_amount,status)
+             VALUES($1,$2,$3,$4,'M25',6,(statement_timestamp() AT TIME ZONE 'Asia/Kolkata')::date+$5,'10:00',30000,$6)",
+        )
+        .bind(number)
+        .bind(customer)
+        .bind(plant)
+        .bind(site)
+        .bind(days)
+        .bind(status)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let result: Value = sqlx::query_scalar(include_str!(
+        "../src/routes/industrial_insights/owner.sql"
+    ))
+    .bind(plant)
+    .bind(owner)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(result["demand"]["observed_order_days"], 2);
+    assert_eq!(result["demand"]["historical_order_m3"].as_f64(), Some(12.0));
+    assert_eq!(
+        result["demand"]["scheduled_order_m3_next_7_days"].as_f64(),
+        Some(12.0)
+    );
+}
