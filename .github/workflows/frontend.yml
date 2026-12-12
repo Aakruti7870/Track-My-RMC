@@ -26,6 +26,8 @@ jobs:
         run: npm ci
       - name: Type Check
         run: npm run typecheck
+      - name: Industrial planning calculation regressions
+        run: node --experimental-strip-types --test scripts/test-industrial-planning.mjs
       - name: Lint frontend JSX and hooks
         run: npm run lint
       - name: Shared UI, responsive controls and consent-sheet regressions
