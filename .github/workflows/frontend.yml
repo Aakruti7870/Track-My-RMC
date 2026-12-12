@@ -28,6 +28,8 @@ jobs:
         run: npm run typecheck
       - name: Industrial planning calculation regressions
         run: node --experimental-strip-types --test scripts/test-industrial-planning.mjs
+      - name: Civil estimate calculation regressions
+        run: node --experimental-strip-types --test scripts/test-civil-estimate.mjs
       - name: Lint frontend JSX and hooks
         run: npm run lint
       - name: Shared UI, responsive controls and consent-sheet regressions
