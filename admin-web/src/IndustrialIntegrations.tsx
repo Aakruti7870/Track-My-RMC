@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import apiClient from './api';
+import { IndustrialDevices } from './IndustrialDevices';
 
 type Category = { category: string; name: string; status: string | null; revision: number | null };
 type Action = 'approve' | 'suspend';
@@ -64,6 +65,7 @@ export function IndustrialIntegrations({ plantId }: { plantId: string }) {
             onClick={() => void review(row, 'suspend')}>Suspend</button>}
         </span>}
       </li>)}</ul>
+      <IndustrialDevices key={plantId} plantId={plantId} />
     </div>}
   </section>;
 }

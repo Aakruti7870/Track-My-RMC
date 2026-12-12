@@ -29,6 +29,7 @@ pub mod driver_routes;
 pub mod finance_ops_routes;
 pub mod health;
 pub mod hr_routes;
+pub mod industrial_gateway;
 pub mod industrial_integrations;
 pub mod invoice_print;
 pub mod invoice_workflow;
@@ -76,6 +77,18 @@ use axum::{
 
 pub fn build_app_router(state: AppState) -> Router {
     Router::new()
+        .route(
+            "/api/integrations/v1/admin/plants/:plant/devices",
+            get(industrial_gateway::list).post(industrial_gateway::enroll),
+        )
+        .route(
+            "/api/integrations/v1/admin/plants/:plant/devices/:device/revoke",
+            post(industrial_gateway::revoke),
+        )
+        .route(
+            "/api/integrations/v1/devices/:device/events",
+            post(industrial_gateway::ingest).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route(
             "/api/integrations/v1/plants/:plant",
             get(industrial_integrations::owner_status),
