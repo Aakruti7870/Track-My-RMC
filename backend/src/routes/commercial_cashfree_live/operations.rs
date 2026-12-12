@@ -1,7 +1,12 @@
 //! Plant-scoped operational review. No endpoint can set a provider outcome,
 //! issue a charge/refund, or force entitlement activation.
 use crate::{auth::control_center::WebAdmin, error::AppError, state::AppState};
-use axum::{extract::{Path, State}, http::HeaderMap, response::IntoResponse, Json};
+use axum::{
+    extract::{Path, State},
+    http::HeaderMap,
+    response::IntoResponse,
+    Json,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -23,7 +28,9 @@ async fn authorize(
 fn checked_reason(reason: &str) -> Result<&str, AppError> {
     let reason = reason.trim();
     if !(10..=500).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
-        return Err(AppError::BadRequest("Enter a reason of 10–500 printable characters".into()));
+        return Err(AppError::BadRequest(
+            "Enter a reason of 10–500 printable characters".into(),
+        ));
     }
     Ok(reason)
 }
@@ -68,7 +75,10 @@ pub async fn list(
     .bind(plant)
     .fetch_all(&state.db)
     .await?;
-    Ok((crate::auth::NO_STORE, Json(json!({"events":events,"disputes":disputes}))))
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({"events":events,"disputes":disputes})),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -86,7 +96,11 @@ pub async fn replay(
 ) -> Result<impl IntoResponse, AppError> {
     authorize(&state, &admin, &headers, true).await?;
     let reason = checked_reason(&input.reason)?;
-    if digest.len()!=64 || !digest.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
         return Err(AppError::BadRequest("Invalid event digest".into()));
     }
     let mut tx = state.db.begin().await?;
@@ -108,7 +122,7 @@ pub async fn replay(
     .bind(plant)
     .execute(&mut *tx)
     .await?;
-    if changed.rows_affected()!=1 {
+    if changed.rows_affected() != 1 {
         return Err(AppError::Conflict("Event not eligible for replay".into()));
     }
     sqlx::query(
@@ -143,7 +157,10 @@ pub async fn review_dispute(
 ) -> Result<impl IntoResponse, AppError> {
     authorize(&state, &admin, &headers, true).await?;
     let reason = checked_reason(&input.reason)?;
-    if !matches!(input.outcome.as_str(), "PROVIDER_ACTION_REQUIRED" | "FINANCE_ACTION_REQUIRED" | "RESOLVED_EXTERNALLY") {
+    if !matches!(
+        input.outcome.as_str(),
+        "PROVIDER_ACTION_REQUIRED" | "FINANCE_ACTION_REQUIRED" | "RESOLVED_EXTERNALLY"
+    ) {
         return Err(AppError::BadRequest("Invalid review outcome".into()));
     }
     let mut tx = state.db.begin().await?;
@@ -162,8 +179,12 @@ pub async fn review_dispute(
     let Some((gateway, status, requires_review)) = record else {
         return Err(AppError::NotFound("Dispute not found".into()));
     };
-    if status!=input.expected_status || (requires_review && input.outcome=="RESOLVED_EXTERNALLY") {
-        return Err(AppError::Conflict("Reconcile current provider dispute status before resolution".into()));
+    if status != input.expected_status
+        || (requires_review && input.outcome == "RESOLVED_EXTERNALLY")
+    {
+        return Err(AppError::Conflict(
+            "Reconcile current provider dispute status before resolution".into(),
+        ));
     }
     sqlx::query(
         "INSERT INTO commercial_provider_exception_reviews
