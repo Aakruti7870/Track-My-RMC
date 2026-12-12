@@ -3,9 +3,11 @@ use crate::{auth::control_center::WebAdmin, error::AppError, state::AppState};
 use axum::{
     extract::{Path, State},
     http::HeaderMap,
+    response::IntoResponse,
     Json,
 };
 use chrono::{DateTime, Utc};
+use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -253,6 +255,91 @@ pub async fn mark_contacted(
     tx.commit().await?;
     Ok(Json(
         json!({"success":true,"status":"CONTACTED","request_number":number}),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct RegistrationSession {
+    pub token: String,
+    pub expires_in: i64,
+    pub request_number: String,
+}
+
+/// Call only after the existing work-email OTP has been consumed successfully.
+/// An ambiguous or closed lead cannot authorize a registration session.
+pub(crate) async fn verified_registration_session(
+    state: &AppState,
+    email: &str,
+) -> Result<Option<RegistrationSession>, AppError> {
+    let mut tx = state.db.begin().await?;
+    let leads: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id,request_number FROM plant_owner_registration_requests
+         WHERE email=$1 AND status IN ('PENDING','CONTACTED')
+           AND NOT EXISTS(SELECT 1 FROM users WHERE lower(email)=$1)
+         ORDER BY created_at DESC LIMIT 2 FOR UPDATE",
+    )
+    .bind(email)
+    .fetch_all(&mut *tx)
+    .await?;
+    if leads.len() != 1 {
+        return Ok(None);
+    }
+    let (registration_id, request_number) = &leads[0];
+    let token: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(48)
+        .map(char::from)
+        .collect();
+    sqlx::query(
+        "INSERT INTO commercial_onboarding_sessions(registration_id,email,token_hash,expires_at)
+         VALUES($1,$2,$3,clock_timestamp()+INTERVAL '15 minutes')
+         ON CONFLICT(registration_id) DO UPDATE SET email=EXCLUDED.email,token_hash=EXCLUDED.token_hash,
+         issued_at=clock_timestamp(),expires_at=clock_timestamp()+INTERVAL '15 minutes'",
+    )
+    .bind(registration_id)
+    .bind(email)
+    .bind(crate::services::auth_service::challenge_digest(&token))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(RegistrationSession {
+        token,
+        expires_in: 900,
+        request_number: request_number.clone(),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistrationStatusRequest {
+    token: String,
+}
+
+pub async fn verified_status(
+    State(state): State<AppState>,
+    Json(body): Json<RegistrationStatusRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let invalid =
+        || AppError::Unauthorized("Registration session expired. Verify your email again.".into());
+    if body.token.len() != 48 || !body.token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(invalid());
+    }
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT r.request_number,r.status FROM commercial_onboarding_sessions s
+         JOIN plant_owner_registration_requests r ON r.id=s.registration_id
+         WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp()
+           AND s.email=r.email AND r.status IN ('PENDING','CONTACTED')
+           AND NOT EXISTS(SELECT 1 FROM users WHERE lower(email)=s.email)",
+    )
+    .bind(crate::services::auth_service::challenge_digest(&body.token))
+    .fetch_optional(&state.db)
+    .await?;
+    let (request_number, status) = row.ok_or_else(invalid)?;
+    Ok((
+        crate::auth::NO_STORE,
+        Json(json!({"request_number":request_number,"status":status,
+            "payment_available":false,"account_activated":false,
+            "support_phone":"+91 74982 86760","support_email":"support@trackmyrmc.com"})),
     ))
 }
 

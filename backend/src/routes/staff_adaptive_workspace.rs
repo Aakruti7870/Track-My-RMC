@@ -137,6 +137,11 @@ macro_rules! approved_membership {
       AND u.is_active AND u.work_email_verified_at IS NOT NULL
       AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE'
       AND p.is_active AND owner.is_active AND owner.role IN ('owner','plant_owner')
+      AND commercial_annual_allowed(w.plant_id)
+      AND (NOT EXISTS(SELECT 1 FROM commercial_live_entitlements ce
+                    WHERE ce.plant_id=w.plant_id AND ce.subscription_id IS NOT NULL)
+           OR (SELECT count(*) FROM plant_staff_adaptive_workspaces cw
+                    WHERE cw.plant_id=w.plant_id)<=3)
       AND EXISTS(SELECT 1 FROM plant_listing_requests r
           WHERE r.plant_id=p.id AND r.status='APPROVED')
       AND EXISTS(SELECT 1 FROM user_totp_credentials t
@@ -562,6 +567,22 @@ pub async fn owner_decision(
             return Err(AppError::Conflict("Select a multi-role draft first".into()));
         }
         validate_allocation(&assignments)?;
+        let annual_allowed: bool = sqlx::query_scalar("SELECT commercial_annual_allowed($1)")
+            .bind(plant)
+            .fetch_one(&mut *tx)
+            .await?;
+        let managed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM commercial_live_entitlements
+             WHERE plant_id=$1 AND subscription_id IS NOT NULL)",
+        )
+        .bind(plant)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !annual_allowed || (managed && assignments.len() > 3) {
+            return Err(AppError::Forbidden(
+                "An active annual commercial subscription supports up to three approved multi-role staff accounts".into(),
+            ));
+        }
         for a in assignments {
             let user = a
                 .staff_user_id
@@ -662,6 +683,22 @@ pub async fn set_activation(
             ));
         }
         validate_allocation(&assignments)?;
+        let annual_allowed: bool = sqlx::query_scalar("SELECT commercial_annual_allowed($1)")
+            .bind(plant)
+            .fetch_one(&mut *tx)
+            .await?;
+        let managed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM commercial_live_entitlements
+             WHERE plant_id=$1 AND subscription_id IS NOT NULL)",
+        )
+        .bind(plant)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !annual_allowed || (managed && assignments.len() > 3) {
+            return Err(AppError::Forbidden(
+                "An active annual commercial subscription supports up to three approved multi-role staff accounts".into(),
+            ));
+        }
         for a in assignments {
             let user = a
                 .staff_user_id

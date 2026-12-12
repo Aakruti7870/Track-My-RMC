@@ -14,6 +14,7 @@ import { PlantHomeActions, PlantHomeHero } from "@/src/components/PlantHomeCards
 
 import { useAuth } from "@/src/auth/AuthContext";
 import { HomeAttendanceCard } from "@/src/components/HomeAttendanceCard";
+import { PlantSubscriptionStatus } from "@/src/components/PlantSubscriptionStatus";
 import { useHomeAttendance } from "@/src/hooks/useHomeAttendance";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { useGet } from "@/src/hooks/useApi";
@@ -166,6 +167,7 @@ export function StaffHome() {
             profile={admin && adminPlant ? { pathname: "/plant-profile", params: { assigned: "1", plantId: adminPlant } } : undefined} />
         </View>
         <HomeAttendanceCard attendance={attendance} />
+        <PlantSubscriptionStatus />
         {shortcuts}
         {error && !data ? (
           <>

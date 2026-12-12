@@ -11,6 +11,9 @@ mod bulk_onboarding;
 pub mod business_routes;
 pub mod cashfree_rmc_prepaid;
 pub mod cashfree_sandbox;
+pub mod commercial_cashfree_live;
+pub mod commercial_cashfree_sandbox;
+pub mod commercial_razorpay_test;
 pub mod concrete_transit_ai;
 pub mod control_center_routes;
 pub mod customer_order_drafts;
@@ -1127,6 +1130,10 @@ pub fn build_app_router(state: AppState) -> Router {
         )
         // Five-field contact registration does not approve a plant or account.
         .route(
+            "/api/plant-owner-registration/verified-status",
+            post(plant_owner_registration::verified_status),
+        )
+        .route(
             "/api/plant-owner-registration/requests",
             post(plant_owner_registration::submit),
         )
@@ -1302,6 +1309,139 @@ pub fn build_app_router(state: AppState) -> Router {
             post(plant_promotions::admin_set_status),
         )
         // --- Plant Subscriptions & Commercial Plans ---
+        .route(
+            "/api/payments/cashfree/commercial-live/plants/:plant_id",
+            get(commercial_cashfree_live::context),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-live/plants/:plant_id/history",
+            get(commercial_cashfree_live::history),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-live/checkout",
+            post(commercial_cashfree_live::checkout),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-live/orders/:id/reconcile",
+            post(commercial_cashfree_live::status),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-live/orders/:id/invoice",
+            get(commercial_cashfree_live::invoice),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/commercial-payments",
+            get(commercial_cashfree_live::admin_review),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/commercial-payments/:id/reconcile",
+            post(commercial_cashfree_live::admin_reconcile),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/commercial-operations",
+            get(commercial_cashfree_live::operations::list),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/commercial-operations/webhooks/:digest/replay",
+            post(commercial_cashfree_live::operations::replay),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/commercial-operations/orders/:id/disputes/:dispute/review",
+            post(commercial_cashfree_live::operations::review_dispute),
+        )
+        .route(
+            "/api/control-center/commercial-refunds/:kind/:scope/:order_id",
+            get(commercial_cashfree_live::refunds::list)
+                .post(commercial_cashfree_live::refunds::request),
+        )
+        .route(
+            "/api/control-center/commercial-refunds/:kind/:scope/:order_id/:id/decide",
+            post(commercial_cashfree_live::refunds::decide),
+        )
+        .route(
+            "/api/control-center/commercial-refunds/:kind/:scope/:order_id/:id/refresh",
+            post(commercial_cashfree_live::refunds::refresh),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-registration/context",
+            post(commercial_cashfree_live::registration_context),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-registration/checkout",
+            post(commercial_cashfree_live::registration_checkout),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-registration/status",
+            post(commercial_cashfree_live::registration_status),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/commercial-registration/link",
+            post(commercial_cashfree_live::admin_link_registration),
+        )
+        .route(
+            "/api/payments/razorpay/commercial-live/verify-payment",
+            post(commercial_cashfree_live::razorpay_verify),
+        )
+        .route(
+            "/api/payments/razorpay/commercial-registration/verify-payment",
+            post(commercial_cashfree_live::razorpay_registration_verify),
+        )
+        .route(
+            "/api/payments/razorpay/commercial-live/webhook",
+            post(commercial_cashfree_live::razorpay_webhook),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-live/webhook",
+            post(commercial_cashfree_live::webhook),
+        )
+        .route(
+            "/api/payments/razorpay/test/plants/:plant_id",
+            get(commercial_razorpay_test::context),
+        )
+        .route(
+            "/api/payments/razorpay/test/create-order",
+            post(commercial_razorpay_test::create_order),
+        )
+        .route(
+            "/api/payments/razorpay/test/verify-payment",
+            post(commercial_razorpay_test::verify_payment),
+        )
+        .route(
+            "/api/payments/razorpay/test/orders/:id/reconcile",
+            post(commercial_razorpay_test::reconcile),
+        )
+        .route(
+            "/api/payments/razorpay/test/orders/:id/verify-refund",
+            post(commercial_razorpay_test::verify_refund),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-sandbox/plants/:plant_id",
+            get(commercial_cashfree_sandbox::context),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-sandbox/checkout",
+            post(commercial_cashfree_sandbox::checkout),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-sandbox/orders/:id/reconcile",
+            post(commercial_cashfree_sandbox::status),
+        )
+        .route(
+            "/api/payments/cashfree/commercial-sandbox/webhook",
+            post(commercial_cashfree_sandbox::webhook),
+        )
+        .route(
+            "/api/control-center/commercial-catalog",
+            post(plant_plans_routes::publish_catalog),
+        )
+        .route(
+            "/api/plant-plans/launch-catalog",
+            get(plant_plans_routes::get_launch_catalog),
+        )
+        .route(
+            "/api/plant-plans/lifecycle",
+            get(plant_plans_routes::get_lifecycle),
+        )
         .route(
             "/api/plant-plans/context",
             get(plant_plans_routes::get_plan_context),

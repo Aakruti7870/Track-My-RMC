@@ -26,7 +26,7 @@ import { apiErrorDetail, type MfaEnrollmentStartResponse } from "@/src/api/clien
 import { useAuth, type Me } from "@/src/auth/AuthContext";
 import { roleRouteFor } from "@/src/auth/roleRoutes";
 import { loginPhone } from "@/src/auth/phone";
-import { setPendingOnboardingEmail } from "@/src/auth/onboardingEmailStore";
+import { setPendingOnboardingEmail, setPendingRegistrationSession } from "@/src/auth/onboardingEmailStore";
 import { shouldResumeKycAfterLogin } from "@/src/kyc/returnContext";
 import { OtpOrbitVerification, OtpVisualState } from "@/src/components/auth/OtpOrbitVerification";
 import { AppText } from "@/src/components/ui/AppText";
@@ -233,6 +233,7 @@ export default function LoginScreen() {
         const response = await requestStaffOtp(email);
         if (response.status === "ONBOARDING_REQUIRED") {
           setPendingOnboardingEmail(response.email || email);
+          setPendingRegistrationSession();
           clearCountdown();
           openOnboarding();
           return;
@@ -280,6 +281,7 @@ export default function LoginScreen() {
         clearCountdown();
         if (challenge.status === "ONBOARDING_REQUIRED") {
           setPendingOnboardingEmail(challenge.email || identifier);
+          setPendingRegistrationSession(challenge.registration_session);
           changePhase("enter");
           openOnboarding();
           return;

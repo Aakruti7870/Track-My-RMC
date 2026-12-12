@@ -158,3 +158,35 @@ test("New Order keeps direct-order eligibility, authoritative KYC and the draft 
   assert.ok(changes.includes("placeSelection.current += 1"));
   assert.ok(changes.includes("selection !== placeSelection.current"));
 });
+
+test("voice command parser preserves grade and explicit cubic-metre quantities", async () => {
+  const { parseVoiceCommand, VOICE_PRESETS } = await import("../src/utils/voiceCommandParser.ts");
+  const cases = [
+    ["Order 15 m³ M25", "customer", "new_order", "15", "M25"],
+    ["15 m³", "customer", "new_order", "15", undefined],
+    ["ऑर्डर १५ घन मीटर एम२५", "customer", "new_order", "15", "M25"],
+    ["M30 20 cum bulk quote", "customer", "bulk_quote", "20", "M30"],
+    ["Order 3 loads M25", "customer", "new_order", undefined, "M25"],
+    ["Order -15 m3 M25", "customer", "new_order", undefined, "M25"],
+    ["Order 5 kg M25", "customer", "new_order", undefined, "M25"],
+    ["Order 5 m3 and 10 m3 M25", "customer", "new_order", undefined, "M25"],
+    ["WhatsApp dispatch status", "owner", "whatsapp_dispatch", undefined, undefined],
+  ];
+  for (const [query, audience, intent, quantity, grade] of cases) {
+    const result = parseVoiceCommand(query, audience);
+    assert.equal(result.intent, intent, query);
+    assert.equal(result.quantity, quantity, query);
+    assert.equal(result.grade, grade, query);
+  }
+  for (const audience of ["customer", "owner"]) {
+    for (const preset of VOICE_PRESETS[audience]) assert.notEqual(parseVoiceCommand(preset.text, audience).intent, "unknown", preset.text);
+  }
+});
+test("voice recognition invalidates old browser callbacks and leaves native dictation permission-free", () => {
+  const sheet = read("src/components/VoiceCommandSheet.tsx");
+  assert.ok(sheet.indexOf("recognitionRef.current = null;") < sheet.indexOf("previous.stop();"));
+  for (const handler of ["onresult", "onerror", "onend"]) assert.ok(sheet.includes("previous." + handler + " = null;"));
+  assert.ok(sheet.includes("if (recognitionRef.current !== rec) return;"));
+  assert.ok(sheet.includes('inputRef.current?.focus();'));
+  assert.ok(sheet.includes('setSpeechError('));
+});

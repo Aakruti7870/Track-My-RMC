@@ -83,6 +83,104 @@ impl EmailService {
             .ok_or("invalid_receipt")
     }
 
+    /// Explicitly test-only receipt delivery. Never sends a tax invoice or an
+    /// account activation notice; caller must restrict the recipient to a test mailbox.
+    pub(crate) async fn send_commercial_sandbox_receipt(
+        &self,
+        recipient: &str,
+        order_id: uuid::Uuid,
+        text: &str,
+    ) -> Result<String, &'static str> {
+        self.validate_config()
+            .map_err(|_| "provider_not_configured")?;
+        let api_key = self.api_key.as_deref().ok_or("provider_not_configured")?;
+        let response = self
+            .client
+            .post(RESEND_EMAIL_URL)
+            .bearer_auth(api_key)
+            .header(
+                "Idempotency-Key",
+                format!("commercial-sandbox-receipt/{order_id}"),
+            )
+            .json(&json!({
+                "from": self.from_address,
+                "to": [recipient],
+                "subject": "[SANDBOX] TrackMyRMC test payment receipt",
+                "text": text
+            }))
+            .send()
+            .await
+            .map_err(|_| "provider_outcome_unknown")?;
+        if !response.status().is_success() {
+            return Err(
+                if response.status().is_server_error()
+                    || matches!(response.status().as_u16(), 409 | 429)
+                {
+                    "provider_retryable"
+                } else {
+                    "provider_rejected"
+                },
+            );
+        }
+        let receipt: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|_| "provider_outcome_unknown")?;
+        receipt["id"]
+            .as_str()
+            .and_then(|id| id.parse::<uuid::Uuid>().ok())
+            .map(|id| id.to_string())
+            .ok_or("provider_outcome_unknown")
+    }
+
+    /// Durable production commercial email. Only the verified ledger/outbox
+    /// creates the recipient, subject, body and stable idempotency identity.
+    pub(crate) async fn send_commercial_live_message(
+        &self,
+        recipient: &str,
+        event_id: uuid::Uuid,
+        subject: &str,
+        text: &str,
+    ) -> Result<String, &'static str> {
+        self.validate_config()
+            .map_err(|_| "provider_not_configured")?;
+        let api_key = self.api_key.as_deref().ok_or("provider_not_configured")?;
+        let response = self
+            .client
+            .post(RESEND_EMAIL_URL)
+            .bearer_auth(api_key)
+            .header("Idempotency-Key", format!("commercial-live/{event_id}"))
+            .json(&json!({
+                "from": self.from_address,
+                "to": [recipient],
+                "subject": subject,
+                "text": text
+            }))
+            .send()
+            .await
+            .map_err(|_| "provider_outcome_unknown")?;
+        if !response.status().is_success() {
+            return Err(
+                if response.status().is_server_error()
+                    || matches!(response.status().as_u16(), 409 | 429)
+                {
+                    "provider_retryable"
+                } else {
+                    "provider_rejected"
+                },
+            );
+        }
+        let receipt: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|_| "provider_outcome_unknown")?;
+        receipt["id"]
+            .as_str()
+            .and_then(|id| id.parse::<uuid::Uuid>().ok())
+            .map(|id| id.to_string())
+            .ok_or("provider_outcome_unknown")
+    }
+
     /// Send staff/owner/Central Admin OTP without changing challenge, expiry,
     /// consumption or MFA rules. Only the mail transport is Resend-specific.
     pub async fn send_otp(

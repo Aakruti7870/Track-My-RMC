@@ -1,4 +1,6 @@
-use super::{control_center_routes::require_recent_step_up_using, plant_staff_manager::require_owner};
+use super::{
+    control_center_routes::require_recent_step_up_using, plant_staff_manager::require_owner,
+};
 use crate::{
     auth::{control_center::WebAdmin, middleware::check_role, AuthUser},
     error::AppError,
@@ -111,7 +113,12 @@ pub async fn request_setup(
     .await?;
     if let Some(revision) = requested {
         audit(
-            &mut tx, owner.user_id, plant, &category, "integration.request", revision,
+            &mut tx,
+            owner.user_id,
+            plant,
+            &category,
+            "integration.request",
+            revision,
             "Owner requested commissioning",
         )
         .await?;
@@ -155,7 +162,9 @@ pub async fn review(
     admin.require("automation.manage")?;
     let reason = body.reason.trim();
     if !(10..=500).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
-        return Err(AppError::BadRequest("Enter a reason of 10–500 characters".into()));
+        return Err(AppError::BadRequest(
+            "Enter a reason of 10–500 characters".into(),
+        ));
     }
     let (status, action) = match body.action {
         ReviewAction::Approve => ("APPROVED", "integration.approve_setup"),
@@ -163,13 +172,12 @@ pub async fn review(
     };
     let mut tx = state.db.begin().await?;
     require_recent_step_up_using(&mut *tx, &admin, &headers).await?;
-    let owner: Option<Uuid> = sqlx::query_scalar(
-        "SELECT owner_id FROM rmc_plants WHERE id=$1 AND is_active FOR SHARE",
-    )
-    .bind(plant)
-    .fetch_optional(&mut *tx)
-    .await?
-    .flatten();
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT owner_id FROM rmc_plants WHERE id=$1 AND is_active FOR SHARE")
+            .bind(plant)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
     let revision: i32 = sqlx::query_scalar(
         "UPDATE plant_integration_requests SET status=$4, revision=revision+1,
              updated_at=clock_timestamp()
@@ -185,7 +193,16 @@ pub async fn review(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::Conflict("Request changed. Refresh before review.".into()))?;
-    audit(&mut tx, admin.user_id, plant, &category, action, revision, reason).await?;
+    audit(
+        &mut tx,
+        admin.user_id,
+        plant,
+        &category,
+        action,
+        revision,
+        reason,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({"status":status,"revision":revision})))
 }

@@ -26,9 +26,13 @@ try {
     });
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     let plantFails=true,delayPlants=false,releasePlants,currentEmail='',rememberedEmail='';
-    const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage'];
+    const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage','payment.view'];
     const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
+    let syntheticRefundRequested=false;
     let registeredManual=false;const addedStaff=[];let stepUpVerified=false;
+    const catalogSkus=['ESSENTIAL_1M','PROFESSIONAL_3M','BUSINESS_6M','ENTERPRISE_12M','PROMOTION_7D','PROMOTION_15D','PROMOTION_30D'];
+    let catalogVersion=1,catalogPrices=[999900,2599900,4499900,7999900,49900,89900,149900];
+    let catalogReadFails=true,catalogWrites=0;
     const consentByPhone=new Map();
     const campaigns=[{id:'synthetic-campaign',name:'Test Release Campaign',segment:'Regional Builders',
       template:'synthetic_approved_template',status:'DRAFT'}];
@@ -50,6 +54,21 @@ try {
       }
       if(path.endsWith('/auth/me'))return reply({permissions:sessionPermissions});
       if(path==='/api/control-center/capabilities')return reply({permissions:sessionPermissions});
+      if(path==='/api/plant-plans/launch-catalog'&&route.request().method()==='GET'){
+        if(catalogReadFails)return route.fulfill({status:503,json:{message:'Synthetic catalog unavailable'}});
+        const items=catalogSkus.map((sku,i)=>({sku,amount_minor:catalogPrices[i]}));
+        return reply({catalog_version:catalogVersion,checkout_available:false,plans:items.slice(0,4),promotions:items.slice(4)});
+      }
+      if(path==='/api/control-center/commercial-catalog'&&route.request().method()==='POST'){
+        assert.equal(route.request().headers().authorization,'Bearer synthetic-token-'+currentEmail);
+        if(!stepUpVerified)return route.fulfill({status:403,json:{message:'Recent authenticator verification is required for this action'}});
+        const body=route.request().postDataJSON();
+        assert.equal(body.expected_version,catalogVersion);
+        assert.deepEqual(body.prices,[999900,2599900,4499900,7999900,49900,89900,150000]);
+        assert.equal(body.reason,'Synthetic promotion price revision');
+        catalogPrices=[...body.prices];catalogVersion++;catalogWrites++;
+        return reply({catalog_version:catalogVersion,checkout_available:false});
+      }
       if(path.endsWith('/summary'))return reply({kpis:[{label:'Onboarding Requests',value:1}]});
       if(path==='/api/control-center/whatsapp/stats')return reply({counts:{conversations:0,unread:0,incoming_today:0},replies_enabled:false});
       if(path==='/api/control-center/whatsapp/chats')return reply({threads:[]});
@@ -69,6 +88,34 @@ try {
         return reply({plant:{id:'manual-ci-plant',name:'Manual CI Plant',code:'MANUAL-CI',city:'Panvel',state:'Maharashtra',
           address:'Synthetic batching plant address',owner_name:'Manual CI Owner',owner_email:'manual-owner@example.invalid',
           owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:addedStaff.length},staff:addedStaff});
+      }
+      if(path==='/api/control-center/plants/manual-ci-plant/commercial-payments'){
+        assert(registeredManual);
+        assert.equal(route.request().headers().authorization,'Bearer synthetic-token-'+currentEmail);
+        if(!stepUpVerified)return route.fulfill({status:403,json:{message:'Recent authenticator verification is required for this action'}});
+        return reply({orders:[{id:'fixture-commercial-order',sku:'ENTERPRISE_12M',amount_minor:7999900,status:'VERIFIED',
+          created_at:'2026-12-11T01:00:00Z',verified_at:'2026-12-11T01:01:00Z',invoice_number:'TMR-26-00000001',
+          refund_review:true,email_status:'ACCEPTED',refunds:[{id:'fixture-refund',amount_minor:49900,status:'SUCCESS',last_checked_at:'2026-12-11T01:02:00Z'}]}]});
+      }
+      if(path==='/api/control-center/commercial-refunds/plant/manual-ci-plant/fixture-commercial-order'){
+        assert.equal(route.request().headers().authorization,'Bearer synthetic-token-'+currentEmail);
+        if(!stepUpVerified)return route.fulfill({status:403,json:{message:'Recent authenticator verification is required for this action'}});
+        if(route.request().method()==='POST'){
+          assert.deepEqual(route.request().postDataJSON(),{amount_minor:12345,reason:'Synthetic refund request'});
+          syntheticRefundRequested=true;
+          return reply({id:'fixture-refund-request',status:'REQUESTED'});
+        }
+        return reply({verified:true,payment_status:'VERIFIED',paid_minor:7999900,remaining_minor:7950000,
+          execution_enabled:false,requests:syntheticRefundRequested?[{id:'fixture-refund-request',
+            amount_minor:12345,status:'REQUESTED',reason:'Synthetic refund request',decision_reason:null,
+            merchant_refund_id:'fixture-request',provider_refund_id:null,provider_status:null,refund_arn:null,can_decide:false}]:[]});
+      }
+      if(path==='/api/control-center/plants/manual-ci-plant/commercial-payments/fixture-commercial-order/reconcile'){
+        assert.equal(route.request().method(),'POST');
+        assert.equal(route.request().headers().authorization,'Bearer synthetic-token-'+currentEmail);
+        assert.equal(route.request().postDataJSON().reason,'Synthetic provider review');
+        if(!stepUpVerified)return route.fulfill({status:403,json:{message:'Recent authenticator verification is required for this action'}});
+        return reply({success:true});
       }
       if(path==='/api/control-center/plants/manual-ci-plant/staff/invitations'){
         const body=route.request().postDataJSON();assert(registeredManual);
@@ -93,7 +140,7 @@ try {
       if(path==='/api/control-center/marketing/overview')return reply({
         segments:channels.map(c=>({id:c.id,name:c.name,members:c.contacts.size})),
         contacts:{all:importedPhones.size,opted_in:importedPhones.size,opted_out:0,unverified:0},
-        campaigns,send_enabled:false
+        campaigns,send_enabled:false,sender_phone_id:'123456789',sender_role:'secondary',sender_locale:'en_US'
       });
       if(path==='/api/control-center/marketing/campaigns'&&route.request().method()==='POST'){
         const body=route.request().postDataJSON();
@@ -270,6 +317,32 @@ try {
     await goAdmin('Plant Master');
     assert.equal(await adminNav('Plant Master').getAttribute('aria-current'), 'page');
     await page.getByLabel('Plant Master search').waitFor();
+    const catalog=page.getByRole('region',{name:'Commercial plan pricing'});
+    await catalog.getByText('Could not load commercial catalog. Refresh before editing.').waitFor();
+    assert.equal(await catalog.getByRole('button',{name:'Publish price version'}).count(),0,'Unavailable catalog cannot be published');
+    catalogReadFails=false;
+    await catalog.getByRole('button',{name:'Refresh pricing'}).click();
+    await catalog.getByText('Catalog version 1',{exact:true}).waitFor();
+    const promotionPrice=catalog.getByLabel('Promotion · 30 days (INR)',{exact:true});
+    const revisionReason=catalog.getByLabel('Reason for revision (10–500 characters)',{exact:true});
+    const publishPrice=catalog.getByRole('button',{name:'Publish price version',exact:true});
+    assert.equal(await promotionPrice.inputValue(),'1499.00');
+    assert.equal(await publishPrice.isDisabled(),true,'Catalog changes require an audit reason');
+    await revisionReason.fill('Synthetic promotion price revision');
+    await promotionPrice.fill('1500.001');
+    assert.equal(await publishPrice.isDisabled(),true,'Reject fractional paise');
+    await promotionPrice.fill('1500.00');
+    await publishPrice.click();
+    await page.getByLabel('Step-up authenticator code',{exact:true}).fill('123456');
+    assert.equal(catalogWrites,0,'No pricing publication before MFA');
+    await button('Verify and continue').click();
+    await catalog.getByText('Catalog version 2',{exact:true}).waitFor();
+    assert.equal(catalogWrites,1,'Publish one version only');
+    assert.equal(await promotionPrice.inputValue(),'1500.00');
+    assert.equal(await revisionReason.inputValue(),'');
+    await promotionPrice.fill('1600.00');
+    await revisionReason.fill('Unpublished synthetic edit');
+    stepUpVerified=false;
     await goAdmin('Settings');
     await button('Light').click();
     assert.match(await page.locator('main').getAttribute('class')||'',/tm-light/,'light theme should use warm app tokens');
@@ -321,6 +394,25 @@ try {
     await button('Verify and continue').click();
     await page.getByRole('heading',{name:'Manual CI Plant · Plant record'}).waitFor();
     assert.equal(stepUpVerified,true,'Step-up MFA dialog must verify authenticator and retry action');
+    const commercialPayments=page.getByRole('region',{name:'Plant commercial payments'});
+    await commercialPayments.getByRole('button',{name:'Load or refresh payments'}).click();
+    await commercialPayments.getByText(/TMR-26-00000001/).waitFor();
+    await commercialPayments.getByText(/Financial review required/).waitFor();
+    await commercialPayments.getByText(/fixture-refund/).waitFor();
+    await commercialPayments.getByRole('button',{name:'Reconcile with provider'}).click();
+    await commercialPayments.getByLabel('Reason for provider reconciliation').fill('Synthetic provider review');
+    await commercialPayments.getByRole('button',{name:'Confirm provider reconciliation'}).click();
+    await commercialPayments.getByText(/Provider reconciliation completed/).waitFor();
+    const refundControls=commercialPayments.getByRole('region',{name:'Commercial refund controls'});
+    await refundControls.getByRole('button',{name:'Load refund controls'}).click();
+    await refundControls.getByText(/Live refund execution is disabled/).waitFor();
+    await refundControls.getByRole('button',{name:'Request full or partial refund'}).click();
+    await refundControls.getByLabel('Refund amount (INR)').fill('123.45');
+    await refundControls.getByLabel('Reason for refund').fill('Synthetic refund request');
+    await refundControls.getByRole('button',{name:'Submit refund request'}).click();
+    await refundControls.getByText(/Refund requested. A different administrator/).waitFor();
+    assert(syntheticRefundRequested);
+    assert.equal(await refundControls.getByRole('button',{name:'Approve actual refund'}).count(),0);
     await page.getByLabel('Staff role',{exact:true}).selectOption('dispatcher');
     await page.getByLabel('Staff full name').fill('Manual CI Dispatcher');
     await page.getByLabel('Staff work email').fill('manual-dispatch@example.invalid');
@@ -360,6 +452,10 @@ try {
     assert.equal(channels.length,1,'Only the user-created channel exists');
     assert.equal(importCalls,1);
     assert(channels[0].contacts.has('+919876543210'),'vCard telephone URI must retain the contact');
+    const templatePicker=page.getByLabel('Select approved WhatsApp template');
+    await templatePicker.waitFor();
+    assert.equal(await templatePicker.inputValue(),'','Template selection must be explicit after refresh');
+    await templatePicker.selectOption('synthetic_approved_template');
     await button('Start Messaging').click();
     await page.getByText('Live sending is currently paused by backend release policy',{exact:false}).waitFor();
     await button('Cancel').click();
@@ -402,6 +498,11 @@ try {
     assert.equal(await page.getByText('Second Custom Channel',{exact:true}).count(),0);
     assert.equal(await page.getByRole('heading',{name:/Step 2 — Channel Created:/}).count(),0);
     assert.equal(await button('Close plant record').count(),0);
+    await goAdmin('Plant Master');
+    await catalog.getByText('Catalog version 2',{exact:true}).waitFor();
+    assert.equal(await promotionPrice.inputValue(),'1500.00','Only saved catalog prices survive account switch');
+    assert.equal(await revisionReason.inputValue(),'','Unpublished pricing reasons do not survive sign-out');
+    assert.equal(catalogWrites,1,'Navigation or session changes cannot publish prices');
     await goAdmin('Approval Queue');
     await button('Plant Owner approvals and access').click();
     for(const label of ['Registered Plant Owner account ID','Reason for privileged change'])assert.equal(await page.getByLabel(label,{exact:true}).inputValue(),'');
