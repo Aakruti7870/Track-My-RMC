@@ -553,7 +553,9 @@ pub async fn verify_refund(
         || p["amount_refunded"].as_i64() != Some(amount)
         || p["status"].as_str() != Some("refunded")
     {
-        return Err(AppError::Conflict("Full test refund not yet confirmed".into()));
+        return Err(AppError::Conflict(
+            "Full test refund not yet confirmed".into(),
+        ));
     }
     let list = get(&c, &format!("payments/{payment}/refunds?count=100")).await?;
     let ids = complete_test_refunds(&list, &payment, amount)?;
@@ -589,7 +591,11 @@ pub async fn verify_refund(
     ))
 }
 
-fn complete_test_refunds(list: &Value, payment: &str, amount: i64) -> Result<Vec<String>, AppError> {
+fn complete_test_refunds(
+    list: &Value,
+    payment: &str,
+    amount: i64,
+) -> Result<Vec<String>, AppError> {
     let entries = list["items"].as_array().ok_or_else(provider_error)?;
     if entries.is_empty()
         || entries.len() >= 100
