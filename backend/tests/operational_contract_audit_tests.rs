@@ -765,3 +765,53 @@ async fn investor_evidence_query_executes_on_empty_database(db: PgPool) {
     assert_eq!(result["unlinked_registration_minor"], "0");
     assert_eq!(result["production_batches"], 0);
 }
+
+#[sqlx::test]
+async fn industrial_demand_retains_scheduled_and_in_production_orders(db: PgPool) {
+    let owner = seed_user(&db, "plant_owner", "Demand Owner").await;
+    let customer = seed_user(&db, "customer", "Demand Buyer").await;
+    let plant = seed_plant(&db, owner, "DEMAND").await;
+    let site: Uuid = sqlx::query_scalar(
+        "INSERT INTO customer_sites(customer_id,name,address_line,city,state,pincode,latitude,longitude,contact_person,contact_phone)
+         VALUES($1,'Demand Site','Plot A','Mumbai','MH','400001',19.076,72.877,'Buyer','9999999999') RETURNING id",
+    )
+    .bind(customer)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    for (number, status, days) in [
+        ("DEMAND-A", "scheduled", 1_i32),
+        ("DEMAND-B", "in_production", 2),
+        ("DEMAND-C", "scheduled", -1),
+        ("DEMAND-D", "in_production", -2),
+        ("DEMAND-E", "cancelled", 1),
+    ] {
+        sqlx::query(
+            "INSERT INTO orders(order_number,customer_id,plant_id,site_id,concrete_grade,total_quantity_m3,delivery_date,delivery_time_slot,total_amount,status)
+             VALUES($1,$2,$3,$4,'M25',6,(statement_timestamp() AT TIME ZONE 'Asia/Kolkata')::date+$5,'10:00',30000,$6)",
+        )
+        .bind(number)
+        .bind(customer)
+        .bind(plant)
+        .bind(site)
+        .bind(days)
+        .bind(status)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let result: Value = sqlx::query_scalar(include_str!(
+        "../src/routes/industrial_insights/owner.sql"
+    ))
+    .bind(plant)
+    .bind(owner)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(result["demand"]["observed_order_days"], 2);
+    assert_eq!(result["demand"]["historical_order_m3"].as_f64(), Some(12.0));
+    assert_eq!(
+        result["demand"]["scheduled_order_m3_next_7_days"].as_f64(),
+        Some(12.0)
+    );
+}

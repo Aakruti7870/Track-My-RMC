@@ -7,7 +7,7 @@ WITH scope AS (
     SELECT o.delivery_date AS day, sum(o.total_quantity_m3) AS volume
     FROM orders o JOIN scope s ON s.id=o.plant_id CROSS JOIN bounds b
     WHERE o.delivery_date>=b.today-28 AND o.delivery_date<b.today
-      AND lower(o.status) IN ('confirmed','accepted','preparing','produced','production_complete',
+      AND lower(o.status) IN ('confirmed','accepted','scheduled','preparing','in_production','produced','production_complete',
         'dispatched','in_transit','en_route','arrived','pouring','unloading','completed','delivered')
     GROUP BY o.delivery_date
 ), maintenance AS (
@@ -59,7 +59,7 @@ SELECT jsonb_build_object(
         'scheduled_order_m3_next_7_days',(SELECT coalesce(sum(o.total_quantity_m3),0)
             FROM orders o JOIN scope s ON s.id=o.plant_id WHERE o.delivery_date>=b.today
               AND o.delivery_date<b.today+7 AND lower(o.status) IN
-              ('confirmed','accepted','preparing','produced','production_complete','dispatched','in_transit','en_route','arrived','pouring','unloading')),
+              ('confirmed','accepted','scheduled','preparing','in_production','produced','production_complete','dispatched','in_transit','en_route','arrived','pouring','unloading')),
         'baseline_note','Mean of days with qualifying orders; missing days excluded. Not validated forecast or production instruction.'),
     'maintenance',coalesce((SELECT jsonb_agg(to_jsonb(m) || jsonb_build_object('review_signal',
         CASE WHEN lower(m.status)='maintenance' THEN 'CURRENTLY_IN_MAINTENANCE'
