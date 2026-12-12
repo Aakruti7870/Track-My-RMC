@@ -679,12 +679,11 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
             .bind(&recovered)
             .execute(&state.db)
             .await?;
-            let saved: Option<String> = sqlx::query_scalar(
-                "SELECT session_id FROM commercial_live_orders WHERE id=$1",
-            )
-            .bind(id)
-            .fetch_one(&state.db)
-            .await?;
+            let saved: Option<String> =
+                sqlx::query_scalar("SELECT session_id FROM commercial_live_orders WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&state.db)
+                    .await?;
             if saved.as_deref() != Some(recovered.as_str()) {
                 return Err(AppError::Conflict("Provider order identity changed".into()));
             }
