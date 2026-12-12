@@ -655,3 +655,65 @@ async fn failed_refund_recovery_requires_complete_terminal_evidence(db: PgPool) 
         .unwrap();
     assert!(!repeated);
 }
+
+#[sqlx::test]
+async fn full_unfulfilled_refund_releases_only_the_original_purchase_slot(db: PgPool) {
+    let (owner, plant) = fixture(&db, "REFUNDED-UNFULFILLED").await;
+    let id = reserve(&db, owner, plant, "ESSENTIAL_1M", "original", 999900)
+        .await
+        .unwrap();
+    let close = "SELECT commercial_close_fully_refunded_unfulfilled($1,$2,$3)";
+    let refs = vec!["993".to_owned()];
+    let blocked: bool = sqlx::query_scalar(close)
+        .bind(id)
+        .bind("994")
+        .bind(&refs)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!blocked);
+    sqlx::query(
+        "INSERT INTO commercial_live_refunds
+         (provider_refund_id,order_id,provider_payment_id,amount_minor,status)
+         VALUES('993',$1,'994',999900,'SUCCESS')",
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
+    let missing: bool = sqlx::query_scalar(close)
+        .bind(id)
+        .bind("994")
+        .bind(Vec::<String>::new())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!missing);
+    let closed: bool = sqlx::query_scalar(close)
+        .bind(id)
+        .bind("994")
+        .bind(&refs)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(closed);
+    assert!(verify(&db, id, "994").await.is_err());
+    let status: String = sqlx::query_scalar("SELECT status FROM commercial_live_orders WHERE id=$1")
+        .bind(id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(status, "REFUNDED_UNFULFILLED");
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM commercial_live_entitlements WHERE order_id=$1),
+                (SELECT count(*) FROM commercial_live_invoices WHERE order_id=$1)",
+    )
+    .bind(id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 0));
+    assert!(reserve(&db, owner, plant, "ESSENTIAL_1M", "replacement", 999900)
+        .await
+        .is_ok());
+}
