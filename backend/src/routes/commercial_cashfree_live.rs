@@ -866,6 +866,22 @@ async fn reconcile(state: &AppState, id: Uuid, keys: &(String, String)) -> Resul
             "Recorded refunds exceed verified payment".into(),
         ));
     }
+    if prior.is_none() && successful == minor && stored_total == minor {
+        // Release only an unfulfilled, fully refunded order whose complete
+        // provider evidence matches the recorded ledger. A payable or merely
+        // expired order remains reserved; no duplicate order can be charged.
+        let checked_refs: Vec<String> = exceptions
+            .iter()
+            .filter(|entry| entry.kind == "REFUND")
+            .map(|entry| entry.id.clone())
+            .collect();
+        sqlx::query("SELECT commercial_close_fully_refunded_unfulfilled($1,$2,$3)")
+            .bind(id)
+            .bind(&payment)
+            .bind(&checked_refs)
+            .execute(&mut *tx)
+            .await?;
+    }
     if !review && stored_total == 0 && prior.is_some() {
         // Only terminal evidence observed in this complete provider response
         // may release an existing failed-refund hold. The SQL guard preserves
@@ -1953,7 +1969,7 @@ pub async fn tick_reconcile(state: &AppState) -> Result<(), AppError> {
     }
     let id:Option<Uuid>=sqlx::query_scalar("WITH due AS (SELECT id FROM commercial_live_orders
         WHERE next_reconcile_at<=clock_timestamp() ORDER BY next_reconcile_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-        UPDATE commercial_live_orders o SET next_reconcile_at=clock_timestamp()+CASE WHEN o.status='VERIFIED'
+        UPDATE commercial_live_orders o SET next_reconcile_at=clock_timestamp()+CASE WHEN o.status IN ('VERIFIED','REFUNDED_UNFULFILLED')
         THEN INTERVAL '1 hour' ELSE INTERVAL '2 minutes' END FROM due WHERE o.id=due.id RETURNING o.id")
         .fetch_optional(&state.db).await?;
     if let Some(id) = id {
