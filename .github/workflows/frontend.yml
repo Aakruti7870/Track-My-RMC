@@ -28,6 +28,8 @@ jobs:
         run: npm run typecheck
       - name: Industrial planning calculation regressions
         run: node --experimental-strip-types --test scripts/test-industrial-planning.mjs
+      - name: Industrial ROI regression tests
+        run: node --experimental-strip-types --test scripts/test-industrial-roi.mjs
       - name: Lint frontend JSX and hooks
         run: npm run lint
       - name: Shared UI, responsive controls and consent-sheet regressions
