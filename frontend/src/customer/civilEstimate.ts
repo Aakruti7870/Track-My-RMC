@@ -21,6 +21,13 @@ function parse(value: string | undefined): number | null {
   const number = Number(value);
   return Number.isFinite(number) && number >= 0 && number <= MAX_INPUT ? number : null;
 }
+// Snap only floating-point noise near a positive integer before rounding up.
+// Preserve genuine fractional requirements outside the relative error tolerance.
+function ceilUnits(value: number): number {
+  const nearest = Math.round(value);
+  const tolerance = 4 * Number.EPSILON * Math.max(1, Math.abs(value));
+  return nearest > 0 && Math.abs(value - nearest) <= tolerance ? nearest : Math.ceil(value);
+}
 export function civilEstimate(tool: CivilTool, raw: Record<string, string>): CivilResult {
   const v: Record<string, number> = {};
   for (const field of CIVIL_TOOLS[tool].fields) {
@@ -45,8 +52,8 @@ export function civilEstimate(tool: CivilTool, raw: Record<string, string>): Civ
       if (!positive("length","height","thickness","unitLength","unitWidth","unitHeight") || v.openings >= v.length*v.height || !allowance() || v.joint > 50) return invalid;
       const vol = (v.length*v.height-v.openings)*v.thickness/1000;
       const moduleVol = (v.unitLength+v.joint)*(v.unitWidth+v.joint)*(v.unitHeight+v.joint)/1e9;
-      const net = Math.ceil(vol/moduleVol);
-      lines = [line("Net masonry volume",vol,"m³"),line("Estimated units before allowance",net,"units"),line("Estimated purchase units",Math.ceil(net*(1+v.waste/100)),"units")]; break;
+      const net = ceilUnits(vol/moduleVol);
+      lines = [line("Net masonry volume",vol,"m³"),line("Estimated units before allowance",net,"units"),line("Estimated purchase units",ceilUnits(net*(1+v.waste/100)),"units")]; break;
     }
     case "excavation":
       if (!positive("length","width","depth") || !count()) return invalid;
@@ -62,8 +69,8 @@ export function civilEstimate(tool: CivilTool, raw: Record<string, string>): Civ
     case "tiles": {
       if (!positive("length","width","unitLength","unitWidth") || v.openings >= v.length*v.width || !allowance()) return invalid;
       const area = v.length*v.width-v.openings;
-      const net = Math.ceil(area/(v.unitLength*v.unitWidth/1e6));
-      lines = [line("Net floor area",area,"m²"),line("Estimated tiles before allowance",net,"units"),line("Estimated purchase tiles",Math.ceil(net*(1+v.waste/100)),"units")]; break;
+      const net = ceilUnits(area/(v.unitLength*v.unitWidth/1e6));
+      lines = [line("Net floor area",area,"m²"),line("Estimated tiles before allowance",net,"units"),line("Estimated purchase tiles",ceilUnits(net*(1+v.waste/100)),"units")]; break;
     }
     case "rate": {
       if (v.markup > 1000) return invalid;
