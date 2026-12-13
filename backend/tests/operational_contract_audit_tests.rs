@@ -814,3 +814,46 @@ async fn industrial_demand_retains_scheduled_and_in_production_orders(db: PgPool
         Some(12.0)
     );
 }
+
+#[sqlx::test]
+async fn investor_evidence_requires_approved_web_session_permissions_and_fresh_mfa(db: PgPool) {
+    use sha2::{Digest, Sha256};
+
+    let state = test_state(db.clone());
+    let app = build_app_router(state.clone());
+    let admin = seed_user(&db, "central_admin", "Evidence Admin").await;
+    let token =
+        generate_token(admin, "central_admin", "", None, &state.config.jwt_secret, 1).unwrap();
+    let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+    let path = "/api/control-center/investor-evidence";
+
+    sqlx::query("INSERT INTO control_center_access(user_id,approved,permissions) VALUES($1,TRUE,ARRAY['system.view','plant.view','payment.view'])")
+        .bind(admin).execute(&db).await.unwrap();
+    let (status, _) = call_api(&app, Method::GET, path, &token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    sqlx::query("INSERT INTO control_center_sessions(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 hour')")
+        .bind(admin).bind(&hash).execute(&db).await.unwrap();
+    let (status, _) = call_api(&app, Method::GET, path, &token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    sqlx::query("INSERT INTO control_center_step_ups(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '5 minutes')")
+        .bind(admin).bind(&hash).execute(&db).await.unwrap();
+    for permission in ["system.view", "plant.view", "payment.view"] {
+        sqlx::query("UPDATE control_center_access SET permissions=array_remove(ARRAY['system.view','plant.view','payment.view'],$2) WHERE user_id=$1")
+            .bind(admin).bind(permission).execute(&db).await.unwrap();
+        let (status, _) = call_api(&app, Method::GET, path, &token, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "missing {permission}");
+    }
+
+    sqlx::query("UPDATE control_center_access SET permissions=ARRAY['system.view','plant.view','payment.view'] WHERE user_id=$1")
+        .bind(admin).execute(&db).await.unwrap();
+    let (status, body) = call_api(&app, Method::GET, path, &token, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["subscription_gross_minor"], "0");
+
+    sqlx::query("UPDATE control_center_step_ups SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1")
+        .bind(admin).execute(&db).await.unwrap();
+    let (status, _) = call_api(&app, Method::GET, path, &token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
