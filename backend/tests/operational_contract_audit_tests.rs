@@ -800,14 +800,13 @@ async fn industrial_demand_retains_scheduled_and_in_production_orders(db: PgPool
         .await
         .unwrap();
     }
-    let result: Value = sqlx::query_scalar(include_str!(
-        "../src/routes/industrial_insights/owner.sql"
-    ))
-    .bind(plant)
-    .bind(owner)
-    .fetch_one(&db)
-    .await
-    .unwrap();
+    let result: Value =
+        sqlx::query_scalar(include_str!("../src/routes/industrial_insights/owner.sql"))
+            .bind(plant)
+            .bind(owner)
+            .fetch_one(&db)
+            .await
+            .unwrap();
     assert_eq!(result["demand"]["observed_order_days"], 2);
     assert_eq!(result["demand"]["historical_order_m3"].as_f64(), Some(12.0));
     assert_eq!(
