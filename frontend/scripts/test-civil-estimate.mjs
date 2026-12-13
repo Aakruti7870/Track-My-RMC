@@ -34,3 +34,13 @@ test("invalid, missing, negative, fractional counts and extreme inputs are rejec
   assert.ok("error" in civilEstimate("excavation",{length:"1000000",width:"1000000",depth:"1000000",count:"1000000"}));
   assert.ok("error" in civilEstimate("steel",{diameter:"12",length:"12",count:"2",waste:"101"}));
 });
+
+test("whole unit rounding ignores floating-point noise but rounds genuine fractions up", () => {
+  const tiles = {length:"4.2",width:"3",openings:"0",unitLength:"600",unitWidth:"600",waste:"0"};
+  assert.deepEqual(estimate("tiles",tiles).slice(1),[35,35]);
+  assert.deepEqual(estimate("tiles",{...tiles,length:"4.20001"}).slice(1),[36,36]);
+  assert.deepEqual(estimate("tiles",{...tiles,length:"1",width:"1",unitLength:"100",unitWidth:"100",waste:"10"}).slice(1),[100,110]);
+  const masonry = {length:"1",height:"1",thickness:"100",openings:"0",unitLength:"100",unitWidth:"100",unitHeight:"100",joint:"0",waste:"10"};
+  assert.deepEqual(estimate("masonry",masonry).slice(1),[100,110]);
+  assert.deepEqual(estimate("masonry",{...masonry,length:"1.00001",waste:"0"}).slice(1),[101,101]);
+});
