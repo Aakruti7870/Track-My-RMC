@@ -822,8 +822,15 @@ async fn investor_evidence_requires_approved_web_session_permissions_and_fresh_m
     let state = test_state(db.clone());
     let app = build_app_router(state.clone());
     let admin = seed_user(&db, "central_admin", "Evidence Admin").await;
-    let token =
-        generate_token(admin, "central_admin", "", None, &state.config.jwt_secret, 1).unwrap();
+    let token = generate_token(
+        admin,
+        "central_admin",
+        "",
+        None,
+        &state.config.jwt_secret,
+        1,
+    )
+    .unwrap();
     let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
     let path = "/api/control-center/investor-evidence";
 
@@ -852,8 +859,13 @@ async fn investor_evidence_requires_approved_web_session_permissions_and_fresh_m
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["subscription_gross_minor"], "0");
 
-    sqlx::query("UPDATE control_center_step_ups SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1")
-        .bind(admin).execute(&db).await.unwrap();
+    sqlx::query(
+        "UPDATE control_center_step_ups SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1",
+    )
+    .bind(admin)
+    .execute(&db)
+    .await
+    .unwrap();
     let (status, _) = call_api(&app, Method::GET, path, &token, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
