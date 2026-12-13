@@ -6,6 +6,7 @@ import { apiErrorDetail, apiPost } from "@/src/api/client";
 import { AppText } from "@/src/components/ui/AppText";
 import { useGet } from "@/src/hooks/useApi";
 import { OwnerGlass, useOwnerPalette } from "./OwnerUI";
+import { IndustrialVariance } from "./IndustrialVariance";
 
 type Category = { category: string; name: string; status: string | null; requestable: boolean };
 const labels: Record<string, string> = {
@@ -56,6 +57,7 @@ export function IndustrialIntegrations({ plantId }: { plantId: string }) {
           <AppText style={{ color: palette.accent }}>Request setup</AppText>
         </Pressable>}
       </View>)}
+      <IndustrialVariance key={plantId} plantId={plantId} />
     </>}
   </OwnerGlass>;
 }
