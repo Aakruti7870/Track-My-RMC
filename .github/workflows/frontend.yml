@@ -30,6 +30,8 @@ jobs:
         run: node --experimental-strip-types --test scripts/test-industrial-planning.mjs
       - name: Industrial ROI regression tests
         run: node --experimental-strip-types --test scripts/test-industrial-roi.mjs
+      - name: Civil estimate calculation regressions
+        run: node --experimental-strip-types --test scripts/test-civil-estimate.mjs
       - name: Lint frontend JSX and hooks
         run: npm run lint
       - name: Shared UI, responsive controls and consent-sheet regressions
