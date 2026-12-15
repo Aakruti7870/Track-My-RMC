@@ -146,7 +146,10 @@ try {
       if(path==='/api/control-center/plants/master')return reply({items:[{
         id:'synthetic-plant',name:'Synthetic Plant A',code:'PLANT-TEST',city:'Panvel',state:'Maharashtra',
         address:'Example test address',owner_name:'Fixture Owner',owner_email:'fixture-owner@example.invalid',
-        owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:1
+        owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:1,
+        ...(url.searchParams.get('include_commercial')==='true'?{server_now:'2026-12-15T00:00:00Z',
+          subscription:{name:'Fixture Monthly',status:'ACTIVE',starts_at:'2026-11-15T00:00:00Z',ends_at:'2026-12-15T00:02:00Z'},
+          promotion:{status:'ACTIVE',radius_km:15,ends_at:'2026-12-15T00:02:00Z'}}:{})
       }],total:1});
       if(path==='/api/control-center/plants/synthetic-plant/governance')return reply({
         plant_id:'synthetic-plant',plant_name:'Synthetic Plant A',active:true,intake_mode:'RFQ_ONLY',
@@ -338,6 +341,17 @@ try {
     await page.getByLabel('Plant Master search').waitFor();
     await goAdmin('Plant Acquisition & Onboarding');
     await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Plans & Payments',exact:true}).click();
+    const paymentDirectory=page.getByRole('region',{name:'Plans and payments'});
+    const expiryCard=paymentDirectory.locator('article').filter({hasText:'Fixture Monthly'});
+    await expiryCard.getByText(/\d+m remaining/).first().waitFor();
+    await expiryCard.getByRole('button',{name:'View plant payments',exact:true}).click();
+    await paymentDirectory.getByRole('region',{name:'Plant commercial payments'}).waitFor();
+    // Simulate time spent in payment details without changing browser wall-clock time.
+    await page.evaluate(()=>{const read=performance.now.bind(performance);Object.defineProperty(performance,'now',{configurable:true,value:()=>read()+180000});});
+    await paymentDirectory.getByRole('button',{name:'Back to payment plants'}).click();
+    await expiryCard.getByText('Period ended — refresh status',{exact:true}).first().waitFor();
+    assert.equal(await expiryCard.getByText('Period ended — refresh status',{exact:true}).count(),2);
+    await page.evaluate(()=>{delete performance.now;});
     await page.getByText('Commercial plan catalog',{exact:true}).click();
     const catalog=page.getByRole('region',{name:'Commercial plan pricing'});
     await catalog.getByText('Could not load commercial catalog. Refresh before editing.').waitFor();
