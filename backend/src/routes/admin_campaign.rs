@@ -555,7 +555,9 @@ pub async fn invite_plant(
     admin.require("user.view")?;
     admin.require("support.manage")?;
     if !body.consent_confirmed {
-        return Err(AppError::BadRequest("Confirm recipient consent first".into()));
+        return Err(AppError::BadRequest(
+            "Confirm recipient consent first".into(),
+        ));
     }
     let place = super::plant_onboarding::checked_place_id(&body.place_id)?;
     let label = body.plant_label.trim();
