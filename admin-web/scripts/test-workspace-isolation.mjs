@@ -29,7 +29,7 @@ try {
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage','payment.view'];
     const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
     let syntheticRefundRequested=false;
-    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;let driverWrites=0;
+    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;let driverWrites=0;let inviteRecord=null;
     const catalogSkus=['ESSENTIAL_1M','PROFESSIONAL_3M','BUSINESS_6M','ENTERPRISE_12M','PROMOTION_7D','PROMOTION_15D','PROMOTION_30D'];
     let catalogVersion=1,catalogPrices=[999900,2599900,4499900,7999900,49900,89900,149900];
     let catalogReadFails=true,catalogWrites=0;
@@ -124,8 +124,18 @@ try {
         return reply({success:true,status:'PENDING'});
       }
       if(path==='/api/control-center/plant-acquisition/invites'){
-        assert.equal(route.request().method(),'GET','Disabled marketing cannot queue invites');
-        return reply({totals:{total:1,accepted:1,delivered:1,read:0,pending:0,uncertain:0,failed:0,cancelled:0},items:url.searchParams.has('place_id')?[]:[{place_id:'ChIJ_invited',plant_name:'Previously invited fixture',campaign_id:'fixture-invite',template:'synthetic_approved_template',status:'delivered',created_at:'2026-12-10T00:00:00Z',updated_at:'2026-12-10T00:00:00Z'}]});
+        if(route.request().method()==='POST'){
+          assert.equal(inviteRecord,null);
+          assert.deepEqual(route.request().postDataJSON(),{place_id:'ChIJ_synthetic',plant_label:'Synthetic Concrete',phone:'+919000000002',consent_confirmed:true});
+          inviteRecord={place_id:'ChIJ_synthetic',plant_name:'Synthetic Concrete',phone:'+919000000002',status:'prepared',created_at:'2026-12-15T00:00:00Z',updated_at:'2026-12-15T00:00:00Z'};
+          return reply({success:true,status:'prepared'});
+        }
+        const items=[{place_id:'ChIJ_invited',plant_name:'Previously invited fixture',status:'confirmed',created_at:'2026-12-10T00:00:00Z',updated_at:'2026-12-10T00:00:00Z'},...(inviteRecord?[inviteRecord]:[])];
+        return reply({totals:{total:items.length,confirmed:items.filter(i=>i.status==='confirmed').length,prepared:items.filter(i=>i.status==='prepared').length},items:url.searchParams.has('place_id')?items.filter(i=>i.place_id===url.searchParams.get('place_id')):items});
+      }
+      if(path==='/api/control-center/plant-acquisition/invites/ChIJ_synthetic/confirm'){
+        assert.equal(route.request().method(),'POST');assert.equal(inviteRecord?.status,'prepared');
+        inviteRecord.status='confirmed';return reply({success:true,status:'confirmed'});
       }
       if(path==='/api/control-center/plants/manual-ci-plant/driver-invitations'){
         assert(registeredManual&&stepUpVerified);assert.deepEqual(route.request().postDataJSON(),{name:'Fixture Driver',phone:'+919000000001',reason:'Synthetic driver registration'});
@@ -381,14 +391,29 @@ try {
     await page.getByText('Synthetic approval notice').waitFor();
     await goAdmin('Plant Acquisition & Onboarding');
     const inviteReport=page.getByRole('region',{name:'Plant invitation report'});
-    await inviteReport.getByText('Invited (provider accepted)',{exact:true}).waitFor();
+    await inviteReport.getByText('Invited (manually confirmed)',{exact:true}).waitFor();
     await inviteReport.getByText('Recent invitation history (1)',{exact:true}).click();
     await inviteReport.getByText('Previously invited fixture',{exact:true}).waitFor();
     await page.getByLabel('City or plant name').fill('Panvel');
     await button('Find plants').click();
     await button('Invite Plant').click();
-    await page.getByText('Live marketing sending is disabled or unavailable.').waitFor();
-    assert.equal(await button('Queue invitation').isDisabled(),true);
+    await page.getByLabel('Recipient WhatsApp number').fill('9000000002');
+    assert.equal(await button('Continue to WhatsApp').isDisabled(),true);
+    await page.getByLabel('Recipient agreed to receive this invitation.').check();
+    // Stub the external app handoff; no live WhatsApp message is sent by this test.
+    await page.evaluate(()=>{window.open=()=>null;});
+    await button('Continue to WhatsApp').click();
+    const whatsapp=page.getByRole('link',{name:'Open WhatsApp',exact:true});
+    await whatsapp.waitFor();
+    const href=new URL(await whatsapp.getAttribute('href'));
+    assert.equal(href.origin,'https://wa.me');
+    assert.equal(href.pathname,'/919000000002');
+    assert.match(href.searchParams.get('text'),/Synthetic Concrete/);
+    assert.equal(inviteRecord.status,'prepared');
+    page.once('dialog',dialog=>dialog.accept());
+    await button('Mark invitation sent').click();
+    await page.getByText('Invitation manually confirmed. No repeat invitation needed.').waitFor();
+    assert.equal(inviteRecord.status,'confirmed');
     await button('Invite Plant').click();
     await page.getByLabel('Google Maps location link').fill('https://maps.app.goo.gl/example');
     await button('Locate RMC Plant').click();
