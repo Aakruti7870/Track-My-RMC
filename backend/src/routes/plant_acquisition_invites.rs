@@ -53,7 +53,11 @@ fn authorize(admin: &WebAdmin) -> Result<(), AppError> {
     Ok(())
 }
 
-async fn canonical(db: &sqlx::PgPool, key: &str, label: &str) -> Result<(String, String), AppError> {
+async fn canonical(
+    db: &sqlx::PgPool,
+    key: &str,
+    label: &str,
+) -> Result<(String, String), AppError> {
     validate_key(key)?;
     if let Some(id) = key.strip_prefix("plant:") {
         let id = Uuid::parse_str(id)
@@ -236,7 +240,9 @@ pub async fn report(
     .await?;
     let has_more = items.len() > 50;
     items.truncate(50);
-    Ok(Json(json!({"totals":totals,"items":items,"has_more":has_more})))
+    Ok(Json(
+        json!({"totals":totals,"items":items,"has_more":has_more}),
+    ))
 }
 
 #[cfg(test)]
