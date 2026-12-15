@@ -1975,12 +1975,10 @@ async fn manual_plant_invites_require_consent_and_count_confirmed_sends(db: PgPo
             .0,
         StatusCode::FORBIDDEN
     );
-    sqlx::query(
-        "DELETE FROM whatsapp_marketing_opt_outs WHERE phone_e164='+919000000010'",
-    )
-    .execute(&db)
-    .await
-    .unwrap();
+    sqlx::query("DELETE FROM whatsapp_marketing_opt_outs WHERE phone_e164='+919000000010'")
+        .execute(&db)
+        .await
+        .unwrap();
     assert_eq!(
         request(&router, endpoint, Some(token), Some(body.clone()))
             .await
@@ -2025,13 +2023,7 @@ async fn manual_plant_invites_require_consent_and_count_confirmed_sends(db: PgPo
             .0,
         StatusCode::CONFLICT
     );
-    let (_, selected) = request(
-        &router,
-        &format!("{endpoint}?key={key}"),
-        Some(token),
-        None,
-    )
-    .await;
+    let (_, selected) = request(&router, &format!("{endpoint}?key={key}"), Some(token), None).await;
     assert_eq!(selected["items"][0]["status"], "confirmed");
     assert_eq!(selected["totals"]["confirmed"], 1);
     assert_eq!(selected["totals"]["prepared"], 0);
