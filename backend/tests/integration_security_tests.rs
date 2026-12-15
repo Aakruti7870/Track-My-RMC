@@ -1940,7 +1940,9 @@ async fn plant_acquisition_report_counts_unique_places_and_enforces_permissions(
     let limited_token = limited["token"].as_str().unwrap();
     let endpoint = "/api/control-center/plant-acquisition/invites";
     assert_eq!(
-        request(&router, endpoint, Some(limited_token), None).await.0,
+        request(&router, endpoint, Some(limited_token), None)
+            .await
+            .0,
         StatusCode::FORBIDDEN
     );
     let (status, empty) = request(&router, endpoint, Some(token), None).await;
