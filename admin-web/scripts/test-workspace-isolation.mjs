@@ -29,7 +29,7 @@ try {
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage','payment.view'];
     const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
     let syntheticRefundRequested=false;
-    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;
+    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;let driverWrites=0;
     const catalogSkus=['ESSENTIAL_1M','PROFESSIONAL_3M','BUSINESS_6M','ENTERPRISE_12M','PROMOTION_7D','PROMOTION_15D','PROMOTION_30D'];
     let catalogVersion=1,catalogPrices=[999900,2599900,4499900,7999900,49900,89900,149900];
     let catalogReadFails=true,catalogWrites=0;
@@ -123,7 +123,15 @@ try {
         addedStaff.push({user_id:'manual-ci-dispatch',name:body.full_name,email:body.email,role:body.role,active:false,employment_status:'PENDING'});
         return reply({success:true,status:'PENDING'});
       }
-      if(path==='/api/plant-onboarding/places')return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}]});
+      if(path==='/api/control-center/plant-acquisition/invites'){
+        assert.equal(route.request().method(),'GET','Disabled marketing cannot queue invites');
+        return reply({totals:{total:1,accepted:1,delivered:1,read:0,pending:0,uncertain:0,failed:0,cancelled:0},items:url.searchParams.has('place_id')?[]:[{place_id:'ChIJ_invited',plant_name:'Previously invited fixture',campaign_id:'fixture-invite',template:'synthetic_approved_template',status:'delivered',created_at:'2026-12-10T00:00:00Z',updated_at:'2026-12-10T00:00:00Z'}]});
+      }
+      if(path==='/api/control-center/plants/manual-ci-plant/driver-invitations'){
+        assert(registeredManual&&stepUpVerified);assert.deepEqual(route.request().postDataJSON(),{name:'Fixture Driver',phone:'+919000000001',reason:'Synthetic driver registration'});
+        driverWrites++;return reply({success:true,driver_id:'fixture-driver',status:'PENDING'});
+      }
+      if(path==='/api/control-center/plant-acquisition/places')return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}]});
       if(path==='/api/control-center/plants/master')return reply({items:[{
         id:'synthetic-plant',name:'Synthetic Plant A',code:'PLANT-TEST',city:'Panvel',state:'Maharashtra',
         address:'Example test address',owner_name:'Fixture Owner',owner_email:'fixture-owner@example.invalid',
@@ -314,9 +322,11 @@ try {
     assert.equal(new Set(labels).size,labels.length,'Each navigation destination appears once');
     assert.equal(await checkViewportFit(),true,'Simplified dashboard fits viewport');
     assert.match(await page.locator('main').getAttribute('class')||'',/tm-dark/,'graphite theme should be the default');
-    await goAdmin('Plant Master');
-    assert.equal(await adminNav('Plant Master').getAttribute('aria-current'), 'page');
+    await goAdmin('Plant Acquisition & Onboarding');
+    assert.equal(await adminNav('Plant Acquisition & Onboarding').getAttribute('aria-current'), 'page');
+    await page.getByText('Registered plants & filters',{exact:true}).click();
     await page.getByLabel('Plant Master search').waitFor();
+    await page.getByText('Advanced onboarding & commercial catalog',{exact:true}).click();
     const catalog=page.getByRole('region',{name:'Commercial plan pricing'});
     await catalog.getByText('Could not load commercial catalog. Refresh before editing.').waitFor();
     assert.equal(await catalog.getByRole('button',{name:'Publish price version'}).count(),0,'Unavailable catalog cannot be published');
@@ -346,7 +356,7 @@ try {
     await goAdmin('Settings');
     await button('Light').click();
     assert.match(await page.locator('main').getAttribute('class')||'',/tm-light/,'light theme should use warm app tokens');
-    await goAdmin('Plant Master');
+    await goAdmin('Plant Acquisition & Onboarding');
     await goAdmin('Settings');
     for (const mode of ['Light','Dark']) {
       await button(mode).click();
@@ -361,7 +371,7 @@ try {
     assert.equal(await adminNav('Settings').getAttribute('aria-current'),'page');
     await page.goBack();
     await page.waitForURL(url=>url.hash==='#/admin/plants');
-    await page.waitForFunction(()=>document.querySelector('.tm-sidebar [aria-current="page"]')?.textContent?.trim()==='Plant Master');
+    await page.waitForFunction(()=>document.querySelector('.tm-sidebar [aria-current="page"]')?.textContent?.trim()==='Plant Acquisition & Onboarding');
     await goAdmin('Dashboard');
     await page.waitForURL(url=>url.hash==='#/admin/dashboard');
     await goAdmin('WhatsApp Chats');
@@ -369,11 +379,21 @@ try {
     assert.equal(await page.getByRole('button',{name:'Send WhatsApp reply'}).count(),0,'WhatsApp sending must remain gated off');
     await page.getByRole('button',{name:'Review admin notifications'}).click();
     await page.getByText('Synthetic approval notice').waitFor();
-    await goAdmin('Plant Master');
+    await goAdmin('Plant Acquisition & Onboarding');
+    const inviteReport=page.getByRole('region',{name:'Plant invitation report'});
+    await inviteReport.getByText('Invited (provider accepted)',{exact:true}).waitFor();
+    await inviteReport.getByText('Recent invitation history (1)',{exact:true}).click();
+    await inviteReport.getByText('Previously invited fixture',{exact:true}).waitFor();
+    await page.getByLabel('City or plant name').fill('Panvel');
+    await button('Find plants').click();
+    await button('Invite Plant').click();
+    await page.getByText('Live marketing sending is disabled or unavailable.').waitFor();
+    assert.equal(await button('Queue invitation').isDisabled(),true);
+    await button('Invite Plant').click();
     await page.getByLabel('Google Maps location link').fill('https://maps.app.goo.gl/example');
     await button('Locate RMC Plant').click();
     await page.getByText('Choose the exact plant from the matching Google listings.',{exact:true}).waitFor();
-    await button('Select plant').click();
+    await button('Onboard Plant').click();
     await page.getByLabel('Official owner email').waitFor();
     await button('Plant not on Google Maps? Add by address').click();
     await page.getByLabel('Plant name',{exact:true}).fill('Manual CI Plant');
@@ -394,6 +414,14 @@ try {
     await button('Verify and continue').click();
     await page.getByRole('heading',{name:'Manual CI Plant · Plant record'}).waitFor();
     assert.equal(stepUpVerified,true,'Step-up MFA dialog must verify authenticator and retry action');
+    await page.getByText('Register Driver',{exact:true}).click();
+    await page.getByLabel('Driver name').fill('Fixture Driver');
+    await page.getByLabel('Driver WhatsApp number').fill('+919000000001');
+    await page.getByLabel('Registration reason',{exact:true}).fill('Synthetic driver registration');
+    await button('Register Driver').click();
+    await page.getByText(/Driver registered. WhatsApp OTP verification/).waitFor();
+    assert.equal(driverWrites,1);
+    await page.getByText('Plant profile, owner assignment, billing & advanced controls',{exact:true}).click();
     const commercialPayments=page.getByRole('region',{name:'Plant commercial payments'});
     await commercialPayments.getByRole('button',{name:'Load or refresh payments'}).click();
     await commercialPayments.getByText(/TMR-26-00000001/).waitFor();
@@ -424,11 +452,15 @@ try {
     const reservedRole=page.getByLabel('Staff role',{exact:true}).locator('option[value="dispatcher"][disabled]');
     await reservedRole.waitFor({state:'attached'});
     assert.equal(await reservedRole.evaluate(option=>option.disabled),true,'Pending invitation reserves role');
+    const registeredFilters=page.locator('details').filter({has:page.locator('summary',{hasText:'Registered plants & filters'})});
+    if(!(await registeredFilters.getAttribute('open')!==null))await registeredFilters.locator('summary').click();
     await button('Refresh registered plants').click();
     assert.equal(await button('Open registered plants').count(),0,'Plant Master opens directly');
     await page.getByText('Fixture Owner').first().waitFor();
     await button('Open plant record').click();
     await page.getByText('Test Supervisor').waitFor();
+    const advancedPlant=page.locator('details').filter({has:page.locator('summary',{hasText:'Plant profile, owner assignment, billing & advanced controls'})});
+    if(await advancedPlant.getAttribute('open')===null)await advancedPlant.locator('summary').click();
     const welcomeDelivery=page.getByRole('region',{name:'Owner welcome delivery'});
     await welcomeDelivery.getByText(/Recipient mail server bounced the message/).waitFor();
     await welcomeDelivery.getByText(/Accepted by provider/).waitFor();
@@ -498,7 +530,8 @@ try {
     assert.equal(await page.getByText('Second Custom Channel',{exact:true}).count(),0);
     assert.equal(await page.getByRole('heading',{name:/Step 2 — Channel Created:/}).count(),0);
     assert.equal(await button('Close plant record').count(),0);
-    await goAdmin('Plant Master');
+    await goAdmin('Plant Acquisition & Onboarding');
+    await page.getByText('Advanced onboarding & commercial catalog',{exact:true}).click();
     await catalog.getByText('Catalog version 2',{exact:true}).waitFor();
     assert.equal(await promotionPrice.inputValue(),'1500.00','Only saved catalog prices survive account switch');
     assert.equal(await revisionReason.inputValue(),'','Unpublished pricing reasons do not survive sign-out');
