@@ -33,7 +33,7 @@ export function CivilToolGrid({ home = false, onChoose }: {
           <AppText variant="caption">7 free construction calculators</AppText>
         </View>
         {home ? <Pressable testID="civil-home-view-all" accessibilityRole="button" accessibilityLabel="View all Civil Tools"
-          onPress={() => router.push("/customer/civil-tools")}
+          onPress={() => router.push({ pathname: "/customer/civil-tools", params: { tool: "all" } })}
           style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 2 }}>
           <AppText variant="label" color={colors.brand}>View all</AppText>
           <VectorSymbol name="chevron-right" size={16} color={colors.brand} />
