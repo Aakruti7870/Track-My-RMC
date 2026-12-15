@@ -47,6 +47,7 @@ pub mod owner_routes;
 pub mod payroll_routes;
 pub mod permission_consent;
 pub mod plant_onboarding;
+pub mod plant_acquisition_invites;
 mod plant_operations;
 pub mod plant_order_review;
 pub mod plant_owner_registration;
@@ -201,6 +202,22 @@ pub fn build_app_router(state: AppState) -> Router {
             post(bulk_onboarding::cancel),
         )
         // Central Admin Plant Master is a distinct, permission-gated read model.
+        .route(
+            "/api/control-center/plants/:plant_id/driver-invitations",
+            post(driver_profile_routes::admin_invite_driver),
+        )
+        .route(
+            "/api/control-center/plant-acquisition/places",
+            get(plant_onboarding::search_acquisition_places),
+        )
+        .route(
+            "/api/control-center/plant-acquisition/invites",
+            get(plant_acquisition_invites::report).post(plant_acquisition_invites::prepare),
+        )
+        .route(
+            "/api/control-center/plant-acquisition/invites/:key/confirm",
+            post(plant_acquisition_invites::confirm),
+        )
         .route(
             "/api/control-center/plants/master",
             get(control_center_routes::list_plant_master),
