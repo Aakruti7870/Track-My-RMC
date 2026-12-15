@@ -227,6 +227,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("Plant Owner utility alert worker enabled");
     }
 
+    if trackmyrmc_backend::services::central_operational_alerts::worker_enabled() {
+        let alert_state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                if trackmyrmc_backend::services::central_operational_alerts::tick(&alert_state)
+                    .await
+                    .is_err()
+                {
+                    tracing::error!("Central operational WhatsApp alert worker failed");
+                }
+            }
+        });
+        info!("Central operational WhatsApp alert worker enabled");
+    }
+
     let welcome_email = std::env::var("PLANT_OWNER_WELCOME_EMAIL_ENABLED")
         .ok()
         .as_deref()
