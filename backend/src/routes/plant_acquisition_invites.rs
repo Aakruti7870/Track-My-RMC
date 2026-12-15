@@ -42,11 +42,7 @@ fn authorize(admin: &WebAdmin) -> Result<(), AppError> {
     Ok(())
 }
 
-async fn canonical(
-    db: &sqlx::PgPool,
-    key: &str,
-    label: &str,
-) -> Result<(String, String), AppError> {
+async fn canonical(db: &sqlx::PgPool, key: &str, label: &str) -> Result<(String, String), AppError> {
     validate_key(key)?;
     if let Some(id) = key.strip_prefix("plant:") {
         let id = Uuid::parse_str(id)
@@ -158,6 +154,10 @@ pub async fn confirm(
     authorize(&admin)?;
     validate_key(&key)?;
     let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 941))")
+        .bind(&key)
+        .execute(&mut *tx)
+        .await?;
     let changed = sqlx::query(
         "UPDATE plant_acquisition_invites SET confirmed_at=NOW(),confirmed_by=$2
          WHERE plant_key=$1 AND confirmed_at IS NULL",
