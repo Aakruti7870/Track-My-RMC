@@ -108,3 +108,32 @@ export function PlantInviteAction({place,onQueued,onMarketing,children}:{place:P
     </div>}
   </div>;
 }
+
+export function QuickDriverRegistration({plantId}:{plantId:string}) {
+  const [form,setForm]=useState({name:'',phone:'',reason:''});
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const [error,setError]=useState('');
+  async function register(event:React.FormEvent) {
+    event.preventDefault();
+    if(busy)return;
+    setBusy(true);setError('');setNotice('');
+    try{
+      const {data}=await apiClient.post('/api/control-center/plants/'+encodeURIComponent(plantId)+'/driver-invitations',form);
+      if(data.status!=='PENDING'||!data.driver_id)throw new Error('Driver registration was not confirmed.');
+      setNotice('Driver registered. WhatsApp OTP verification is required before activation and vehicle assignment.');
+      setForm({name:'',phone:'',reason:''});
+    }catch(e){setError(message(e));}finally{setBusy(false);}
+  }
+  return <details style={{...panel,marginTop:12}}>
+    <summary style={{fontWeight:700,cursor:'pointer'}}>Register Driver</summary>
+    <form onSubmit={register} style={{display:'grid',gap:8,marginTop:10}}>
+      <label>Driver name<input required maxLength={120} style={field} value={form.name} onChange={e=>setForm(old=>({...old,name:e.target.value}))}/></label>
+      <label>Driver WhatsApp number<input required type="tel" maxLength={20} placeholder="+91…" style={field} value={form.phone} onChange={e=>setForm(old=>({...old,phone:e.target.value}))}/></label>
+      <label>Registration reason<input required minLength={10} maxLength={500} style={field} value={form.reason} onChange={e=>setForm(old=>({...old,reason:e.target.value}))}/></label>
+      <p style={{fontSize:12,margin:0}}>New and eligible released Driver identities only. A number already used by a Customer, Owner, Staff or Admin is not silently reassigned.</p>
+      <button type="submit" style={action} disabled={busy}>{busy?'Registering…':'Register Driver'}</button>
+      {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
+    </form>
+  </details>;
+}
