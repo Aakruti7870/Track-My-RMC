@@ -80,12 +80,18 @@ fs.mkdirSync('tracking-previews',{recursive:true});
  await page.getByTestId('action-new').waitFor({timeout:30000});
  const scroll = page.getByTestId('customer-home-scroll');
  await assertHomeCardRow(scroll.getByTestId('customer-quick-actions-row'), { count: 5, shouldOverflow: width <= 390 });
+ for (const key of ['steel','masonry','excavation','formwork','plaster','tiles','rate']) {
+   const link = scroll.getByTestId('civil-home-'+key);
+   await link.waitFor();
+   const box = await link.boundingBox();
+   assert(box.width >= 44 && box.height >= 44, 'Civil calculator touch target');
+ }
  const tabBar = page.getByTestId('app-tab-bar');
  const bulk = page.getByTestId('home-bulk-quote');
  const plant = scroll.getByTestId('nearby-plant-fixture-plant');
  await plant.waitFor();
  const sections = await Promise.all([
-   'home-promotional-carousel', 'home-quick-actions', 'home-plant-search', 'nearby-plant-fixture-plant',
+   'home-promotional-carousel', 'home-quick-actions', 'civil-home', 'home-plant-search', 'nearby-plant-fixture-plant',
  ].map(id => scroll.getByTestId(id).boundingBox()));
  for (let i = 1; i < sections.length; i++) {
    const previous = sections[i - 1], next = sections[i];
@@ -205,6 +211,13 @@ fs.mkdirSync('tracking-previews',{recursive:true});
      await page.waitForURL(url => url.pathname.replace(/\/$/, '') + url.search === destination);
    }
    console.log('PASS all six carousel WebPs load and open their advertised actions');
+   await page.goto('http://127.0.0.1:8765/customer/');
+   await page.getByTestId('civil-home-tiles').click();
+   await page.waitForURL(url => url.pathname.replace(/\/$/, '') === '/customer/civil-tools' && url.searchParams.get('tool') === 'tiles');
+   await page.getByTestId('civil-selected-tool').getByText('Tiles', {exact:true}).waitFor();
+   await page.getByTestId('civil-all-tools').click();
+   await page.getByTestId('civil-directory-steel').click();
+   await page.getByTestId('civil-selected-tool').getByText('Steel / bar weight', {exact:true}).waitFor();
  }
  if(width===320){
    mode='demo';
