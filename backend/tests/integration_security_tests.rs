@@ -1913,3 +1913,106 @@ async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
         StatusCode::FORBIDDEN
     );
 }
+
+#[sqlx::test]
+async fn plant_acquisition_report_counts_unique_places_and_enforces_permissions(db: PgPool) {
+    let router = trackmyrmc_backend::routes::build_app_router(state(db.clone()));
+    let (admin, email, secret) = identity(
+        &db,
+        "central_admin",
+        true,
+        vec!["plant.view", "user.view", "support.manage"],
+    )
+    .await;
+    let login =
+        login_before_step_up(&router, "/api/admin/auth/verify-totp", &db, &email, &secret).await;
+    let token = login["token"].as_str().unwrap();
+    let (_, limited_email, limited_secret) =
+        identity(&db, "central_admin", true, vec!["plant.view", "user.view"]).await;
+    let limited = login_before_step_up(
+        &router,
+        "/api/admin/auth/verify-totp",
+        &db,
+        &limited_email,
+        &limited_secret,
+    )
+    .await;
+    let limited_token = limited["token"].as_str().unwrap();
+    let endpoint = "/api/control-center/plant-acquisition/invites";
+    assert_eq!(
+        request(&router, endpoint, Some(limited_token), None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, empty) = request(&router, endpoint, Some(token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty["totals"]["total"], 0);
+    for (place, delivery_status) in [
+        ("ChIJ_acquisition_one", "pending"),
+        ("ChIJ_acquisition_two", "delivered"),
+        ("ChIJ_acquisition_three", "failed"),
+    ] {
+        let segment: Uuid = sqlx::query_scalar(
+            "INSERT INTO admin_marketing_segments(name,created_by) VALUES($1,$2) RETURNING id",
+        )
+        .bind(place)
+        .bind(admin)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let contact: Uuid = sqlx::query_scalar(
+            "INSERT INTO admin_marketing_contacts(phone_e164)
+             VALUES('+919000000010') ON CONFLICT(phone_e164) DO UPDATE
+             SET updated_at=NOW() RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let campaign: Uuid = sqlx::query_scalar(
+            "INSERT INTO admin_marketing_campaign_drafts(segment_id,name,whatsapp_template,created_by)
+             VALUES($1,'Fixture invite','fixture_template',$2) RETURNING id",
+        )
+        .bind(segment)
+        .bind(admin)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO admin_marketing_deliveries(campaign_id,contact_id,status)
+             VALUES($1,$2,$3)",
+        )
+        .bind(campaign)
+        .bind(contact)
+        .bind(delivery_status)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO plant_acquisition_invites(place_id,plant_label,campaign_id,created_by)
+             VALUES($1,$2,$3,$4)",
+        )
+        .bind(place)
+        .bind(place)
+        .bind(campaign)
+        .bind(admin)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let (status, report) = request(&router, endpoint, Some(token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["totals"]["total"], 3);
+    assert_eq!(report["totals"]["accepted"], 1);
+    assert_eq!(report["totals"]["delivered"], 1);
+    assert_eq!(report["totals"]["pending"], 1);
+    assert_eq!(report["totals"]["failed"], 1);
+    let (_, selected) = request(
+        &router,
+        &format!("{endpoint}?place_id=ChIJ_acquisition_two"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(selected["items"].as_array().unwrap().len(), 1);
+    assert_eq!(selected["items"][0]["status"], "delivered");
+    assert_eq!(selected["totals"]["total"], 3);
+}
