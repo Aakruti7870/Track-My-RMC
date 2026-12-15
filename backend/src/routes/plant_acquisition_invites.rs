@@ -6,6 +6,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 fn valid_place(value: &str) -> bool {
@@ -33,6 +34,16 @@ fn validate_key(key: &str) -> Result<(), AppError> {
         return Ok(());
     }
     Err(AppError::BadRequest("Invalid plant identity".into()))
+}
+
+// The legacy audit resource_id is VARCHAR(100). Keep the complete identity
+// in metadata and use a stable digest for keys that exceed that column.
+fn audit_resource_id(key: &str) -> String {
+    if key.len() <= 100 {
+        key.to_owned()
+    } else {
+        format!("sha256:{:x}", Sha256::digest(key.as_bytes()))
+    }
 }
 
 fn authorize(admin: &WebAdmin) -> Result<(), AppError> {
@@ -138,8 +149,8 @@ pub async fn prepare(
          VALUES($1,'marketing.plant_invite.prepared','plant_invitation',$2,$3)",
     )
     .bind(admin.user_id)
-    .bind(&key)
-    .bind(json!({"consent_confirmed":true,"channel":"manual_whatsapp","resumed":existing.is_some()}))
+    .bind(audit_resource_id(&key))
+    .bind(json!({"plant_key":key,"consent_confirmed":true,"channel":"manual_whatsapp","resumed":existing.is_some()}))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -176,8 +187,8 @@ pub async fn confirm(
          VALUES($1,'marketing.plant_invite.manual_confirmation','plant_invitation',$2,$3)",
     )
     .bind(admin.user_id)
-    .bind(&key)
-    .bind(json!({"provider_verified":false}))
+    .bind(audit_resource_id(&key))
+    .bind(json!({"plant_key":key,"provider_verified":false}))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
