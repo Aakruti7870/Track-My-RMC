@@ -65,7 +65,8 @@ for (const [icon, d] of Object.entries(materialSymbolPaths)) {
 assert.match(read("src/components/vector-symbols/LICENSE-Material-Symbols"), /Apache License/);
 
 const { MODULE_CATALOG } = await importTypescript("src/navigation/moduleCatalog.ts");
-assert.equal(MODULE_CATALOG.length, 62, "Global RFQ administration is web-only; legitimate plant modules remain");
+assert.equal(MODULE_CATALOG.length, 63, "Existing modules plus customer Civil Tools");
+assert.deepEqual(MODULE_CATALOG.find(m => m.key === "civil-tools").roles, ["customer"]);
 assert.ok(!MODULE_CATALOG.some(m => m.key === "admin-rmc-rfq-leads" || m.route === "/plant-admin/rmc-rfq-leads"), "Global customer leads must not be advertised to plant admins");
 assert.doesNotMatch(read("app/plant-admin/rmc-rfq-leads.tsx"), /useGet|apiPatch|apiPost/, "Legacy global RFQ deep link must not send mobile credentials");
 for (const m of MODULE_CATALOG) {
