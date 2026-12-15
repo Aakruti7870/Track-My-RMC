@@ -389,6 +389,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [showMarketing,setShowMarketing]=useState(false);
   const [placesQuery,setPlacesQuery]=useState('');
   const [googlePlaces,setGooglePlaces]=useState<GooglePlace[]>([]);
+  const [googleNextPage,setGoogleNextPage]=useState<string|null>(null);
+  const [googleSearchContext,setGoogleSearchContext]=useState<{query:string;location:{lat:number;lng:number;label:string}|null;page:number}|null>(null);
   const [placesLoading,setPlacesLoading]=useState(false);
   const [placesError,setPlacesError]=useState('');
   const [permissions,setPermissions]=useState<string[]>([]);
@@ -666,26 +668,28 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     finally{setPlantRecordBusy(false);}
   }
 
-  async function searchGooglePlaces(event?:React.FormEvent<HTMLFormElement>,query=placesQuery,location=fieldLocation) {
+  async function searchGooglePlaces(event?:React.FormEvent<HTMLFormElement>,query=placesQuery,location=fieldLocation,pageToken?:string,page=1) {
     event?.preventDefault();
     if(query.trim().length<3||query.trim().length>120){setPlacesError('Enter a plant name or area of 3–120 characters.');return;}
     setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setMasterDetail(null);setOnboardError('');
     const request=++placesRequest.current;
-    setProfileGooglePlant(null);setPlacesLoading(true);setPlacesError('');setGooglePlaces([]);
+    setProfileGooglePlant(null);setPlacesLoading(true);setPlacesError('');if(!pageToken){setGooglePlaces([]);setGoogleNextPage(null);setGoogleSearchContext(null);}
     try{
       const term=query.trim();
       const q=event&&!/\b(rmc|concrete|batching)\b/i.test(term)?('ready mix concrete plant '+term).slice(0,120):term;
-      const response=await apiClient.get('/api/control-center/plant-acquisition/places',{params:{q,...(location?{lat:location.lat,lng:location.lng}:{})}});
+      const response=await apiClient.get('/api/control-center/plant-acquisition/places',{params:{q,...(location?{lat:location.lat,lng:location.lng}:{}),...(pageToken?{page_token:pageToken}:{})}});
       if(response.data?.configured===false)throw new Error('Google Places is not configured on this backend.');
       if(request!==placesRequest.current)return;
       const entries:GooglePlace[]=response.data?.places||[];
-      const withDistance=entries.map(item=>{
+      const withDistance=entries.filter(item=>item.business_status!=='CLOSED_PERMANENTLY').map(item=>{
         if(!location||typeof item.lat!=='number'||typeof item.lng!=='number')return item;
         const rad=Math.PI/180;
         const a=Math.sin((item.lat-location.lat)*rad/2)**2+Math.cos(location.lat*rad)*Math.cos(item.lat*rad)*Math.sin((item.lng-location.lng)*rad/2)**2;
         return {...item,distance_km:6371*2*Math.asin(Math.sqrt(Math.min(1,Math.max(0,a))))};
       }).filter(item=>!location||(typeof item.distance_km==='number'&&item.distance_km<=50));
-      setGooglePlaces(withDistance.sort((a,b)=>(a.distance_km??Infinity)-(b.distance_km??Infinity)));
+      setGooglePlaces(old=>[...new Map([...(pageToken?old:[]),...withDistance].map(item=>[item.place_id,item])).values()].sort((a,b)=>(a.distance_km??Infinity)-(b.distance_km??Infinity)));
+      setGoogleNextPage(typeof response.data?.next_page_token==='string'&&response.data.next_page_token&&response.data.next_page_token!==pageToken?response.data.next_page_token:null);
+      setGoogleSearchContext({query:q,location,page});
     }catch(e){if(request===placesRequest.current)setPlacesError(errorMessage(e));}
     finally{if(request===placesRequest.current)setPlacesLoading(false);}
   }
@@ -693,6 +697,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
 
   async function searchAllPlants(event:React.FormEvent<HTMLFormElement>) {
     event.preventDefault();if(masterLoading||placesLoading)return;
+    setGoogleNextPage(null);setGoogleSearchContext(null);
     const term=masterSearch.trim();setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');setGooglePlaces([]);setProfileGooglePlant(null);setPlacesError('');
     const q=('ready mix concrete plant '+term).trim().slice(0,120);setPlacesQuery(q);
     await loadPlantMaster(0,term,true);
@@ -751,6 +756,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     finally{setMasterLoading(false);}
   }
   function beginManualPlant(pin?:{lat:number;lng:number}) {
+    setGoogleNextPage(null);setGoogleSearchContext(null);
     setMasterDetail(null);setMasterDetailError('');setGovernance(null);setGooglePlaces([]);setProfileGooglePlant(null);
     setSelectedGooglePlant({place_id:'',name:'',address:''});
     setOnboardForm(emptyOnboard);setOnboardError('');
@@ -775,6 +781,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     event.preventDefault();
     if(placesLoading||masterLoading||onboardBusy||staffInviteBusy)return;
     directoryRequest.current++;placesRequest.current++;
+    setGoogleNextPage(null);setGoogleSearchContext(null);
     setMapFeedback('');setPlacesError('');setGooglePlaces([]);setMasterItems([]);setMasterTotal(0);setMasterOffset(0);setMasterDetail(null);setProfileGooglePlant(null);
     setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setOnboardError('');
     setPlacesLoading(true);
@@ -1936,7 +1943,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
             {isCentral&&fieldLocationOpen&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<section className="tm-clean-panel" aria-label="Search location">
               <button type="button" disabled={fieldLocationBusy} onClick={()=>chooseCurrentLocation()}><LocateFixed size={17}/> Use current location</button>
               <form className="tm-clean-search" onSubmit={chooseFieldArea}><label>City or area<input value={fieldArea} maxLength={90} onChange={e=>setFieldArea(e.target.value)} required placeholder="City, district or PIN code"/></label><button type="submit" disabled={fieldLocationBusy}>Search location</button></form>
-              <button type="button" disabled={fieldLocationBusy} onClick={()=>{locationRequest.current++;placesRequest.current++;setPlacesLoading(false);locationSelected.current=true;setFieldLocation(null);setFieldLocationOpen(false);setGooglePlaces([]);setMasterSearch('');setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');navigateAdmin('plants');void loadPlantMaster(0,'',true,null);}}>Clear location</button>
+              <button type="button" disabled={fieldLocationBusy} onClick={()=>{locationRequest.current++;placesRequest.current++;setPlacesLoading(false);locationSelected.current=true;setFieldLocation(null);setFieldLocationOpen(false);setGooglePlaces([]);setGoogleNextPage(null);setGoogleSearchContext(null);setMasterSearch('');setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');navigateAdmin('plants');void loadPlantMaster(0,'',true,null);}}>Clear location</button>
               <small>Location biases Google results and shows registered plants within 50 km, sorted by distance.</small>
               {fieldLocationError&&<p role="alert">{fieldLocationError}</p>}
             </section>}
@@ -2080,7 +2087,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     </form>
                     {placesLoading&&<p role="status">Searching Google Places…</p>}
                     {placesError&&<p role="alert">{placesError}</p>}
-                    <p style={{fontSize:11,color:'var(--tm-muted)'}}>Google Maps · Up to 20 matching results. Refine the search for more matches.</p>
+                    <p style={{fontSize:11,color:'var(--tm-muted)'}}>Google Maps · Up to 20 results per provider page. Load more results when available; coverage depends on Google listings.</p>
                   </section>
                 <form onSubmit={locateMapLink} style={{display:'grid',gap:8,marginTop:16,padding:12,border:'1px solid var(--tm-border)',borderRadius:10}}>
                   <label htmlFor="plant-map-link">Google Maps location link</label>
@@ -2091,7 +2098,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 </form>
                 {permissions.includes('plant_owners.manage')&&<button type="button" disabled={masterLoading||placesLoading||ownerAssignmentBusy||onboardBusy||staffInviteBusy||plantRecordBusy||geocodeBusy}
                   onClick={()=>beginManualPlant()} style={{...buttonStyle,marginTop:8,background:'var(--tm-raised)',color:'var(--tm-text)',border:'1px solid var(--tm-border)'}}>Plant not on Google Maps? Add by address</button>}
-                {googlePlaces.length>0&&!selectedGooglePlant&&!masterDetail&&!profileGooglePlant&&<div className="tm-app-plant-list">
+                {(googlePlaces.length>0||googleNextPage)&&!selectedGooglePlant&&!masterDetail&&!profileGooglePlant&&<div className="tm-app-plant-list">
                   <div className="tm-app-section-label"><strong>Nearby Google Maps plants</strong><small>Google Maps</small></div>
                   {googlePlaces.filter(item=>!masterItems.some(registered=>registered.google_place_id===item.place_id)).map(item=>{
                     const actionDisabled=masterLoading||placesLoading||onboardBusy||staffInviteBusy||plantRecordBusy;
@@ -2105,6 +2112,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       {permissions.includes('support.manage')?<ManualPlantInvite plant={{key:'place:'+item.place_id,name:item.name}}>{actions}</ManualPlantInvite>:<div className="tm-clean-card-actions">{actions}</div>}
                     </article>;
                   })}
+                  {googleSearchContext&&<p className="tm-app-location-hint">{googlePlaces.length} matching Google results loaded · {googleSearchContext.page} provider page(s)</p>}
+                  {googleNextPage&&googleSearchContext&&<button type="button" className="tm-app-back" disabled={placesLoading||masterLoading||fieldLocationBusy} onClick={()=>void searchGooglePlaces(undefined,googleSearchContext.query,googleSearchContext.location,googleNextPage,googleSearchContext.page+1)}>Load more Google plants</button>}
                 </div>}
                 {profileGooglePlant&&<section aria-label="Google plant profile" style={{border:'1px solid var(--tm-border)',borderRadius:10,padding:12,marginTop:12}}>
                   <h3>{profileGooglePlant.name}</h3><p>{profileGooglePlant.address}</p>
