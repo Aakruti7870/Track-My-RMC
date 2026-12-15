@@ -86,7 +86,7 @@ BEGIN
             category := 'order'; event_name := 'New customer order';
             args := ARRAY[ref,plant_name,n->>'concrete_grade',n->>'total_quantity_m3','Order received - awaiting plant acceptance'];
         ELSIF TG_OP='UPDATE' AND old_status<>'DRAFT' AND current_status IN
-            ('CONFIRMED','REJECTED','CANCELLED','SCHEDULED','IN_PRODUCTION','DISPATCHED','DELIVERED') THEN
+            ('CONFIRMED','REJECTED','CANCELLED','SCHEDULED','IN_PRODUCTION','PRODUCED','DISPATCHED','IN_TRANSIT','DELIVERED','COMPLETED') THEN
             category := 'update'; event_name := 'Order '||current_status;
         END IF;
     WHEN 'plant_order_review_requests' THEN
