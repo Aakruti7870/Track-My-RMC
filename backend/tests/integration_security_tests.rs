@@ -1913,3 +1913,126 @@ async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
         StatusCode::FORBIDDEN
     );
 }
+
+#[sqlx::test]
+async fn manual_plant_invites_require_consent_and_count_confirmed_sends(db: PgPool) {
+    let router = trackmyrmc_backend::routes::build_app_router(state(db.clone()));
+    let (_, email, secret) = identity(
+        &db,
+        "central_admin",
+        true,
+        vec!["plant.view", "user.view", "support.manage"],
+    )
+    .await;
+    let login =
+        login_before_step_up(&router, "/api/admin/auth/verify-totp", &db, &email, &secret).await;
+    let token = login["token"].as_str().unwrap();
+    let (_, limited_email, limited_secret) =
+        identity(&db, "central_admin", true, vec!["plant.view", "user.view"]).await;
+    let limited = login_before_step_up(
+        &router,
+        "/api/admin/auth/verify-totp",
+        &db,
+        &limited_email,
+        &limited_secret,
+    )
+    .await;
+    let limited_token = limited["token"].as_str().unwrap();
+    let endpoint = "/api/control-center/plant-acquisition/invites";
+    let body = json!({"key":"place:ChIJ_manual_fixture","name":"Fixture RMC",
+        "phone":"+919000000010","consent_confirmed":true,"resume":false});
+    let mut no_consent = body.clone();
+    no_consent["consent_confirmed"] = json!(false);
+    assert_eq!(
+        request(&router, endpoint, Some(token), Some(no_consent))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(&router, endpoint, Some(limited_token), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&router, endpoint, Some(limited_token), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query(
+        "INSERT INTO whatsapp_marketing_opt_outs(phone_e164,source)
+         VALUES('+919000000010','whatsapp_stop')",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        request(&router, endpoint, Some(token), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("DELETE FROM whatsapp_marketing_opt_outs WHERE phone_e164='+919000000010'")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        request(&router, endpoint, Some(token), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&router, endpoint, Some(token), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let (_, report) = request(&router, endpoint, Some(token), None).await;
+    assert_eq!(report["totals"]["total"], 1);
+    assert_eq!(report["totals"]["confirmed"], 0);
+    assert_eq!(report["totals"]["prepared"], 1);
+    assert!(report["items"][0].get("phone").is_none());
+    let confirm = format!("{endpoint}/place:ChIJ_manual_fixture/confirm");
+    assert_eq!(
+        request(&router, &confirm, Some(limited_token), Some(json!({})))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&router, &confirm, Some(token), Some(json!({})))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&router, &confirm, Some(token), Some(json!({})))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let mut resume = body;
+    resume["resume"] = json!(true);
+    assert_eq!(
+        request(&router, endpoint, Some(token), Some(resume)).await.0,
+        StatusCode::CONFLICT
+    );
+    let (_, selected) = request(
+        &router,
+        &format!("{endpoint}?key=place%3AChIJ_manual_fixture"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(selected["items"][0]["status"], "confirmed");
+    assert_eq!(selected["totals"]["confirmed"], 1);
+    assert_eq!(selected["totals"]["prepared"], 0);
+    let campaigns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admin_marketing_campaign_drafts")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(campaigns, 0);
+}
