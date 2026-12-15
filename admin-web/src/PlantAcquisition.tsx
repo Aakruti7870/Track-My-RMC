@@ -49,7 +49,7 @@ export function PlantInvitationReport({revision}:{revision:number}) {
   </section>;
 }
 
-export function PlantInviteAction({place,onQueued,onMarketing}:{place:Place;onQueued:()=>void;onMarketing:()=>void}) {
+export function PlantInviteAction({place,onQueued,onMarketing,children}:{place:Place;onQueued:()=>void;onMarketing:()=>void;children?:React.ReactNode}) {
   const [open,setOpen]=useState(false);
   const [loading,setLoading]=useState(false);
   const [busy,setBusy]=useState(false);
@@ -91,7 +91,7 @@ export function PlantInviteAction({place,onQueued,onMarketing}:{place:Place;onQu
     }catch(e){setError(message(e));}finally{setBusy(false);}
   }
   return <div style={{minWidth:0}}>
-    <button type="button" style={{...action,width:'100%'}} disabled={busy} onClick={()=>setOpen(v=>!v)} aria-expanded={open}>Invite Plant</button>
+    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:8}}><button type="button" style={{...action,width:'100%'}} disabled={busy} onClick={()=>setOpen(v=>!v)} aria-expanded={open}>Invite Plant</button>{children}</div>
     {open&&<div style={{...panel,marginTop:8,display:'grid',gap:8}}>
       {loading&&<p role="status">Checking plant invitation…</p>}
       {existing?<p role="status">Invitation: <strong>{status(existing.status)}</strong>. Open the invitation report for history.</p>:!loading&&<form onSubmit={send} style={{display:'grid',gap:8}}>
