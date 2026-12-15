@@ -149,23 +149,52 @@ pub async fn search_places(
     State(state): State<AppState>,
     Query(query): Query<PlacesQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    search_places_inner(&state, query, 6).await
+    search_places_inner(&state, query, 6, None).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AcquisitionPlacesQuery {
+    q: String,
+    lat: Option<f64>,
+    lng: Option<f64>,
+    page_token: Option<String>,
 }
 
 pub async fn search_acquisition_places(
     State(state): State<AppState>,
     admin: WebAdmin,
-    Query(query): Query<PlacesQuery>,
+    Query(query): Query<AcquisitionPlacesQuery>,
 ) -> Result<Json<Value>, AppError> {
     admin.require("plant.view")?;
     admin.require("user.view")?;
-    search_places_inner(&state, query, 20).await
+    if query.page_token.as_ref().is_some_and(|token| {
+        token.is_empty() || token.len() > 4096 || token.chars().any(char::is_control)
+    }) {
+        return Err(AppError::BadRequest("Invalid Places page token".into()));
+    }
+    if !super::discovery::allow_google_search(admin.user_id) {
+        return Err(AppError::RateLimited(
+            "Google nearby search limit reached. Try again shortly.".into(),
+        ));
+    }
+    search_places_inner(
+        &state,
+        PlacesQuery {
+            q: query.q,
+            lat: query.lat,
+            lng: query.lng,
+        },
+        20,
+        query.page_token.as_deref(),
+    )
+    .await
 }
 
 async fn search_places_inner(
     state: &AppState,
     query: PlacesQuery,
     page_size: u32,
+    page_token: Option<&str>,
 ) -> Result<Json<Value>, AppError> {
     let q = bounded_text(&query.q, 3, 120, "Search query")?;
     let Some(key) = state.config.google_places_api_key.as_deref() else {
@@ -195,16 +224,22 @@ async fn search_places_inner(
         });
     }
 
+    if let Some(token) = page_token {
+        request_body["pageToken"] = json!(token);
+    }
+    let fields = if page_size == 20 {
+        "places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.businessStatus,nextPageToken"
+    } else {
+        "places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.businessStatus"
+    };
+
     let response = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|_| AppError::InternalError("Places client initialization failed".to_string()))?
         .post("https://places.googleapis.com/v1/places:searchText")
         .header("X-Goog-Api-Key", key)
-        .header(
-            "X-Goog-FieldMask",
-            "places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.businessStatus",
-        )
+        .header("X-Goog-FieldMask", fields)
         .json(&request_body)
         .send()
         .await
@@ -248,7 +283,11 @@ async fn search_places_inner(
         })
         .collect::<Vec<_>>();
 
-    Ok(Json(json!({"configured": true, "places": places})))
+    let mut result = json!({"configured": true, "places": places});
+    if page_size == 20 {
+        result["next_page_token"] = json!(payload["nextPageToken"].as_str());
+    }
+    Ok(Json(result))
 }
 
 pub async fn submit_onboarding(
