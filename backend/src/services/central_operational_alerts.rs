@@ -182,7 +182,10 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
             .await
             .is_err()
         {
-            tracing::warn!(category = category.key, "Central alert template not verified");
+            tracing::warn!(
+                category = category.key,
+                "Central alert template not verified"
+            );
             continue;
         }
         for _ in 0..3 {
