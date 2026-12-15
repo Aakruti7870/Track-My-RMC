@@ -1939,7 +1939,8 @@ async fn manual_plant_invites_require_consent_and_count_confirmed_sends(db: PgPo
     .await;
     let limited_token = limited["token"].as_str().unwrap();
     let endpoint = "/api/control-center/plant-acquisition/invites";
-    let body = json!({"key":"place:ChIJ_manual_fixture","name":"Fixture RMC",
+    let key = format!("place:{}", "A".repeat(256));
+    let body = json!({"key":key,"name":"Fixture RMC",
         "phone":"+919000000010","consent_confirmed":true,"resume":false});
     let mut no_consent = body.clone();
     no_consent["consent_confirmed"] = json!(false);
@@ -1974,10 +1975,12 @@ async fn manual_plant_invites_require_consent_and_count_confirmed_sends(db: PgPo
             .0,
         StatusCode::FORBIDDEN
     );
-    sqlx::query("DELETE FROM whatsapp_marketing_opt_outs WHERE phone_e164='+919000000010'")
-        .execute(&db)
-        .await
-        .unwrap();
+    sqlx::query(
+        "DELETE FROM whatsapp_marketing_opt_outs WHERE phone_e164='+919000000010'",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
     assert_eq!(
         request(&router, endpoint, Some(token), Some(body.clone()))
             .await
@@ -1995,7 +1998,7 @@ async fn manual_plant_invites_require_consent_and_count_confirmed_sends(db: PgPo
     assert_eq!(report["totals"]["confirmed"], 0);
     assert_eq!(report["totals"]["prepared"], 1);
     assert!(report["items"][0].get("phone").is_none());
-    let confirm = format!("{endpoint}/place:ChIJ_manual_fixture/confirm");
+    let confirm = format!("{endpoint}/{key}/confirm");
     assert_eq!(
         request(&router, &confirm, Some(limited_token), Some(json!({})))
             .await
@@ -2017,12 +2020,14 @@ async fn manual_plant_invites_require_consent_and_count_confirmed_sends(db: PgPo
     let mut resume = body;
     resume["resume"] = json!(true);
     assert_eq!(
-        request(&router, endpoint, Some(token), Some(resume)).await.0,
+        request(&router, endpoint, Some(token), Some(resume))
+            .await
+            .0,
         StatusCode::CONFLICT
     );
     let (_, selected) = request(
         &router,
-        &format!("{endpoint}?key=place%3AChIJ_manual_fixture"),
+        &format!("{endpoint}?key={key}"),
         Some(token),
         None,
     )
@@ -2035,4 +2040,13 @@ async fn manual_plant_invites_require_consent_and_count_confirmed_sends(db: PgPo
         .await
         .unwrap();
     assert_eq!(campaigns, 0);
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE resource_type='plant_invitation'
+         AND metadata->>'plant_key'=$1 AND char_length(resource_id)<=100",
+    )
+    .bind(&key)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(audit_count, 2);
 }
