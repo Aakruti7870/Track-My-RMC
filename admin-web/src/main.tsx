@@ -7,7 +7,7 @@ import { ChevronRight } from 'lucide-react';
 import { AuthenticatorQr } from './AuthenticatorQr';
 import { TrackIcon } from './TrackIcon';
 import { PlantVisibility } from './PlantVisibility';
-import { PlantInvitationReport, PlantInviteAction } from './PlantAcquisition';
+import { PlantInvitationReport, PlantInviteAction, QuickDriverRegistration } from './PlantAcquisition';
 import { WhatsAppChats } from './WhatsAppChats';
 import { MarketingVcfChannel, MarketingContactConsent } from './MarketingVcfChannel';
 import { AdminSecurity } from './AdminSecurity';
@@ -2116,6 +2116,38 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     <p style={{fontSize:13}}><strong>Owner:</strong> {masterDetail.plant.owner_name ? <>{masterDetail.plant.owner_name} · {masterDetail.plant.owner_email||'No email'} · {masterDetail.plant.owner_active?'Active':'Inactive'}</> : 'Unassigned Owner'}</p>
                     <p style={{fontSize:12}}><strong>Status:</strong> {masterDetail.plant.onboarding_approved?'Onboarding approved':'Onboarding approval not confirmed'} · {masterDetail.plant.active?'Active':'Inactive'}</p>
 
+                    <div style={{display:'grid',gap:8,margin:'12px 0'}}>
+                      <h4 style={{margin:0}}>Quick registration</h4>
+                    <h4 style={{margin:'15px 0 6px'}}>Staff roles ({masterDetail.staff.length} assigned)</h4>
+                    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:8}}>
+                      {masterDetail.staff.map(staff=><div key={staff.user_id} style={{border:'1px solid var(--tm-border)',padding:9,borderRadius:8}}>
+                        <strong style={{fontSize:13}}>{staff.role.replace(/_/g,' ')}</strong>
+                        <p style={{fontSize:12,margin:'5px 0'}}>{staff.name} · {staff.email||'No work email'}</p>
+                        <span style={{fontSize:12,color:'var(--tm-muted)'}}>{staff.employment_status}</span>
+                      </div>)}
+                    </div>
+                    {!masterDetail.staff.length&&<p>No staff assignments yet.</p>}
+                    <div style={{marginTop:12,padding:12,border:'1px solid var(--tm-border)',borderRadius:10}}>
+                      <h4 style={{margin:'0 0 8px'}}>Add Plant Staff</h4>
+                      {permissions.includes('plant_owners.manage')&&masterDetail.plant.active&&masterDetail.plant.onboarding_approved&&masterDetail.plant.owner_active?
+                        <form onSubmit={inviteSelectedStaff} style={{display:'grid',gap:9}}>
+                          <label>Staff role<select aria-label="Staff role" required value={staffForm.role} onChange={e=>setStaffForm(old=>({...old,role:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}>
+                            <option value="">Select available role</option>
+                            {STAFF_INVITE_ROLES.map(([role,label])=><option key={role} value={role} disabled={masterDetail.staff.some(s=>s.role===role)}>{label}{masterDetail.staff.some(s=>s.role===role)?' — assigned':''}</option>)}
+                          </select></label>
+                          <label>Staff full name<input required maxLength={120} value={staffForm.full_name} onChange={e=>setStaffForm(old=>({...old,full_name:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}/></label>
+                          <label>Staff work email<input type="email" required maxLength={254} value={staffForm.email} onChange={e=>setStaffForm(old=>({...old,email:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}/></label>
+                          <label>Staff registration reason<input required minLength={10} maxLength={500} value={staffForm.reason} onChange={e=>setStaffForm(old=>({...old,reason:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}/></label>
+                          <button type="submit" disabled={staffInviteBusy||ownerAssignmentBusy||plantRecordBusy||geocodeBusy} style={{...buttonStyle,marginTop:0}}>{staffInviteBusy?'Registering…':'Register Plant Staff'}</button>
+                          {staffInviteError&&<p role="alert">{staffInviteError}</p>}
+                          <p style={{fontSize:12,color:'var(--tm-muted)',margin:0}}>Reserved role is pending until the employee verifies their work email and completes existing MFA. Repeat for each available role.</p>
+                        </form>:<p style={{fontSize:12,color:'var(--tm-muted)'}}>An active approved plant, active owner and existing plant management permission are required.</p>}
+                    </div>
+
+                      {permissions.includes('plant_owners.manage')&&masterDetail.plant.active&&masterDetail.plant.onboarding_approved&&masterDetail.plant.owner_active&&<QuickDriverRegistration key={masterDetail.plant.id} plantId={masterDetail.plant.id}/>}
+                    </div>
+                    <details style={{marginTop:12,padding:12,border:'1px solid var(--tm-border)',borderRadius:10}}>
+                      <summary style={{cursor:'pointer',fontWeight:700}}>Plant profile, owner assignment, billing & advanced controls</summary>
                     {masterDetail.welcome_deliveries && <section aria-label="Owner welcome delivery">
                       <h4>Owner welcome delivery</h4>
                       {masterDetail.welcome_deliveries.length > 0 ? <ul>
@@ -2195,31 +2227,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     {permissions.includes('plant.view')&&permissions.includes('payment.view')&&<CommercialPayments key={masterDetail.plant.id} plantId={masterDetail.plant.id} canReconcile={permissions.includes('plant_owners.manage')}/>}
                     {user?.role==='central_admin'&&permissions.includes('automation.manage')&&permissions.includes('plant.view')&&<IndustrialIntegrations key={masterDetail.plant.id} plantId={masterDetail.plant.id} />}
                     {user?.role==='central_admin'&&permissions.includes('plant_owners.manage')&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<StaffWorkspaceConfiguration key={masterDetail.plant.id} plantId={masterDetail.plant.id} staff={masterDetail.staff} onStaffChanged={staff=>setMasterDetail(current=>current&&current.plant.id===masterDetail.plant.id?{...current,staff}:current)}/>}
-                    <h4 style={{margin:'15px 0 6px'}}>Staff roles ({masterDetail.staff.length} assigned)</h4>
-                    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:8}}>
-                      {masterDetail.staff.map(staff=><div key={staff.user_id} style={{border:'1px solid var(--tm-border)',padding:9,borderRadius:8}}>
-                        <strong style={{fontSize:13}}>{staff.role.replace(/_/g,' ')}</strong>
-                        <p style={{fontSize:12,margin:'5px 0'}}>{staff.name} · {staff.email||'No work email'}</p>
-                        <span style={{fontSize:12,color:'var(--tm-muted)'}}>{staff.employment_status}</span>
-                      </div>)}
-                    </div>
-                    {!masterDetail.staff.length&&<p>No staff assignments yet.</p>}
-                    <div style={{marginTop:12,padding:12,border:'1px solid var(--tm-border)',borderRadius:10}}>
-                      <h4 style={{margin:'0 0 8px'}}>Add Plant Staff</h4>
-                      {permissions.includes('plant_owners.manage')&&masterDetail.plant.active&&masterDetail.plant.onboarding_approved&&masterDetail.plant.owner_active?
-                        <form onSubmit={inviteSelectedStaff} style={{display:'grid',gap:9}}>
-                          <label>Staff role<select aria-label="Staff role" required value={staffForm.role} onChange={e=>setStaffForm(old=>({...old,role:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}>
-                            <option value="">Select available role</option>
-                            {STAFF_INVITE_ROLES.map(([role,label])=><option key={role} value={role} disabled={masterDetail.staff.some(s=>s.role===role)}>{label}{masterDetail.staff.some(s=>s.role===role)?' — assigned':''}</option>)}
-                          </select></label>
-                          <label>Staff full name<input required maxLength={120} value={staffForm.full_name} onChange={e=>setStaffForm(old=>({...old,full_name:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}/></label>
-                          <label>Staff work email<input type="email" required maxLength={254} value={staffForm.email} onChange={e=>setStaffForm(old=>({...old,email:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}/></label>
-                          <label>Staff registration reason<input required minLength={10} maxLength={500} value={staffForm.reason} onChange={e=>setStaffForm(old=>({...old,reason:e.target.value}))} style={inputStyle} disabled={staffInviteBusy}/></label>
-                          <button type="submit" disabled={staffInviteBusy||ownerAssignmentBusy||plantRecordBusy||geocodeBusy} style={{...buttonStyle,marginTop:0}}>{staffInviteBusy?'Registering…':'Register Plant Staff'}</button>
-                          {staffInviteError&&<p role="alert">{staffInviteError}</p>}
-                          <p style={{fontSize:12,color:'var(--tm-muted)',margin:0}}>Reserved role is pending until the employee verifies their work email and completes existing MFA. Repeat for each available role.</p>
-                        </form>:<p style={{fontSize:12,color:'var(--tm-muted)'}}>An active approved plant, active owner and existing plant management permission are required.</p>}
-                    </div>
+
+                    </details>
                     <button type="button" disabled={staffInviteBusy||ownerAssignmentBusy||plantRecordBusy} onClick={()=>setMasterDetail(null)} style={{...buttonStyle,background:'var(--tm-raised)',color:'var(--tm-text)'}}>Close plant record</button>
                   </section>}
 
