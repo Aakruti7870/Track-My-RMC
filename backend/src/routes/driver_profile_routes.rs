@@ -1,11 +1,12 @@
 //! Driver self-service identity and owner-managed onboarding; preserves trip/attendance routes.
 use crate::{
-    auth::{middleware::check_role, AuthUser},
+    auth::{control_center::WebAdmin, middleware::check_role, AuthUser},
     error::AppError,
     state::AppState,
 };
 use axum::{
     extract::{Path, State},
+    http::HeaderMap,
     response::IntoResponse,
     Json,
 };
@@ -235,6 +236,38 @@ pub async fn invite_driver(
         super::staff_module_permissions::Action::Create,
     )
     .await?;
+    register_driver(&state, plant, body, DriverInviteActor::Plant(&actor)).await
+}
+
+enum DriverInviteActor<'a> {
+    Plant(&'a AuthUser),
+    Central(&'a WebAdmin, &'a HeaderMap),
+}
+
+pub async fn admin_invite_driver(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
+    Path(plant): Path<Uuid>,
+    Json(body): Json<DriverInvitation>,
+) -> Result<Json<Value>, AppError> {
+    admin.require("plant.view")?;
+    admin.require("user.view")?;
+    admin.require("plant_owners.manage")?;
+    super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    register_driver(&state, plant, body, DriverInviteActor::Central(&admin, &headers)).await
+}
+
+async fn register_driver(
+    state: &AppState,
+    plant: Uuid,
+    body: DriverInvitation,
+    actor: DriverInviteActor<'_>,
+) -> Result<Json<Value>, AppError> {
+    let (actor_id, actor_role) = match &actor {
+        DriverInviteActor::Plant(actor) => (actor.user_id, actor.role.as_str()),
+        DriverInviteActor::Central(admin, _) => (admin.user_id, admin.role.as_str()),
+    };
     let phone = crate::security::phone::canonical_login_phone(&body.phone).ok_or_else(|| {
         AppError::BadRequest("Enter a valid driver phone with country code".into())
     })?;
@@ -283,8 +316,27 @@ pub async fn invite_driver(
             ));
         }
     }
-    if actor.role != "fleet_manager" {
-        super::plant_staff_manager::lock_authorization(&mut tx, &actor, plant, "drivers").await?;
+    match actor {
+        DriverInviteActor::Plant(actor) if actor.role != "fleet_manager" => {
+            super::plant_staff_manager::lock_authorization(&mut tx, actor, plant, "drivers").await?;
+        }
+        DriverInviteActor::Central(admin, headers) => {
+            super::control_center_routes::require_recent_step_up_using(&mut *tx, admin, headers)
+                .await?;
+            let eligible: Option<Uuid> = sqlx::query_scalar(
+                "SELECT p.id FROM rmc_plants p JOIN users u ON u.id=p.owner_id
+                 WHERE p.id=$1 AND p.is_active AND u.is_active AND u.role IN ('owner','plant_owner')
+                   AND EXISTS(SELECT 1 FROM plant_listing_requests l WHERE l.plant_id=p.id AND l.status='APPROVED')
+                 FOR SHARE OF p,u",
+            )
+            .bind(plant)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if eligible.is_none() {
+                return Err(AppError::Conflict("An active approved plant and active owner are required".into()));
+            }
+        }
+        DriverInviteActor::Plant(_) => {}
     }
     sqlx::query(
         "INSERT INTO driver_employment_profiles(plant_id,driver_id,is_active,employment_status) VALUES($1,$2,FALSE,'PENDING')
@@ -298,9 +350,9 @@ pub async fn invite_driver(
         .bind(driver)
         .execute(&mut *tx)
         .await?;
-    super::staff_lifecycle::revoke_in_tx(&mut tx, driver, actor.user_id).await?;
+    super::staff_lifecycle::revoke_in_tx(&mut tx, driver, actor_id).await?;
     sqlx::query("INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,'driver.invite','driver',$2,$3)")
-        .bind(actor.user_id).bind(driver).bind(json!({"plant_id":plant,"reason":body.reason,"actor_role":actor.role})).execute(&mut *tx).await?;
+        .bind(actor_id).bind(driver).bind(json!({"plant_id":plant,"reason":body.reason,"actor_role":actor_role})).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"success":true,"driver_id":driver,"status":"PENDING","message":"Driver must verify this phone using WhatsApp OTP before vehicle assignment."}),
