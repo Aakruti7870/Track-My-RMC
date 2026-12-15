@@ -62,7 +62,10 @@ fn valid_recipient(phone: &str) -> bool {
 }
 
 // Meta send payloads use digits, but the signed STOP handler stores +E.164.
-pub(crate) async fn recipient_opted_out(db: &sqlx::PgPool, recipient: &str) -> Result<bool, AppError> {
+pub(crate) async fn recipient_opted_out(
+    db: &sqlx::PgPool,
+    recipient: &str,
+) -> Result<bool, AppError> {
     let normalized = super::dispatch_whatsapp::normalize_recipient(recipient)?;
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs WHERE phone_e164=$1)",
