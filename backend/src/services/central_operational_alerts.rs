@@ -61,6 +61,17 @@ fn valid_recipient(phone: &str) -> bool {
     phone.len() == 12 && phone.starts_with("91") && phone.bytes().all(|b| b.is_ascii_digit())
 }
 
+// Meta send payloads use digits, but the signed STOP handler stores +E.164.
+pub(crate) async fn recipient_opted_out(db: &sqlx::PgPool, recipient: &str) -> Result<bool, AppError> {
+    let normalized = super::dispatch_whatsapp::normalize_recipient(recipient)?;
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs WHERE phone_e164=$1)",
+    )
+    .bind(normalized)
+    .fetch_one(db)
+    .await?)
+}
+
 fn valid_template(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 120
@@ -206,12 +217,7 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
             let attempts: i32 = row.get("attempts");
 
             // Conservatively honor any explicit STOP for the operator destination.
-            let stopped: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs WHERE phone_e164=$1)",
-            )
-            .bind(&recipient)
-            .fetch_one(&state.db)
-            .await?;
+            let stopped = recipient_opted_out(&state.db, &recipient).await?;
             if stopped {
                 sqlx::query(
                     "UPDATE central_operational_alerts
@@ -341,6 +347,23 @@ mod tests {
         assert!(valid_recipient("919000000000"));
         assert!(!valid_recipient("9000000000"));
         assert!(!valid_template("bad name"));
+    }
+
+    #[sqlx::test]
+    async fn digits_only_operator_matches_signed_stop_e164(db: sqlx::PgPool) {
+        assert!(!recipient_opted_out(&db, "919000000000").await.unwrap());
+        sqlx::query(
+            "INSERT INTO whatsapp_marketing_opt_outs(phone_e164,source)
+             VALUES('+919000000000','whatsapp_stop')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for phone in ["919000000000", "+919000000000", "9000000000"] {
+            assert!(recipient_opted_out(&db, phone).await.unwrap());
+        }
+        assert!(!recipient_opted_out(&db, "919000000001").await.unwrap());
+        assert!(recipient_opted_out(&db, "invalid").await.is_err());
     }
 
     #[sqlx::test]
