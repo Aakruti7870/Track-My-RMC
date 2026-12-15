@@ -50,7 +50,7 @@ const CATEGORIES: [Category; 4] = [
 ];
 
 fn enabled(key: &str) -> bool {
-    std::env::var(key).as_deref() == Ok("true")
+    std::env::var(key).ok().as_deref() == Some("true")
 }
 
 pub fn worker_enabled() -> bool {
@@ -58,9 +58,7 @@ pub fn worker_enabled() -> bool {
 }
 
 fn valid_recipient(phone: &str) -> bool {
-    phone.len() == 12
-        && phone.starts_with("91")
-        && phone.bytes().all(|b| b.is_ascii_digit())
+    phone.len() == 12 && phone.starts_with("91") && phone.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn valid_template(name: &str) -> bool {
@@ -180,11 +178,9 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
             continue;
         }
         // Utility approval is checked against the actual sender's WABA.
-        if super::whatsapp_service::require_approved_template(
-            state, &template, &locale, "UTILITY",
-        )
-        .await
-        .is_err()
+        if super::whatsapp_service::require_approved_template(state, &template, &locale, "UTILITY")
+            .await
+            .is_err()
         {
             tracing::warn!(category = category.key, "Central alert template not verified");
             continue;
@@ -282,6 +278,7 @@ pub async fn mark_provider_status(
     state: &AppState,
     provider_id: &str,
     status: &str,
+    callback: Option<&str>,
 ) -> Result<(), AppError> {
     if !super::whatsapp_service::valid_message_id(provider_id) {
         return Ok(());
@@ -293,18 +290,24 @@ pub async fn mark_provider_status(
         "failed" => "FAILED",
         _ => return Ok(()),
     };
+    let callback_id = callback
+        .and_then(|value| value.strip_prefix("central-operational/"))
+        .and_then(|value| Uuid::parse_str(value).ok());
     let changed: Option<Uuid> = sqlx::query_scalar(
         "UPDATE central_operational_alerts SET status=$2,updated_at=NOW(),
+           provider_id=COALESCE(provider_id,$1),
            last_error=CASE WHEN $2='FAILED' THEN 'provider_reported_failed' ELSE NULL END
-         WHERE provider_id=$1 AND (
-           ($2='SENT' AND status='ACCEPTED') OR
-           ($2='DELIVERED' AND status IN ('ACCEPTED','SENT')) OR
-           ($2='READ' AND status IN ('ACCEPTED','SENT','DELIVERED')) OR
-           ($2='FAILED' AND status IN ('ACCEPTED','SENT')))
+         WHERE (provider_id=$1 OR (id=$3 AND provider_id IS NULL AND status IN ('SENDING','UNCERTAIN')))
+           AND (
+           ($2='SENT' AND status IN ('SENDING','UNCERTAIN','ACCEPTED')) OR
+           ($2='DELIVERED' AND status IN ('SENDING','UNCERTAIN','ACCEPTED','SENT')) OR
+           ($2='READ' AND status IN ('SENDING','UNCERTAIN','ACCEPTED','SENT','DELIVERED')) OR
+           ($2='FAILED' AND status IN ('SENDING','UNCERTAIN','ACCEPTED','SENT')))
          RETURNING id",
     )
     .bind(provider_id)
     .bind(status)
+    .bind(callback_id)
     .fetch_optional(&state.db)
     .await?;
     if let Some(id) = changed.filter(|_| status == "FAILED") {
