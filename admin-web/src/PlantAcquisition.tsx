@@ -79,12 +79,16 @@ export function PlantInviteAction({place,onQueued,children}:{place:Place;onQueue
     event.preventDefault();
     const recipient=normalizedRecipient(phone);
     if(busy||loading||existing||!consent||!recipient)return;
+    // Reserve the tab in the click gesture; only navigate after the server records consent.
+    const tab=window.open('about:blank','_blank');
+    if(tab)tab.opener=null;
     setBusy(true);setError('');
     try{
       await apiClient.post(endpoint,{place_id:place.place_id,plant_label:place.name,phone:recipient,consent_confirmed:true});
       setExisting({place_id:place.place_id,plant_name:place.name,phone:recipient,status:'prepared',created_at:new Date().toISOString(),updated_at:new Date().toISOString()});
       onQueued();
-    }catch(e){setError(message(e));}finally{setBusy(false);}
+      if(tab&&!tab.closed)tab.location.replace(whatsappLink(recipient,place.name));
+    }catch(e){tab?.close();setError(message(e));}finally{setBusy(false);}
   }
   async function confirm() {
     if(busy||existing?.status!=='prepared')return;
@@ -110,7 +114,7 @@ export function PlantInviteAction({place,onQueued,children}:{place:Place;onQueue
         <label>Recipient WhatsApp number<input type="tel" required value={phone} onChange={e=>setPhone(e.target.value)} placeholder="+91… or 10-digit mobile" maxLength={16} style={field}/></label>
         <label><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)} required/> Recipient agreed to receive this invitation.</label>
         <details><summary>Preview invitation</summary><p style={{whiteSpace:'pre-wrap'}}>{invitationText(place.name)}</p></details>
-        <button type="submit" style={action} disabled={busy||!consent||!normalizedRecipient(phone)}>{busy?'Preparing…':'Prepare WhatsApp invitation'}</button>
+        <button type="submit" style={action} disabled={busy||!consent||!normalizedRecipient(phone)}>{busy?'Preparing…':'Continue to WhatsApp'}</button>
         <p style={{fontSize:12,margin:0}}>No Meta Cloud API send or template approval step. Choose WhatsApp Business on your device, then press Send. Return here to confirm the invitation.</p>
       </form>}
       {error&&<p role="alert">{error}</p>}
