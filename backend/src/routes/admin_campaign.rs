@@ -535,6 +535,199 @@ pub async fn cancel(
         json!({"success":true,"status":"CANCELLED","in_flight_may_complete":true}),
     ))
 }
+// One-place acquisition uses the same approved campaign worker, consent,
+// release gate and verified provider callbacks as existing CRM broadcasts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlantInvite {
+    pub place_id: String,
+    pub plant_label: String,
+    pub phone: String,
+    pub template: String,
+    pub image_media_id: Option<String>,
+    pub reason: String,
+}
+
+pub async fn invite_plant(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
+    Json(body): Json<PlantInvite>,
+) -> Result<Json<Value>, AppError> {
+    admin.require("plant.view")?;
+    admin.require("user.view")?;
+    admin.require("support.manage")?;
+    if !activation_enabled() {
+        return Err(AppError::Forbidden(
+            "Admin marketing broadcasts are not activated for this release".into(),
+        ));
+    }
+    let place = super::plant_onboarding::checked_place_id(&body.place_id)?;
+    let label = body.plant_label.trim();
+    if !(2..=160).contains(&label.chars().count()) || label.chars().any(char::is_control) {
+        return Err(AppError::BadRequest("Enter the confirmed plant name".into()));
+    }
+    let recipient = normalized(&body.phone)?;
+    let why = reason(&body.reason)?;
+    let template = body.template.trim();
+    if !(1..=120).contains(&template.len())
+        || !template
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(AppError::BadRequest("Invalid template identifier".into()));
+    }
+    let image_id = body.image_media_id.as_deref();
+    if image_id
+        .is_some_and(|id| id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(AppError::BadRequest("Invalid Meta image media ID".into()));
+    }
+    crate::routes::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    let (phone, waba, locale) = marketing_sender(&state)?;
+    let details = super::plant_onboarding::google_place_details(&state, place).await?;
+    if details["businessStatus"].as_str() == Some("CLOSED_PERMANENTLY") {
+        return Err(AppError::Conflict("This plant is permanently closed".into()));
+    }
+    approved_meta_template(&state, template, image_id).await?;
+    let mut tx = state.db.begin().await?;
+    crate::routes::control_center_routes::require_recent_step_up_using(&mut *tx, &admin, &headers)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 941))")
+        .bind(place)
+        .execute(&mut *tx)
+        .await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM plant_acquisition_invites WHERE place_id=$1)")
+            .bind(place)
+            .fetch_one(&mut *tx)
+            .await?;
+    if exists {
+        return Err(AppError::Conflict(
+            "An invitation already exists for this place. Review its delivery status.".into(),
+        ));
+    }
+    let contact: Option<Uuid> = sqlx::query_scalar(
+        "SELECT c.id FROM admin_marketing_contacts c
+         WHERE c.phone_e164=$1 AND c.consent_status='OPTED_IN'
+           AND c.consent_sender_phone_id=$2 AND c.consent_recorded_at IS NOT NULL
+           AND length(btrim(c.consent_evidence))>=12
+           AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o WHERE o.phone_e164=c.phone_e164)
+         FOR UPDATE OF c",
+    )
+    .bind(&recipient)
+    .bind(&phone)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let contact = contact.ok_or_else(|| {
+        AppError::Forbidden("Record independent consent for this recipient and sender in Marketing CRM first".into())
+    })?;
+    let segment: Uuid = sqlx::query_scalar(
+        "INSERT INTO admin_marketing_segments(name,created_by) VALUES($1,$2) RETURNING id",
+    )
+    .bind(format!("Plant invite {}", Uuid::new_v4()))
+    .bind(admin.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO admin_marketing_memberships(segment_id,contact_id) VALUES($1,$2)")
+        .bind(segment)
+        .bind(contact)
+        .execute(&mut *tx)
+        .await?;
+    let campaign: Uuid = sqlx::query_scalar(
+        "INSERT INTO admin_marketing_campaign_drafts
+         (segment_id,name,whatsapp_template,created_by,image_media_id,status,approved_by,
+          approved_at,approval_reason,sender_phone_id,sender_waba_id,sender_locale,launched_at)
+         VALUES($1,$2,$3,$4,$5,'SENDING',$4,NOW(),$6,$7,$8,$9,NOW()) RETURNING id",
+    )
+    .bind(segment)
+    .bind(format!("Plant invite: {}", label.chars().take(100).collect::<String>()))
+    .bind(template)
+    .bind(admin.user_id)
+    .bind(image_id)
+    .bind(why)
+    .bind(&phone)
+    .bind(&waba)
+    .bind(&locale)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO admin_marketing_deliveries(campaign_id,contact_id,operator_id) VALUES($1,$2,$3)",
+    )
+    .bind(campaign)
+    .bind(contact)
+    .bind(admin.user_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO plant_acquisition_invites(place_id,plant_label,campaign_id,created_by)
+         VALUES($1,$2,$3,$4)",
+    )
+    .bind(place)
+    .bind(label)
+    .bind(campaign)
+    .bind(admin.user_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+         VALUES($1,'marketing.plant_invite.queued','marketing_campaign',$2,$3)",
+    )
+    .bind(admin.user_id)
+    .bind(campaign.to_string())
+    .bind(json!({"place_id":place,"template":template,"reason":why,"queued":1}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"success":true,"campaign_id":campaign,"status":"pending"})))
+}
+
+#[derive(Deserialize)]
+pub struct PlantInviteFilter {
+    pub place_id: Option<String>,
+}
+
+pub async fn plant_invite_report(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    Query(filter): Query<PlantInviteFilter>,
+) -> Result<Json<Value>, AppError> {
+    admin.require("plant.view")?;
+    admin.require("user.view")?;
+    admin.require("support.manage")?;
+    if let Some(place) = filter.place_id.as_deref() {
+        super::plant_onboarding::checked_place_id(place)?;
+    }
+    let totals: Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object('total',COUNT(*),
+          'accepted',COUNT(*) FILTER (WHERE d.status IN ('accepted','sent','delivered','read')),
+          'delivered',COUNT(*) FILTER (WHERE d.status IN ('delivered','read')),
+          'read',COUNT(*) FILTER (WHERE d.status='read'),
+          'pending',COUNT(*) FILTER (WHERE d.status='pending'),
+          'uncertain',COUNT(*) FILTER (WHERE d.status='uncertain'),
+          'failed',COUNT(*) FILTER (WHERE d.status='failed'),
+          'cancelled',COUNT(*) FILTER (WHERE d.status='cancelled'))
+         FROM plant_acquisition_invites i
+         JOIN admin_marketing_deliveries d ON d.campaign_id=i.campaign_id",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let items: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('place_id',i.place_id,'plant_name',i.plant_label,
+          'campaign_id',i.campaign_id,'template',c.whatsapp_template,'status',d.status,
+          'created_at',i.created_at,'updated_at',d.updated_at)
+         FROM plant_acquisition_invites i
+         JOIN admin_marketing_campaign_drafts c ON c.id=i.campaign_id
+         JOIN admin_marketing_deliveries d ON d.campaign_id=i.campaign_id
+         WHERE ($1::text IS NULL OR i.place_id=$1)
+         ORDER BY i.created_at DESC LIMIT 100",
+    )
+    .bind(filter.place_id.as_deref())
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(json!({"totals":totals,"items":items})))
+}
+
 pub async fn mark_provider_status(
     state: &AppState,
     provider_id: &str,
