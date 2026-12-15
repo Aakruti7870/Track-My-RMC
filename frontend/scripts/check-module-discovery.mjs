@@ -61,7 +61,7 @@ for (const m of MODULE_CATALOG) {
 }
 
 const mustInclude = {
-  customer: ["new-order", "orders", "plants", "projects", "pour-planner", "receiving-guide", "cube-tests", "saved-sites", "compare-plants", "quotations", "documents", "free-tools"],
+  customer: ["new-order", "orders", "plants", "projects", "pour-planner", "receiving-guide", "cube-tests", "saved-sites", "compare-plants", "quotations", "documents", "free-tools", "civil-tools"],
   plant_owner: ["owner-orders", "owner-production-dispatch", "owner-billing", "owner-quotation-requests", "business-profile", "business-rates", "business-mixes", "business-inventory", "business-suppliers", "business-purchases", "business-fleet", "business-diesel", "business-staff", "business-attendance", "workforce", "payroll-closure"],
   driver: ["driver-trips", "driver-attendance", "driver-sos", "workforce", "shift-roster", "my-payslip"],
   admin: ["admin-orders", "admin-fleet", "admin-onboarding", "business-rates", "business-inventory", "business-staff"],
@@ -81,7 +81,7 @@ for (const role of requiredRoles) {
   assert.ok(entries.length >= mustInclude[role].length, `Empty role directory for ${role}`);
   console.log(`PASS: ${role} -> ${entries.length} declared, existing Expo routes`);
 }
-assert.equal(customerHomeModules().length, 8, "All eight customer Home-eligible modules remain available in the full directory.");
+assert.equal(customerHomeModules().length, 9, "All nine customer Home-eligible modules remain available in the full directory.");
 
 const customerHome = read("app/customer/index.tsx");
 const homeLinks = read("src/navigation/customerHome.ts");
@@ -92,12 +92,15 @@ assert.deepEqual([...layout.matchAll(/label: "([^"]+)"/g)].map(match => match[1]
   ["Home", "Orders", "Plan", "Supply", "Account"]);
 assert.match(layout, /hideCenterAction/);
 assert.match(customerHome, /homeShortcuts\.map/);
+assert.match(customerHome, /<CivilToolGrid home/);
+assert.match(read("app/customer/civil-tools.tsx"), /initialTool/);
+assert.equal((read("src/customer/CivilToolGrid.tsx").match(/key: "[a-z]+", label:/g) || []).length, 7);
 assert.match(homeLinks, /key: "new"[^\n]*route: "\/new-order"/);
 assert.match(homeLinks, /planningLinks\(\["saved-sites", "free-tools"\]\)/);
 assert.match(homeLinks, /label: "Concrete Pump"/);
 assert.match(homeLinks, /label: "Pour Planner"/);
 assert.match(customerHome, /router\.push\(enquiryRoute\("bulk"\)\)/);
-for (const key of ["projects", "saved-sites", "pour-planner", "free-tools", "compare-plants", "receiving-guide", "cube-tests"]) {
+for (const key of ["projects", "saved-sites", "pour-planner", "free-tools", "civil-tools", "compare-plants", "receiving-guide", "cube-tests"]) {
   assert.ok(plan.includes('"' + key + '"') && modulesForRole("customer").some(module => module.key === key && module.symbol),
     "Missing Plan route or vector: " + key);
 }
@@ -118,7 +121,7 @@ const moreKeysBlock = customerMore.match(/const CUSTOMER_MORE_KEYS = \[([\s\S]*?
 assert.ok(moreKeysBlock, "Customer More must declare an explicit settings shortlist.");
 const moreKeys = [...moreKeysBlock[1].matchAll(/"([a-z-]+)"/g)].map(match => match[1]);
 assert.deepEqual(moreKeys, [
-  "customer-support", "account-deletion",
+  "civil-tools", "customer-support", "account-deletion",
 ], "Account must keep support and deletion links.");
 const customerRoleModules = modulesForRole("customer");
 for (const key of moreKeys) {

@@ -606,7 +606,8 @@ try {
       console.log('PASS: real Expo Owner seven-slot directory, Manager appointment/revocation and five-action permission editor');
     }
     if (user.role === 'customer') {
-      await expect(page.getByTestId('role-module-directory').locator('[data-testid^="role-module-"]')).toHaveCount(2);
+      await expect(page.getByTestId('role-module-directory').locator('[data-testid^="role-module-"]')).toHaveCount(3);
+      await expect(page.getByTestId('role-module-civil-tools')).toBeVisible();
       await expect(page.getByTestId('role-module-notifications')).toHaveCount(0);
       await expect(page.getByText('All Customer Modules', { exact: true })).toHaveCount(0);
     }

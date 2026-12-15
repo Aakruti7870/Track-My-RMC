@@ -3,6 +3,7 @@ import { Keyboard, Platform, Pressable, StyleSheet, View, type TextStyle } from 
 import { useFocusEffect, useRouter } from "expo-router";
 import { VectorSymbol } from "@/src/components/VectorSymbol";
 
+import { CivilToolGrid } from "@/src/customer/CivilToolGrid";
 import { CustomerHomeHeader } from "@/src/components/customer/CustomerHomeHeader";
 import { HomeCarousel, type CarouselAction } from "@/src/components/HomeCarousel";
 import { IconTile } from "@/src/components/IconTile";
@@ -186,6 +187,7 @@ export default function CustomerHome() {
                 ))}
               </HomeCardRow>
             </View>
+            <CivilToolGrid home />
           </>
         } />
         {showBulk ? (
