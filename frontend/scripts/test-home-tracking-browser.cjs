@@ -218,6 +218,14 @@ fs.mkdirSync('tracking-previews',{recursive:true});
    await page.getByTestId('civil-all-tools').click();
    await page.getByTestId('civil-directory-steel').click();
    await page.getByTestId('civil-selected-tool').filter({hasText:'Steel / bar weight'}).waitFor();
+   await page.waitForURL(url => url.searchParams.get('tool') === 'steel');
+   // Navigate within the existing tab navigator, not a full reload.
+   await page.getByTestId('civil-tools-back').click();
+   await page.getByTestId('civil-home-tiles').click();
+   await page.getByTestId('civil-selected-tool').filter({hasText:'Tiles'}).waitFor();
+   await page.getByTestId('civil-tools-back').click();
+   await page.getByTestId('civil-home-view-all').click();
+   await page.getByTestId('civil-directory-steel').waitFor();
  }
  if(width===320){
    mode='demo';
