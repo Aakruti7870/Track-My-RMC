@@ -2017,4 +2017,22 @@ async fn plant_acquisition_report_counts_unique_places_and_enforces_permissions(
     assert_eq!(selected["items"].as_array().unwrap().len(), 1);
     assert_eq!(selected["items"][0]["status"], "delivered");
     assert_eq!(selected["totals"]["total"], 3);
+
+    // Generated single-plant segments must not consume the CRM channel limit.
+    sqlx::query("INSERT INTO admin_marketing_segments(name,created_by) VALUES('Sales',$1)")
+        .bind(admin)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (status, marketing) = request(
+        &router,
+        "/api/control-center/marketing/overview",
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let segments = marketing["segments"].as_array().unwrap();
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0]["name"], "Sales");
 }
