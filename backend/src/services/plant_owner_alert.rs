@@ -36,6 +36,29 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         return Ok(0);
     }
 
+    let stopped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs WHERE phone_e164=$1)",
+    )
+    .bind(WhatsAppService::normalize_phone(
+        recipient.as_deref().expect("configuration checked"),
+    ))
+    .fetch_one(&state.db)
+    .await?;
+    if stopped {
+        return Ok(0);
+    }
+    if super::whatsapp_service::require_approved_template(
+        state,
+        template.as_deref().expect("configuration checked"),
+        &std::env::var("PLANT_OWNER_ALERT_TEMPLATE_LOCALE").unwrap_or_else(|_| "en_US".into()),
+        "UTILITY",
+    )
+    .await
+    .is_err()
+    {
+        return Ok(0);
+    }
+
     sqlx::query(
         "UPDATE plant_owner_registration_requests
          SET alert_status='UNCERTAIN',alert_error='provider_outcome_unknown',
