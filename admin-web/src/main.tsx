@@ -2018,7 +2018,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     return <article key={item.place_id} style={{border:'1px solid var(--tm-border)',borderRadius:12,padding:12,background:'var(--tm-raised)'}}>
                       <div style={{display:'flex',alignItems:'center',gap:10}}><TrackIcon name="plants" size={24}/><div><strong>{item.name}</strong><p style={{fontSize:12,margin:'4px 0'}}>{item.address}</p></div></div>
                       <p style={{fontSize:12,color:'var(--tm-muted)'}}>Google Maps listing · TrackMyRMC registration and verification checked on selection</p>
-                      {permissions.includes('support.manage')?<PlantInviteAction place={item} onQueued={()=>setInviteRevision(v=>v+1)} onMarketing={()=>navigateAdmin('marketing')}>{actions}</PlantInviteAction>:<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:8}}>{actions}</div>}
+                      {permissions.includes('support.manage')?<PlantInviteAction place={item} onQueued={()=>setInviteRevision(v=>v+1)}>{actions}</PlantInviteAction>:<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:8}}>{actions}</div>}
                     </article>;
                   })}
                 </div>}
