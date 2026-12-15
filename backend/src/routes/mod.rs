@@ -306,6 +306,10 @@ pub fn build_app_router(state: AppState) -> Router {
             get(admin_campaign::plant_invite_report).post(admin_campaign::invite_plant),
         )
         .route(
+            "/api/control-center/plant-acquisition/invites/:place_id/confirm",
+            post(admin_campaign::confirm_plant_invite),
+        )
+        .route(
             "/api/control-center/marketing/segments",
             post(admin_governance::create_segment),
         )
