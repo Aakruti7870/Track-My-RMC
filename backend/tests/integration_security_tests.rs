@@ -1948,91 +1948,66 @@ async fn plant_acquisition_report_counts_unique_places_and_enforces_permissions(
     let (status, empty) = request(&router, endpoint, Some(token), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(empty["totals"]["total"], 0);
-    for (place, delivery_status) in [
-        ("ChIJ_acquisition_one", "pending"),
-        ("ChIJ_acquisition_two", "delivered"),
-        ("ChIJ_acquisition_three", "failed"),
-    ] {
-        let segment: Uuid = sqlx::query_scalar(
-            "INSERT INTO admin_marketing_segments(name,created_by) VALUES($1,$2) RETURNING id",
-        )
-        .bind(place)
-        .bind(admin)
-        .fetch_one(&db)
-        .await
-        .unwrap();
-        let contact: Uuid = sqlx::query_scalar(
-            "INSERT INTO admin_marketing_contacts(phone_e164)
-             VALUES('+919000000010') ON CONFLICT(phone_e164) DO UPDATE
-             SET updated_at=NOW() RETURNING id",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
-        let campaign: Uuid = sqlx::query_scalar(
-            "INSERT INTO admin_marketing_campaign_drafts(segment_id,name,whatsapp_template,created_by)
-             VALUES($1,'Fixture invite','fixture_template',$2) RETURNING id",
-        )
-        .bind(segment)
-        .bind(admin)
-        .fetch_one(&db)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO admin_marketing_deliveries(campaign_id,contact_id,status)
-             VALUES($1,$2,$3)",
-        )
-        .bind(campaign)
-        .bind(contact)
-        .bind(delivery_status)
-        .execute(&db)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO plant_acquisition_invites(place_id,plant_label,campaign_id,created_by)
-             VALUES($1,$2,$3,$4)",
-        )
-        .bind(place)
-        .bind(place)
-        .bind(campaign)
-        .bind(admin)
-        .execute(&db)
-        .await
-        .unwrap();
-    }
-    let (status, report) = request(&router, endpoint, Some(token), None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(report["totals"]["total"], 3);
-    assert_eq!(report["totals"]["accepted"], 1);
-    assert_eq!(report["totals"]["delivered"], 1);
-    assert_eq!(report["totals"]["pending"], 1);
-    assert_eq!(report["totals"]["failed"], 1);
+    let body = json!({"place_id":"ChIJ_acquisition_one","plant_label":"Fixture RMC",
+        "phone":"+919000000010","consent_confirmed":true});
+    let mut no_consent = body.clone();
+    no_consent["consent_confirmed"] = json!(false);
+    assert_eq!(
+        request(&router, endpoint, Some(token), Some(no_consent))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(&router, endpoint, Some(limited_token), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&router, endpoint, Some(token), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&router, endpoint, Some(token), Some(body))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let (_, report) = request(&router, endpoint, Some(token), None).await;
+    assert_eq!(report["totals"]["total"], 1);
+    assert_eq!(report["totals"]["confirmed"], 0);
+    assert_eq!(report["totals"]["prepared"], 1);
+    assert!(report["items"][0]["phone"].is_null());
+    let confirm = format!("{endpoint}/ChIJ_acquisition_one/confirm");
+    assert_eq!(
+        request(&router, &confirm, Some(token), Some(json!({})))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&router, &confirm, Some(token), Some(json!({})))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
     let (_, selected) = request(
         &router,
-        &format!("{endpoint}?place_id=ChIJ_acquisition_two"),
+        &format!("{endpoint}?place_id=ChIJ_acquisition_one"),
         Some(token),
         None,
     )
     .await;
-    assert_eq!(selected["items"].as_array().unwrap().len(), 1);
-    assert_eq!(selected["items"][0]["status"], "delivered");
-    assert_eq!(selected["totals"]["total"], 3);
-
-    // Generated single-plant segments must not consume the CRM channel limit.
-    sqlx::query("INSERT INTO admin_marketing_segments(name,created_by) VALUES('Sales',$1)")
-        .bind(admin)
-        .execute(&db)
+    assert_eq!(selected["items"][0]["status"], "confirmed");
+    assert_eq!(selected["totals"]["confirmed"], 1);
+    assert_eq!(selected["totals"]["prepared"], 0);
+    let campaigns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admin_marketing_campaign_drafts")
+        .fetch_one(&db)
         .await
         .unwrap();
-    let (status, marketing) = request(
-        &router,
-        "/api/control-center/marketing/overview",
-        Some(token),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let segments = marketing["segments"].as_array().unwrap();
-    assert_eq!(segments.len(), 1);
-    assert_eq!(segments[0]["name"], "Sales");
+    assert_eq!(campaigns, 0);
+    let _ = admin;
 }
