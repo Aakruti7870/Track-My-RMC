@@ -3,7 +3,7 @@ import ReactDOM from 'react-dom/client';
 import './admin-theme.css';
 import trackMyRmcMark from './trackmyrmc-mark.svg?no-inline';
 import orderStages from '../../frontend/src/domain/order-status-colors.json';
-import { ChevronRight, MapPin, LocateFixed, Headset, Factory } from 'lucide-react';
+import { MapPin, LocateFixed, Headset, ChevronDown } from 'lucide-react';
 import { AuthenticatorQr } from './AuthenticatorQr';
 import { TrackIcon } from './TrackIcon';
 import { PlantVisibility } from './PlantVisibility';
@@ -116,7 +116,7 @@ const WELCOME_DELIVERY_FAILURE: Record<string, string> = {
   delivery_error: 'Delivery error',
 };
 type AdminNotice = { id: string; event: string; title: string; body: string; read: boolean; created_at: string };
-type GooglePlace = { place_id: string; name: string; address: string; business_status?: string; city?: string|null; state?: string|null; pincode?: string|null };
+type GooglePlace = { place_id: string; name: string; address: string; lat?:number; lng?:number; distance_km?:number; business_status?: string; city?: string|null; state?: string|null; pincode?: string|null };
 const STAFF_INVITE_ROLES = [['dispatcher','Dispatcher'],['supervisor','Supervisor'],['operator','Plant Operator'],['quality_engineer','Quality Engineer'],['accountant','Accountant'],['store_manager','Store Manager'],['fleet_manager','Fleet Manager']] as const;
 const emptyOnboard = {owner_name:'',email:'',mobile:'',city:'',state:'',pincode:'',reason:'',welcome_whatsapp:false};
 type AuthorityAccount = {
@@ -196,8 +196,21 @@ function plantEnquiryDetails(value: unknown): string {
 const SCREENS = ['dashboard','overview','plants','visibility','approvals','marketing','automation','governance','chats','reviewer','admin-access','unowned','assign-owner','diagnostics','capabilities','sessions','settings','account'] as const;
 type AdminScreen = typeof SCREENS[number];
 function currentScreen(): AdminScreen {
-  const value = window.location.hash.replace(/^#\/admin\//,'');
+  const value = window.location.hash.replace(/^#\/admin\//,'').split('/')[0];
   return value==='assign-owner'?'unowned':SCREENS.find(item=>item===value)||'dashboard';
+}
+type PlantWorkspace = 'onboarding'|'payments'|'invitation-report';
+function currentPlantWorkspace(): PlantWorkspace {
+  const part=window.location.hash.replace(/^#\/admin\//,'').split('/')[1];
+  return currentScreen()==='plants'&&(part==='payments'||part==='invitation-report')?part:'onboarding';
+}
+type MainTab='dashboard'|'onboarding'|'payments'|'crm'|'settings';
+function mainTab(screen:AdminScreen,plantWorkspace:PlantWorkspace):MainTab {
+  if(screen==='plants')return plantWorkspace==='payments'?'payments':plantWorkspace==='invitation-report'?'crm':'onboarding';
+  if(screen==='visibility'||screen==='unowned'||screen==='assign-owner')return 'onboarding';
+  if(screen==='marketing'||screen==='chats')return 'crm';
+  if(screen==='dashboard'||screen==='overview'||screen==='approvals')return 'dashboard';
+  return 'settings';
 }
 const ADMIN_MENU = [
   {page:'dashboard',label:'Dashboard',caption:'Operations overview',icon:'admin-dashboard',permissions:[]},
@@ -253,11 +266,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [sessionCheck, setSessionCheck] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const workspaceHeading = useRef<HTMLHeadingElement>(null);
-  const currentNavItem = useRef<HTMLButtonElement>(null);
   const [adminScreen,setAdminScreen]=useState<AdminScreen>(currentScreen);
   const [moduleQuery,setModuleQuery]=useState('');
-  const [expandedGroup,setExpandedGroup]=useState<string|null>(null);
-  const [mobileMenuOpen,setMobileMenuOpen]=useState(false);
   const [appearance,setAppearance]=useState<'dark'|'light'|'system'>(()=>{
     try { const saved = localStorage.getItem('tmrmc-admin-appearance'); if (saved==='dark'||saved==='light'||saved==='system') return saved; } catch { /* Preference storage is optional. */ }
     return 'dark';
@@ -270,19 +280,18 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [chatStats,setChatStats]=useState<{unread:number;conversations:number;incoming_today:number}|null>(null);
   const [chatUnread,setChatUnread]=useState(0);
   function navigateAdmin(page:AdminScreen) {
-    setMobileMenuOpen(false);
     setModuleQuery('');
     setShowAdminNotices(false);
     setFieldLocationOpen(false);
-    if(page==='plants'){setPlantWorkspace('onboarding');setPaymentPlantId(null);}
-    if (currentScreen() === page) { setAdminScreen(page); return; }
+    setPlantWorkspace('onboarding');setPaymentPlantId(null);
+    if (window.location.hash === '#/admin/'+page) { setAdminScreen(page); return; }
     // This click already resets the workspace controls. A second hashchange
     // reset can discard search input entered immediately after navigation.
     window.history.pushState(null,'','#/admin/'+page);
     setAdminScreen(page);
   }
   useEffect(()=>{
-    const update=()=>{setAdminScreen(currentScreen());setPlantWorkspace('onboarding');setPaymentPlantId(null);setMobileMenuOpen(false);setModuleQuery('');setShowAdminNotices(false);};
+    const update=()=>{setAdminScreen(currentScreen());setPlantWorkspace(currentPlantWorkspace());setPaymentPlantId(null);setModuleQuery('');setShowAdminNotices(false);setFieldLocationOpen(false);};
     window.addEventListener('hashchange',update);
     return ()=>window.removeEventListener('hashchange',update);
   },[]);
@@ -323,20 +332,30 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [masterError,setMasterError]=useState('');
   const [masterDetail,setMasterDetail]=useState<PlantMasterDetail | null>(null);
   const [masterDetailError,setMasterDetailError]=useState('');
+  const [plantDetailIntent,setPlantDetailIntent]=useState<'onboard'|'profile'>('onboard');
   const [mapLink,setMapLink]=useState('');
   const [mapFeedback,setMapFeedback]=useState('');
   const [selectedGooglePlant,setSelectedGooglePlant]=useState<GooglePlace|null>(null);
   const [profileGooglePlant,setProfileGooglePlant]=useState<GooglePlace|null>(null);
   const [paymentPlantId,setPaymentPlantId]=useState<string|null>(null);
-  const [plantWorkspace,setPlantWorkspace]=useState<'onboarding'|'payments'|'invitation-report'>('onboarding');
-  function openPlantWorkspace(next:'onboarding'|'payments'|'invitation-report',plantId:string|null=null){
-    navigateAdmin('plants');setPlantWorkspace(next);setPaymentPlantId(plantId);
+  const [plantWorkspace,setPlantWorkspace]=useState<PlantWorkspace>(currentPlantWorkspace);
+  function openPlantWorkspace(next:PlantWorkspace,plantId:string|null=null){
+    if(next==='onboarding'){navigateAdmin('plants');return;}
+    setModuleQuery('');setShowAdminNotices(false);setFieldLocationOpen(false);
+    const hash='#/admin/plants/'+next;
+    if(window.location.hash!==hash)window.history.pushState(null,'',hash);
+    setAdminScreen('plants');setPlantWorkspace(next);setPaymentPlantId(plantId);
   }
   const [fieldArea,setFieldArea]=useState('');
   const [fieldLocation,setFieldLocation]=useState<{lat:number;lng:number;label:string}|null>(null);
   const [fieldLocationOpen,setFieldLocationOpen]=useState(false);
   const [fieldLocationBusy,setFieldLocationBusy]=useState(false);
   const [fieldLocationError,setFieldLocationError]=useState('');
+  const autoLocationChecked=useRef(false);
+  const locationRequest=useRef(0);
+  const directoryRequest=useRef(0);
+  const placesRequest=useRef(0);
+  const locationSelected=useRef(false);
   const [onboardForm,setOnboardForm]=useState(emptyOnboard);
   const [onboardBusy,setOnboardBusy]=useState(false);
   const [onboardError,setOnboardError]=useState('');
@@ -603,6 +622,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     if(!permissions.includes('plant.view')||!permissions.includes('user.view')){
       setMasterError('Plant and user directory permissions are required.');return;
     }
+    const request=++directoryRequest.current;
     setShowPlantMaster(true);setMasterLoading(true);setMasterError('');
     setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setOnboardError('');
     setMasterDetail(null);setMasterDetailError('');setMasterItems([]);
@@ -610,11 +630,12 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       const response=await apiClient.get('/api/control-center/plants/master',{params:{
         q:query,city:resetFilters?'':masterCity,state:resetFilters?'':masterState,status:resetFilters?'all':masterStatus,owner:resetFilters?'all':masterOwner,limit:20,offset,...(location?{lat:location.lat,lng:location.lng}:{})
       }});
+      if(request!==directoryRequest.current)return;
       setMasterItems(response.data?.items||[]);
       setMasterTotal(Number(response.data?.total||0));
       setMasterOffset(offset);
-    }catch(e){setMasterError(errorMessage(e));}
-    finally{setMasterLoading(false);}
+    }catch(e){if(request===directoryRequest.current)setMasterError(errorMessage(e));}
+    finally{if(request===directoryRequest.current)setMasterLoading(false);}
   }
 
   async function retryOwnerWelcome(plant:string, delivery:NonNullable<PlantMasterDetail['welcome_deliveries']>[number]) {
@@ -630,7 +651,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     finally { setPlantRecordBusy(false); }
   }
 
-  async function openPlantMaster(id:string) {
+  async function openPlantMaster(id:string,intent:'onboard'|'profile'='onboard') {
+    setPlantDetailIntent(intent);
     setPlantRecordBusy(true);setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);
     setStaffForm({full_name:'',email:'',role:'',reason:''});setStaffInviteError('');
     setMasterDetail(null);setMasterDetailError('');
@@ -647,15 +669,24 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     event?.preventDefault();
     if(query.trim().length<3||query.trim().length>120){setPlacesError('Enter a plant name or area of 3–120 characters.');return;}
     setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setMasterDetail(null);setOnboardError('');
+    const request=++placesRequest.current;
     setProfileGooglePlant(null);setPlacesLoading(true);setPlacesError('');setGooglePlaces([]);
     try{
       const term=query.trim();
       const q=event&&!/\b(rmc|concrete|batching)\b/i.test(term)?('ready mix concrete plant '+term).slice(0,120):term;
       const response=await apiClient.get('/api/control-center/plant-acquisition/places',{params:{q,...(location?{lat:location.lat,lng:location.lng}:{})}});
       if(response.data?.configured===false)throw new Error('Google Places is not configured on this backend.');
-      setGooglePlaces(response.data?.places||[]);
-    }catch(e){setPlacesError(errorMessage(e));}
-    finally{setPlacesLoading(false);}
+      if(request!==placesRequest.current)return;
+      const entries:GooglePlace[]=response.data?.places||[];
+      const withDistance=entries.map(item=>{
+        if(!location||typeof item.lat!=='number'||typeof item.lng!=='number')return item;
+        const rad=Math.PI/180;
+        const a=Math.sin((item.lat-location.lat)*rad/2)**2+Math.cos(location.lat*rad)*Math.cos(item.lat*rad)*Math.sin((item.lng-location.lng)*rad/2)**2;
+        return {...item,distance_km:6371*2*Math.asin(Math.sqrt(Math.min(1,Math.max(0,a))))};
+      }).filter(item=>!location||(typeof item.distance_km==='number'&&item.distance_km<=50));
+      setGooglePlaces(withDistance.sort((a,b)=>(a.distance_km??Infinity)-(b.distance_km??Infinity)));
+    }catch(e){if(request===placesRequest.current)setPlacesError(errorMessage(e));}
+    finally{if(request===placesRequest.current)setPlacesLoading(false);}
   }
 
 
@@ -666,28 +697,31 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     await loadPlantMaster(0,term,true);
     if(term.length>=3||fieldLocation)await searchGooglePlaces(undefined,q);
   }
-  async function applyFieldLocation(location:{lat:number;lng:number;label:string}) {
+  async function applyFieldLocation(location:{lat:number;lng:number;label:string},navigate=true) {
+    locationSelected.current=true;
     setFieldLocation(location);setFieldLocationOpen(false);setFieldLocationError('');
     const term=location.label==='Current location'?'':location.label;
     setMasterSearch('');setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');
-    navigateAdmin('plants');
+    if(navigate)navigateAdmin('plants');
     await loadPlantMaster(0,'',true,location);
     const q=('ready mix concrete plant '+term).trim().slice(0,120);setPlacesQuery(q);
     await searchGooglePlaces(undefined,q,location);
   }
   async function chooseFieldArea(event:React.FormEvent<HTMLFormElement>) {
     event.preventDefault();if(fieldLocationBusy||!fieldArea.trim())return;
+    const request=++locationRequest.current;
     setFieldLocationBusy(true);setFieldLocationError('');
     try{const {data}=await apiClient.get('/api/maps/geocode',{params:{address:fieldArea.trim()+', India'}});
       if(typeof data.lat!=='number'||typeof data.lng!=='number'||!Number.isFinite(data.lat)||!Number.isFinite(data.lng)||Math.abs(data.lat)>90||Math.abs(data.lng)>180)throw new Error('No usable location returned.');
-      await applyFieldLocation({lat:data.lat,lng:data.lng,label:fieldArea.trim()});
-    }catch(e){setFieldLocationError(errorMessage(e));}finally{setFieldLocationBusy(false);}
+      if(request===locationRequest.current)await applyFieldLocation({lat:data.lat,lng:data.lng,label:fieldArea.trim()});
+    }catch(e){if(request===locationRequest.current)setFieldLocationError(errorMessage(e));}finally{if(request===locationRequest.current)setFieldLocationBusy(false);}
   }
-  function chooseCurrentLocation(){
+  function chooseCurrentLocation(navigate=true){
     if(fieldLocationBusy)return;
     if(!navigator.geolocation){setFieldLocationError('Location unavailable. Enter a city instead.');return;}
+    const request=++locationRequest.current;
     setFieldLocationBusy(true);setFieldLocationError('');
-    navigator.geolocation.getCurrentPosition(position=>{void applyFieldLocation({lat:position.coords.latitude,lng:position.coords.longitude,label:'Current location'}).finally(()=>setFieldLocationBusy(false));},()=>{setFieldLocationBusy(false);setFieldLocationError('Location unavailable or permission denied. Enter a city instead.');},{timeout:12000,maximumAge:60000});
+    navigator.geolocation.getCurrentPosition(position=>{if(request!==locationRequest.current)return;void applyFieldLocation({lat:position.coords.latitude,lng:position.coords.longitude,label:'Current location'},navigate).finally(()=>{if(request===locationRequest.current)setFieldLocationBusy(false);});},()=>{if(request!==locationRequest.current)return;setFieldLocationBusy(false);setFieldLocationError('Location unavailable or permission denied. Enter a city instead.');},{timeout:12000,maximumAge:60000});
   }
 
   async function locateRegisteredPlace(placeId:string, candidate?:GooglePlace, intent:'onboard'|'profile'='onboard') {
@@ -700,7 +734,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       const response=await apiClient.get('/api/control-center/plants/master',{params:{q:placeId,limit:50,offset:0}});
       const matches:PlantMasterItem[]=(response.data?.items||[]).filter((item:PlantMasterItem)=>item.google_place_id===placeId);
       setMasterItems(matches);setMasterTotal(matches.length);
-      if(matches.length===1){await openPlantMaster(matches[0].id);setMapFeedback('Exact registered Google Place ID matched. Review the selected plant below.');}
+      if(matches.length===1){await openPlantMaster(matches[0].id,intent);setMapFeedback('Exact registered Google Place ID matched. Review the selected plant below.');}
       else if(matches.length>1)setMapFeedback('Multiple registered records have this Place ID. Review duplicates before making changes.');
       else if(candidate&&intent==='profile'){
         setProfileGooglePlant(candidate);setMapFeedback('Google listing only. Register the plant to manage its TrackMyRMC profile.');
@@ -1556,12 +1590,16 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const visibleMenu=ADMIN_MENU.filter(item=>item.permissions.every(permission=>permissions.includes(permission)));
   const centralStep = CENTRAL_STEP[stage];
   const activeWorkspace = visibleMenu.find(item=>item.page===adminScreen);
+  const canOnboard=permissions.includes('plant.view')&&permissions.includes('user.view');
+  const canPay=canOnboard&&permissions.includes('payment.view');
+  const canCrm=permissions.includes('support.manage');
+  const activeTab=mainTab(adminScreen,plantWorkspace);
   useEffect(()=>{
-    if (stage==='authenticated' && user?.role==='central_admin' && !activeWorkspace) {
+    if (stage==='authenticated' && user?.role==='central_admin' && (!activeWorkspace||(adminScreen==='plants'&&plantWorkspace==='payments'&&!canPay)||(adminScreen==='plants'&&plantWorkspace==='invitation-report'&&!canCrm))) {
       window.history.replaceState(null,'','#/admin/dashboard');
-      setAdminScreen('dashboard');
+      setAdminScreen('dashboard');setPlantWorkspace('onboarding');
     }
-  }, [activeWorkspace, stage, user?.role]);
+  }, [activeWorkspace, stage, user?.role,adminScreen,plantWorkspace,canPay,canCrm]);
   const isDark=appearance==='dark'||(appearance==='system'&&systemDark);
   const isCentral = stage === 'authenticated' && user?.role === 'central_admin';
   const normalizedQuery=moduleQuery.trim().toLowerCase();
@@ -1572,17 +1610,40 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
         [group.label,item.label,item.caption,MODULE_KEYWORDS[item.page]||''].join(' ').toLowerCase().includes(word)))),
   })).filter(group=>group.items.length>0);
   useEffect(()=>{
-    const group=MENU_GROUPS.find(item=>item.pages.includes(adminScreen));
-    setExpandedGroup(group&&group.pages.length>1?group.label:null);
-  },[adminScreen]);
+    if(!isCentral||!canOnboard||activeTab!=='onboarding'||autoLocationChecked.current)return;
+    autoLocationChecked.current=true;
+    if(!navigator.geolocation||!navigator.permissions||locationSelected.current)return;
+    // Auto-read only an already granted foreground permission; otherwise ask
+    // through the visible location picker. Do not prompt on every navigation.
+    let active=true;
+    void navigator.permissions.query({name:'geolocation'}).then(result=>{
+      if(active&&result.state==='granted'&&!locationSelected.current)chooseCurrentLocation(false);
+    }).catch(()=>{});
+    return()=>{active=false;};
+  },[isCentral,canOnboard,activeTab]);
+  function goTab(tab:MainTab){
+    if(tab==='dashboard')navigateAdmin('dashboard');
+    else if(tab==='onboarding'&&canOnboard)openPlantWorkspace('onboarding');
+    else if(tab==='payments'&&canPay)openPlantWorkspace('payments');
+    else if(tab==='crm'&&canCrm)navigateAdmin('marketing');
+    else if(tab==='settings')navigateAdmin('settings');
+  }
+  const bottomTabs:ReadonlyArray<{key:MainTab;label:string;icon:React.ComponentProps<typeof TrackIcon>['name'];enabled:boolean}>=[
+    {key:'dashboard',label:'Dashboard',icon:'admin-dashboard',enabled:true},
+    {key:'onboarding',label:'Onboarding',icon:'nearby-rmc-plants',enabled:canOnboard},
+    {key:'payments',label:'Plan & Payment',icon:'payment',enabled:canPay},
+    {key:'crm',label:'CRM',icon:'marketing-crm',enabled:canCrm},
+    {key:'settings',label:'Setting',icon:'settings',enabled:true},
+  ];
+  const workspaceTitle=adminScreen==='plants'?(plantWorkspace==='payments'?'Plan & Payment':plantWorkspace==='invitation-report'?'Invitation Report':'Onboarding'):activeWorkspace?.label||'Dashboard';
   // Read-only initialization; existing mutation authorization is unchanged.
   useEffect(()=>{
     if(!isCentral||!activeWorkspace)return;
-    if(adminScreen==='plants'&&!showPlantMaster)void loadPlantMaster();
+    if(adminScreen==='plants'&&plantWorkspace==='onboarding'&&!showPlantMaster)void loadPlantMaster();
     if(adminScreen==='marketing'&&!showMarketing)void loadMarketing();
     if(adminScreen==='automation'&&!showNativeAutomation)void loadNativeAutomation();
     if(adminScreen==='governance'&&!showAuthorityAccounts)void loadAuthorityAccounts();
-  },[isCentral,activeWorkspace?.page]);
+  },[isCentral,activeWorkspace?.page,plantWorkspace]);
   const inputStyle: React.CSSProperties = {
     width: '100%', boxSizing: 'border-box', padding: '12px 14px', marginTop: 7,
     borderRadius: 9, border: '1px solid var(--tm-control-outline)', background: 'var(--tm-panel)', color: 'var(--tm-text)',
@@ -1855,74 +1916,31 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
 
         {stage === 'authenticated' && user && (
           <div className={'tm-workspace '+(isCentral?'tm-workspace-central':'tm-workspace-authority')}>
-            {isCentral&&<aside className="tm-sidebar" aria-label="Super Admin sidebar">
-              <div className="tm-sidebar-brand">
-                <img src={trackMyRmcMark} alt="TrackMyRMC official logo" className="tm-brand-logo"/>
-                <span>TrackMyRMC</span>
-              </div>
-              <button type="button" className="tm-mobile-menu-toggle" aria-controls="admin-section-navigation"
-                aria-expanded={mobileMenuOpen} onClick={()=>setMobileMenuOpen(value=>!value)}>
-                <span>{mobileMenuOpen?'Close menu':'Open menu'}</span>
-                <span className="tm-mobile-current">{activeWorkspace?.label || 'Dashboard'}</span>
-                <ChevronRight size={16} aria-hidden="true"/>
-              </button>
-              <nav id="admin-section-navigation" className={mobileMenuOpen?'tm-mobile-menu-open':''} aria-label="Control Center sections">
-                <div className="tm-nav-search">
-                  <label htmlFor="admin-module-search">Find a workspace</label>
-                  <input id="admin-module-search" type="search" className="tm-module-search" placeholder="Search modules" value={moduleQuery} onChange={event=>setModuleQuery(event.target.value)}/>
-                  {moduleQuery&&<button type="button" className="tm-nav-clear" onClick={()=>setModuleQuery('')}>Clear search</button>}
-                </div>
-                {menuGroups.map(group=>{
-                  const expanded=!!normalizedQuery||expandedGroup===group.label;
-                  const active=group.items.some(item=>item.page===adminScreen);
-                  return <div className={'tm-sidebar-group '+(group.grouped?'tm-nav-group':'')} key={group.label} data-group={group.label}>
-                    {group.grouped&&<button type="button" className={'tm-nav-group-toggle '+(active?'has-current':'')}
-                      aria-expanded={expanded} onClick={()=>setExpandedGroup(expandedGroup===group.label?null:group.label)}>
-                      <span>{group.label}</span><ChevronRight size={15} aria-hidden="true"/>
-                    </button>}
-                    <div className="tm-nav-items" hidden={group.grouped&&!expanded}>
-                      {group.items.map(item=><button key={item.page} type="button" ref={adminScreen===item.page?currentNavItem:undefined}
-                        className={'tm-sidebar-link '+(adminScreen===item.page?'is-current':'')}
-                        aria-current={adminScreen===item.page?'page':undefined}
-                        onClick={()=>navigateAdmin(item.page)}>
-                        <TrackIcon name={item.icon} size={18}/>
-                        <span>{item.label}</span>{item.page==='chats'&&chatUnread>0&&<em className="tm-unread">{chatUnread}</em>}
-                      </button>)}
-                    </div>
-                  </div>;
-                })}
-                {!menuGroups.length&&<p className="tm-nav-empty" role="status">No matching workspaces.</p>}
-              </nav>
-              <button type="button" className="tm-sidebar-logout" disabled={busy} onClick={()=>void logout()}>
-                <TrackIcon name="logout" size={17} /> Sign out
-              </button>
-            </aside>}
             <div className={'tm-workspace-content tm-view-'+adminScreen}>
-            {isCentral && <header className="tm-workspace-heading">
-              <div>
-                {permissions.includes('plant.view')&&permissions.includes('user.view')&&<button type="button" className="tm-workspace-button tm-clean-location" aria-expanded={fieldLocationOpen} onClick={()=>setFieldLocationOpen(value=>!value)}><MapPin size={16}/>{fieldLocation?.label||'Select location'}</button>}
-                <h1 id="portal-title">Command Center</h1>
-                <h2 tabIndex={-1} ref={workspaceHeading}>{activeWorkspace?.label || 'Dashboard'}</h2>
-                <p className="tm-workspace-caption">{adminScreen==='dashboard'?'Manage plants, approvals and communication from one place.':activeWorkspace?.caption}</p>
+            {isCentral&&<header className="tm-app-header">
+              <div className="tm-app-topbar">
+                {canOnboard?<button type="button" className="tm-app-location" aria-label="Select location" aria-expanded={fieldLocationOpen} onClick={()=>setFieldLocationOpen(value=>!value)}><ChevronDown size={17}/><span aria-hidden="true">🇮🇳</span><span>{fieldLocation?.label||'Select location'}</span></button>:<span>TrackMyRMC</span>}
+                <div className="tm-app-header-actions">
+                  <button type="button" aria-label="Review admin notifications" aria-expanded={showAdminNotices} onClick={()=>setShowAdminNotices(value=>!value)}><TrackIcon name="notifications" size={23}/>{adminUnread>0&&<span className="tm-app-unread">{adminUnread}</span>}</button>
+                  <button type="button" aria-label={isDark?'Switch to light theme':'Switch to dark theme'} onClick={()=>setAppearance(isDark?'light':'dark')}><TrackIcon name={isDark?'theme-light':'theme-dark'} size={23}/></button>
+                  {permissions.includes('support.view')&&<button type="button" aria-label="Customer support requests" onClick={()=>{navigateAdmin('approvals');void loadWorkspace('support');}}><Headset size={23}/></button>}
+                </div>
               </div>
-              <div className="tm-workspace-actions">
-                <button type="button" onClick={()=>setShowAdminNotices(value=>!value)}
-                  className="tm-workspace-button" aria-expanded={showAdminNotices}
-                  aria-label="Review admin notifications" aria-description={adminUnread>0?`${adminUnread} unread`:undefined}>
-                  <TrackIcon name="notifications" size={17} /> <span>Notifications</span> {adminUnread>0&&<span className="tm-unread">{adminUnread}</span>}
-                </button>
-                <button type="button" className="tm-workspace-button" aria-label={isDark?'Switch to light theme':'Switch to dark theme'} onClick={()=>setAppearance(isDark?'light':'dark')}><TrackIcon name={isDark?'theme-light':'theme-dark'} size={19}/></button>
-                {permissions.includes('support.view')&&<button type="button" className="tm-workspace-button" aria-label="Customer support requests" onClick={()=>{navigateAdmin('approvals');void loadWorkspace('support');}}><Headset size={19}/></button>}
-              </div>
+              <div className="tm-app-title"><img src={trackMyRmcMark} alt="TrackMyRMC official logo"/><div><h1 id="portal-title">TrackMyRMC Admin</h1><h2 tabIndex={-1} ref={workspaceHeading}>{workspaceTitle}</h2></div></div>
             </header>}
             {isCentral&&fieldLocationOpen&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<section className="tm-clean-panel" aria-label="Search location">
-              <button type="button" disabled={fieldLocationBusy} onClick={chooseCurrentLocation}><LocateFixed size={17}/> Use current location</button>
+              <button type="button" disabled={fieldLocationBusy} onClick={()=>chooseCurrentLocation()}><LocateFixed size={17}/> Use current location</button>
               <form className="tm-clean-search" onSubmit={chooseFieldArea}><label>City or area<input value={fieldArea} maxLength={90} onChange={e=>setFieldArea(e.target.value)} required placeholder="City, district or PIN code"/></label><button type="submit" disabled={fieldLocationBusy}>Search location</button></form>
-              <button type="button" disabled={fieldLocationBusy} onClick={()=>{setFieldLocation(null);setFieldLocationOpen(false);setGooglePlaces([]);setMasterSearch('');setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');navigateAdmin('plants');void loadPlantMaster(0,'',true,null);}}>Clear location</button>
+              <button type="button" disabled={fieldLocationBusy} onClick={()=>{locationRequest.current++;placesRequest.current++;setPlacesLoading(false);locationSelected.current=true;setFieldLocation(null);setFieldLocationOpen(false);setGooglePlaces([]);setMasterSearch('');setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');navigateAdmin('plants');void loadPlantMaster(0,'',true,null);}}>Clear location</button>
               <small>Location biases Google results and shows registered plants within 50 km, sorted by distance.</small>
               {fieldLocationError&&<p role="alert">{fieldLocationError}</p>}
             </section>}
-            {isCentral&&adminScreen==='plants'&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<nav className="tm-clean-card-actions" aria-label="Plant workspace sections"><button type="button" aria-current={plantWorkspace==='onboarding'?'page':undefined} onClick={()=>openPlantWorkspace('onboarding')}>Onboarding</button>{permissions.includes('payment.view')&&<button type="button" aria-current={plantWorkspace==='payments'?'page':undefined} onClick={()=>openPlantWorkspace('payments')}>Plans &amp; Payments</button>}{permissions.includes('support.manage')&&<button type="button" aria-current={plantWorkspace==='invitation-report'?'page':undefined} onClick={()=>openPlantWorkspace('invitation-report')}>Invitation Report</button>}</nav>}
+            {isCentral&&activeTab==='onboarding'&&adminScreen!=='plants'&&<button type="button" className="tm-app-back" onClick={()=>openPlantWorkspace('onboarding')}>← Back to Onboarding</button>}
+            {isCentral&&activeTab==='dashboard'&&adminScreen!=='dashboard'&&<button type="button" className="tm-app-back" onClick={()=>navigateAdmin('dashboard')}>← Dashboard</button>}
+            {isCentral&&activeTab==='crm'&&adminScreen!=='marketing'&&<button type="button" className="tm-app-back" onClick={()=>navigateAdmin('marketing')}>← CRM</button>}
+            {isCentral&&activeTab==='settings'&&adminScreen!=='settings'&&<button type="button" className="tm-app-back" onClick={()=>navigateAdmin('settings')}>← Setting</button>}
+            {isCentral&&adminScreen==='marketing'&&canCrm&&<section aria-label="CRM quick access" className="tm-app-module-section"><h3>Communication &amp; updates</h3><div className="tm-app-module-grid"><button type="button" className="tm-app-module" onClick={()=>navigateAdmin('chats')}><TrackIcon name="whatsapp-chats" size={27}/><span>WhatsApp Chats</span>{chatUnread>0&&<small>{chatUnread} unread</small>}</button>{canOnboard&&<button type="button" className="tm-app-module" onClick={()=>openPlantWorkspace('invitation-report')}><TrackIcon name="plant-reports" size={27}/><span>Invitation Report</span></button>}</div></section>}
+
             {isCentral&&adminScreen==='plants'&&plantWorkspace==='payments'&&permissions.includes('plant.view')&&permissions.includes('user.view')&&permissions.includes('payment.view')&&<><PlantPaymentsWorkspace key={paymentPlantId||'directory'} initialPlantId={paymentPlantId} canReconcile={permissions.includes('plant_owners.manage')}/>{permissions.includes('plant_owners.manage')&&<details className="tm-clean-panel"><summary>Commercial plan catalog</summary><CommercialCatalog/></details>}</>}
             {isCentral&&adminScreen==='plants'&&plantWorkspace==='invitation-report'&&permissions.includes('plant.view')&&permissions.includes('user.view')&&permissions.includes('support.manage')&&<PersistentInvitationReport/>}
             {isCentral && error && <div className="tm-feedback tm-feedback-error" role="alert">{error}</div>}
@@ -1988,12 +2006,12 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
             {isCentral && adminScreen==='dashboard' && (
               <div className="tm-dashboard" aria-label="Dashboard overview">
                 <section className="tm-dashboard-section" aria-label="Operational summary">
-                  <div className="tm-dashboard-section-heading"><div><h3>Operational summary</h3><p>Current platform activity. Use the menu to open a workspace directly.</p></div></div>
+                  <div className="tm-dashboard-section-heading"><div><h3>Operational summary</h3><p>Current platform activity and approvals.</p></div></div>
                   {adminOverviewError&&permissions.includes('system.view')&&<div role="alert" className="tm-feedback tm-feedback-error">{adminOverviewError}</div>}
-                  <div className="tm-clean-shortcuts" aria-label="Quick admin actions">
-                    {permissions.includes('plant.view')&&permissions.includes('user.view')&&<><button type="button" onClick={()=>openPlantWorkspace('onboarding')}><TrackIcon name="plants" size={24}/>Onboard Plant</button>{permissions.includes('payment.view')&&<button type="button" onClick={()=>openPlantWorkspace('payments')}><TrackIcon name="payment" size={24}/>Plans &amp; Payments</button>}{permissions.includes('support.manage')&&<button type="button" onClick={()=>openPlantWorkspace('invitation-report')}><TrackIcon name="plant-reports" size={24}/>Invitation Report</button>}</>}
-                    {permissions.includes('system.view')&&<button type="button" onClick={()=>navigateAdmin('automation')}><TrackIcon name="automation" size={24}/>Automation Centre</button>}
-                    {permissions.includes('support.manage')&&<button type="button" onClick={()=>navigateAdmin('chats')}><TrackIcon name="whatsapp-chats" size={24}/>WhatsApp</button>}
+                  <h3>Quick Access</h3>
+                  <div className="tm-app-module-grid" aria-label="Quick admin actions">
+                    {visibleMenu.filter(item=>item.page==='approvals'||item.page==='overview').map(item=><button type="button" key={item.page} className="tm-app-module" onClick={()=>navigateAdmin(item.page)}><TrackIcon name={item.icon} size={30}/><span>{item.page==='approvals'?'Onboarding & approvals':item.label}</span><small>{item.caption}</small></button>)}
+                    {permissions.includes('support.view')&&<button type="button" className="tm-app-module" onClick={()=>{navigateAdmin('approvals');void loadWorkspace('support');}}><TrackIcon name="support-cases" size={30}/><span>Support requests</span></button>}
                   </div>
                   <div className="tm-kpi-row" aria-label="Dashboard live KPI tiles">
                     <div className="tm-kpi-card"><small>Unread notifications</small><strong>{adminNoticeError?'Unavailable':adminUnread}</strong></div>
@@ -2036,14 +2054,17 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
             {user.role === 'central_admin' && adminScreen==='plants' && plantWorkspace==='onboarding' && permissions.includes('plant.view') && permissions.includes('user.view') && (
               <section id="plant-master" aria-label="Central Admin Plant Master" style={{marginTop:18,padding:14,border:'1px solid var(--tm-border)',borderRadius:12}}>
                 <div style={{display:'flex',alignItems:'center',gap:10}}>
-                  <TrackIcon name="plants" size={24} />
+                  <TrackIcon name="nearby-rmc-plants" size={28} />
                   <div>
-                    <h2 style={{margin:0,fontSize:19}}>Find, invite or onboard a plant</h2>
-                    <p style={{fontSize:12,color:'var(--tm-muted)',margin:'4px 0 0'}}>Search by city, plant name or Google Maps link. Register the owner and staff from the selected plant.</p>
+                    <h2 style={{margin:0,fontSize:19}}>Nearby RMC Plants</h2>
+                    <p style={{fontSize:12,color:'var(--tm-muted)',margin:'4px 0 0'}}>Search by location, plant name or Google Maps link. Invite and register plant accounts.</p>
                   </div>
                 </div>
 
                   <section aria-label="Plant discovery" style={{borderTop:'1px solid var(--tm-border)',marginTop:18,paddingTop:14}}>
+                    {fieldLocationBusy&&<p role="status">Finding plants near you…</p>}
+                    {!fieldLocation&&<p className="tm-app-location-hint">Select a location above to find nearby plants, or search by name below.</p>}
+                    {fieldLocationError&&!fieldLocationOpen&&<p role="status">{fieldLocationError}</p>}
                     <h3 style={{fontSize:16,margin:'0 0 4px'}}>Find plants by city or name</h3>
                     <p style={{fontSize:12,color:'var(--tm-muted)'}}>Search registered plants and Google listings together.</p>
                     <form onSubmit={searchAllPlants} style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'end'}}>
@@ -2065,17 +2086,17 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 </form>
                 {permissions.includes('plant_owners.manage')&&<button type="button" disabled={masterLoading||placesLoading||ownerAssignmentBusy||onboardBusy||staffInviteBusy||plantRecordBusy||geocodeBusy}
                   onClick={()=>beginManualPlant()} style={{...buttonStyle,marginTop:8,background:'var(--tm-raised)',color:'var(--tm-text)',border:'1px solid var(--tm-border)'}}>Plant not on Google Maps? Add by address</button>}
-                {googlePlaces.length>0&&!selectedGooglePlant&&!masterDetail&&<div style={{display:'grid',gap:8,marginTop:12}}>
-                  <strong>Choose the matching Google Maps plant</strong>
+                {googlePlaces.length>0&&!selectedGooglePlant&&!masterDetail&&!profileGooglePlant&&<div className="tm-app-plant-list">
+                  <div className="tm-app-section-label"><strong>Nearby Google Maps plants</strong><small>Google Maps</small></div>
                   {googlePlaces.filter(item=>!masterItems.some(registered=>registered.google_place_id===item.place_id)).map(item=>{
                     const actionDisabled=masterLoading||placesLoading||onboardBusy||staffInviteBusy||plantRecordBusy;
                     const actions=<>
                       {permissions.includes('plant_owners.manage')&&<button type="button" disabled={actionDisabled} style={{...buttonStyle,marginTop:0,minHeight:44}} onClick={()=>void locateRegisteredPlace(item.place_id,item)}>Onboard Plant</button>}
                       <button type="button" disabled={actionDisabled} style={{...buttonStyle,marginTop:0,minHeight:44,background:'var(--tm-raised)',color:'var(--tm-text)',border:'1px solid var(--tm-border)'}} onClick={()=>void locateRegisteredPlace(item.place_id,item,'profile')}>Plant Profile</button>
                     </>;
-                    return <article key={item.place_id} style={{border:'1px solid var(--tm-border)',borderRadius:12,padding:12,background:'var(--tm-raised)'}}>
-                      <div className="tm-clean-plant-heading"><Factory size={24}/><div><strong>{item.name}</strong><p>{item.address}</p></div></div>
-                      <p style={{fontSize:12,color:'var(--tm-muted)'}}>Google Maps listing · TrackMyRMC registration and verification checked on selection</p>
+                    return <article key={item.place_id} className="tm-app-plant">
+                      <div className="tm-clean-plant-heading"><span className="tm-app-plant-icon"><TrackIcon name="nearby-rmc-plants" size={30}/></span><div><strong>{item.name}</strong><p>{item.address}</p></div></div>
+                      <div className="tm-app-plant-meta">{typeof item.distance_km==='number'&&<span>{item.distance_km.toFixed(1)} km away</span>}<span className="tm-app-status">Google listing · Verification not confirmed</span></div>
                       {permissions.includes('support.manage')?<ManualPlantInvite plant={{key:'place:'+item.place_id,name:item.name}}>{actions}</ManualPlantInvite>:<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:8}}>{actions}</div>}
                     </article>;
                   })}
@@ -2117,7 +2138,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   </form>:<p>Plant onboarding permission required.</p>}
                   <p style={{fontSize:12,color:'var(--tm-muted)'}}>Add Plant Staff becomes available on this same card after successful registration.</p>
                 </section>}
-                <h3 style={{marginTop:16}}>Registered plants</h3>
+                <h3 style={{marginTop:16}}>Registered TrackMyRMC plants</h3>
                 <details className="tm-clean-panel"><summary>Advanced registered plant filters</summary>
                 <button type="button" disabled={masterLoading||ownerAssignmentBusy||onboardBusy||staffInviteBusy||plantRecordBusy||geocodeBusy} onClick={()=>void loadPlantMaster()} style={{...buttonStyle,marginTop:12}}>
                   Refresh registered plants
@@ -2151,14 +2172,14 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     <button type="button" onClick={()=>void loadPlantMaster(masterOffset)}>Retry Plant Master</button></div>}
                   {!masterLoading&&!masterError&&<>
                     <p style={{fontSize:12,color:'var(--tm-muted)'}}>{masterTotal} matching registered plants · Showing {masterItems.length} on this page</p>
-                    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,235px),1fr))',gap:9}}>
-                      {masterItems.map(item=><article key={item.id} style={{border:'1px solid var(--tm-border)',background:'var(--tm-raised)',borderRadius:9,padding:12}}>
-                        <strong>{item.name}</strong>
-                        <p style={{fontSize:12,color:'var(--tm-muted)',margin:'6px 0'}}>{item.code} · {item.city}, {item.state}{typeof item.distance_km==='number'?' · '+item.distance_km.toFixed(1)+' km':''}</p>
+                    <div className="tm-app-plant-list">
+                      {masterItems.map(item=><article key={item.id} className="tm-app-plant">
+                        <div className="tm-clean-plant-heading"><span className="tm-app-plant-icon"><TrackIcon name="nearby-rmc-plants" size={30}/></span><div><strong>{item.name}</strong><p>{item.address||[item.city,item.state].filter(Boolean).join(', ')}</p></div></div>
+                        <div className="tm-app-plant-meta">{typeof item.distance_km==='number'&&<span>{item.distance_km.toFixed(1)} km away</span>}<span className="tm-app-status">{!item.active?'Inactive':item.onboarding_approved?'Onboarding approved':'Approval pending'}</span></div>
                         {!!item.grades?.length&&<p style={{fontSize:12}}>Grades: {item.grades.join(', ')}</p>}
-                        <p style={{fontSize:12,margin:'6px 0'}}>{item.onboarding_approved?'Onboarding approved':item.active?'Approval not confirmed':'Inactive'} · {item.staff_count} active staff</p>
+                        <p style={{fontSize:12,margin:'6px 0'}}>{item.staff_count} active staff</p>
                         <p style={{fontSize:12,color:'var(--tm-muted)',margin:'6px 0'}}>Owner: {item.owner_name ? <>{item.owner_name} · {item.owner_email||'No email'} · {item.owner_active?'Active':'Inactive'}</> : 'Unassigned Owner'}</p>
-                        {permissions.includes('support.manage')?<ManualPlantInvite plant={{key:item.google_place_id?'place:'+item.google_place_id:'plant:'+item.id,name:item.name}}><button type="button" aria-label="Open plant record" disabled={plantRecordBusy||onboardBusy||staffInviteBusy||ownerAssignmentBusy} onClick={()=>void openPlantMaster(item.id)}>Plant Profile &amp; Login Access</button></ManualPlantInvite>:<button type="button" aria-label="Open plant record" disabled={plantRecordBusy||onboardBusy||staffInviteBusy||ownerAssignmentBusy} onClick={()=>void openPlantMaster(item.id)}>Plant Profile &amp; Login Access</button>}
+                        {(()=>{const actions=<>{permissions.includes('plant_owners.manage')&&<button type="button" disabled={plantRecordBusy||onboardBusy||staffInviteBusy||ownerAssignmentBusy} onClick={()=>void openPlantMaster(item.id,'onboard')}>Onboard Plant</button>}<button type="button" aria-label="Open plant record" disabled={plantRecordBusy||onboardBusy||staffInviteBusy||ownerAssignmentBusy} onClick={()=>void openPlantMaster(item.id,'profile')}>Plant Profile</button></>;return canCrm?<ManualPlantInvite plant={{key:item.google_place_id?'place:'+item.google_place_id:'plant:'+item.id,name:item.name}}>{actions}</ManualPlantInvite>:<div className="tm-clean-card-actions">{actions}</div>;})()}
                       </article>)}
                     </div>
                     {!masterItems.length&&<p>No matching registered plants. Search Google Maps above.</p>}
@@ -2175,7 +2196,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     <p style={{fontSize:13}}><strong>Owner:</strong> {masterDetail.plant.owner_name ? <>{masterDetail.plant.owner_name} · {masterDetail.plant.owner_email||'No email'} · {masterDetail.plant.owner_active?'Active':'Inactive'}</> : 'Unassigned Owner'}</p>
                     <p style={{fontSize:12}}><strong>Status:</strong> {masterDetail.plant.onboarding_approved?'Onboarding approved':'Onboarding approval not confirmed'} · {masterDetail.plant.active?'Active':'Inactive'}</p>
 
-                    <div style={{display:'grid',gap:8,margin:'12px 0'}}>
+                    {plantDetailIntent==='onboard'&&<div style={{display:'grid',gap:8,margin:'12px 0'}}>
                       <h4 style={{margin:0}}>Quick registration</h4>
                     <h4 style={{margin:'15px 0 6px'}}>Staff roles ({masterDetail.staff.length} assigned)</h4>
                     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:8}}>
@@ -2204,9 +2225,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     </div>
 
 
-                    </div>
-                    {permissions.includes('plant_owners.manage')&&masterDetail.plant.active&&masterDetail.plant.onboarding_approved&&masterDetail.plant.owner_active&&<QuickDriverRegistration key={masterDetail.plant.id} plantId={masterDetail.plant.id}/>}
-                    <details style={{marginTop:12,padding:12,border:'1px solid var(--tm-border)',borderRadius:10}}>
+                    </div>}
+                    {plantDetailIntent==='onboard'&&permissions.includes('plant_owners.manage')&&masterDetail.plant.active&&masterDetail.plant.onboarding_approved&&masterDetail.plant.owner_active&&<QuickDriverRegistration key={masterDetail.plant.id} plantId={masterDetail.plant.id}/>}
+                    <details key={plantDetailIntent} open={plantDetailIntent==='profile'?true:undefined} style={{marginTop:12,padding:12,border:'1px solid var(--tm-border)',borderRadius:10}}>
                       <summary style={{cursor:'pointer',fontWeight:700}}>Plant profile, owner assignment, billing & advanced controls</summary>
                     {masterDetail.welcome_deliveries && <section aria-label="Owner welcome delivery">
                       <h4>Owner welcome delivery</h4>
@@ -2292,6 +2313,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     <button type="button" disabled={staffInviteBusy||ownerAssignmentBusy||plantRecordBusy} onClick={()=>setMasterDetail(null)} style={{...buttonStyle,background:'var(--tm-raised)',color:'var(--tm-text)'}}>Close plant record</button>
                   </section>}
 
+                <div className="tm-app-module-grid" aria-label="Plant management tools">{visibleMenu.filter(item=>item.page==='visibility'||item.page==='unowned').map(item=><button className="tm-app-module" key={item.page} type="button" onClick={()=>navigateAdmin(item.page)}><TrackIcon name={item.icon} size={24}/><span>{item.label}</span></button>)}</div>
                 {permissions.includes('plant_owners.manage')&&<details style={{marginTop:16,border:'1px solid var(--tm-border)',borderRadius:10,padding:12}}><summary style={{fontWeight:700,cursor:'pointer'}}>Advanced bulk onboarding</summary>
                 {user?.role==='central_admin' && permissions.includes('plant_owners.manage') &&
                   permissions.includes('plant.view') && permissions.includes('user.view') && <BulkOnboarding />}
@@ -2791,6 +2813,13 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   onClick={()=>setAppearance(mode)}>{mode==='dark'?'Dark':mode==='light'?'Light':'System'}</button>)}
               </div>
             </section>}
+            {isCentral&&adminScreen==='settings'&&<section className="tm-app-module-section" aria-label="Settings and administration">
+              <h3>Settings &amp; administration</h3>
+              <div className="tm-clean-search"><label>Find a workspace<input type="search" value={moduleQuery} placeholder="Search modules" onChange={event=>setModuleQuery(event.target.value)}/></label>{moduleQuery&&<button type="button" onClick={()=>setModuleQuery('')}>Clear search</button>}</div>
+              {menuGroups.map(group=>{const items=group.items.filter(item=>normalizedQuery?item.page!=='settings':mainTab(item.page,'onboarding')==='settings'&&item.page!=='settings');return items.length>0?<section key={group.label} className="tm-app-module-section"><h4>{group.label}</h4><div className="tm-app-module-grid">{items.map(item=><button type="button" key={item.page} data-admin-page={item.page} className="tm-app-module" onClick={()=>navigateAdmin(item.page)}><TrackIcon name={item.icon} size={25}/><span>{item.label}</span><small>{item.caption}</small></button>)}</div></section>:null;})}
+              {normalizedQuery&&!menuGroups.some(group=>group.items.some(item=>item.page!=='settings'))&&<p role="status">No matching workspaces.</p>}
+              <button type="button" className="tm-app-signout" disabled={busy} onClick={()=>void logout()}><TrackIcon name="logout" size={20}/>Sign out</button>
+            </section>}
             {user.role === 'central_admin' && adminScreen==='overview' && permissions.includes('support.manage') && (
               <section aria-label="WhatsApp Chat KPIs" style={{marginTop:15,padding:14,border:'1px solid var(--tm-border)',borderRadius:10}}>
                 <h2 style={{fontSize:17,marginTop:0}}>WhatsApp Customer Inbox</h2>
@@ -2868,6 +2897,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
             )}
             {user.role!=='central_admin'&&<button type="button" onClick={()=>void logout()} disabled={busy} style={buttonStyle}>{busy ? 'Signing out…' : 'Sign out and revoke session'}</button>}
             </div>
+            {isCentral&&<nav className="tm-app-bottom-nav" aria-label="Admin bottom navigation">{bottomTabs.map(tab=><button key={tab.key} type="button" aria-current={activeTab===tab.key?'page':undefined} disabled={!tab.enabled} onClick={()=>goTab(tab.key)}><TrackIcon name={tab.icon} size={25}/><span>{tab.label}</span></button>)}</nav>}
           </div>
         )}
 
