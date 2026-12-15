@@ -103,6 +103,23 @@ class ProviderActivationWiringTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith("true|true|false|false"))
 
+    def test_central_alerts_require_configured_recipient_and_signed_webhook(self):
+        for flag, recipient, template, locale in (
+            ("ADMIN_ORDER_ALERT_ENABLED", "ADMIN_ORDER_ALERT_TO", "META_ADMIN_ORDER_TEMPLATE", "META_ADMIN_ORDER_TEMPLATE_LOCALE"),
+            ("ADMIN_QUOTATION_ALERT_ENABLED", "ADMIN_QUOTATION_ALERT_TO", "META_ADMIN_QUOTATION_TEMPLATE", "META_ADMIN_QUOTATION_TEMPLATE_LOCALE"),
+            ("PLANT_OWNER_ALERT_WORKER_ENABLED", "PLANT_OWNER_ALERT_TO", "PLANT_OWNER_ALERT_TEMPLATE_NAME", "PLANT_OWNER_ALERT_TEMPLATE_LOCALE"),
+            ("ADMIN_EVENT_ALERT_ENABLED", "ADMIN_EVENT_ALERT_TO", "META_ADMIN_UPDATE_TEMPLATE", "META_ADMIN_UPDATE_TEMPLATE_LOCALE"),
+        ):
+            config = {flag: True}
+            self.assertNotEqual(self.run_gate(config).returncode, 0)
+            config.update({"META_APP_SECRET": "a" * 32, "META_WEBHOOK_VERIFY_TOKEN": "b" * 40,
+                           recipient: "919000000000", template: "synthetic_template", locale: "en_US"})
+            self.assertEqual(self.run_gate(config).returncode, 0)
+            for key in (flag, recipient, template, locale):
+                self.assertIn(f"{key}=${key}", self.source)
+            config[recipient] = "invalid"
+            self.assertNotEqual(self.run_gate(config).returncode, 0)
+
     def test_existing_meta_callback_preserved_as_signed_alias(self):
         routes = (DEPLOY.parents[1] / "backend" / "src" / "routes" / "mod.rs").read_text(encoding="utf-8")
         for path in ('"/api/meta/whatsapp/webhook"', '"/api/meta/dispatch-webhook"'):
