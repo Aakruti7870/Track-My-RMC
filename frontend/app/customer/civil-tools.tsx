@@ -31,7 +31,8 @@ export default function CivilToolsScreen() {
       </View>
       <ScrollView testID="civil-tools-screen" keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ width: "100%", maxWidth: 760, alignSelf: "center", padding: spacing.lg, paddingBottom: 120, gap: spacing.md }}>
-        <CivilEstimateTools key={initialTool ?? "all"} initialTool={initialTool} />
+        <CivilEstimateTools key={initialTool ?? "all"} initialTool={initialTool}
+          onToolChange={next => router.setParams({ tool: next ?? "all" })} />
       </ScrollView>
     </View>
   );
