@@ -15,7 +15,10 @@ function initial(tool: CivilTool): Record<string, string> {
   return Object.fromEntries(CIVIL_TOOLS[tool].fields.map(field => [field.key, field.initial ?? ""]));
 }
 
-export function CivilEstimateTools({ initialTool }: { initialTool?: CivilTool } = {}) {
+export function CivilEstimateTools({ initialTool, onToolChange }: {
+  initialTool?: CivilTool;
+  onToolChange?: (tool: CivilTool | null) => void;
+} = {}) {
   const { colors } = useTheme();
   const router = useRouter();
   const [tool, setTool] = useState<CivilTool | null>(initialTool ?? null);
@@ -24,6 +27,7 @@ export function CivilEstimateTools({ initialTool }: { initialTool?: CivilTool } 
   const [result, setResult] = useState<ReturnType<typeof civilEstimate> | null>(null);
   const choose = (next: CivilTool) => {
     setTool(next);
+    onToolChange?.(next);
     setFields(initial(next));
     setAttempted(false);
     setResult(null);
@@ -33,6 +37,7 @@ export function CivilEstimateTools({ initialTool }: { initialTool?: CivilTool } 
   return <View testID="civil-estimate-tools" style={{ gap: spacing.md }}>
     <Button testID="civil-all-tools" label="All Civil Tools" variant="outline" onPress={() => {
       setTool(null);
+      onToolChange?.(null);
       setResult(null);
       setAttempted(false);
     }} />
