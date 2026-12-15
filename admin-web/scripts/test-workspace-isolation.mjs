@@ -29,7 +29,7 @@ try {
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage','payment.view'];
     const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
     let syntheticRefundRequested=false;
-    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;let inviteRecord=null;let driverWrites=0;
+    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;let inviteRecord=null;let driverWrites=0;let locationSearches=0;let pageTwoSearches=0;
     const catalogSkus=['ESSENTIAL_1M','PROFESSIONAL_3M','BUSINESS_6M','ENTERPRISE_12M','PROMOTION_7D','PROMOTION_15D','PROMOTION_30D'];
     let catalogVersion=1,catalogPrices=[999900,2599900,4499900,7999900,49900,89900,149900];
     let catalogReadFails=true,catalogWrites=0;
@@ -142,7 +142,16 @@ try {
         assert.deepEqual(route.request().postDataJSON(),{name:'Fixture Driver',phone:'+919000000001',reason:'Synthetic driver registration'});
         driverWrites++;return reply({success:true,driver_id:'fixture-driver',status:'PENDING'});
       }
-      if(path==='/api/control-center/plant-acquisition/places')return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}]});
+      if(path==='/api/maps/geocode')return reply({lat:19.02,lng:73.12});
+      if(path==='/api/control-center/plant-acquisition/places'){
+        if(url.searchParams.has('lat')){
+          assert.equal(url.searchParams.get('lat'),'19.02');assert.equal(url.searchParams.get('lng'),'73.12');locationSearches++;
+          const first={place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206',lat:19.03,lng:73.13};
+          if(url.searchParams.get('page_token')==='fixture-next'){pageTwoSearches++;return reply({configured:true,places:[first,{place_id:'ChIJ_second',name:'Second Nearby Concrete',address:'Another nearby address',lat:19.04,lng:73.14}],next_page_token:null});}
+          return reply({configured:true,places:[first,{place_id:'ChIJ_far',name:'Far Concrete',address:'Outside selected radius',lat:28.6,lng:77.2}],next_page_token:'fixture-next'});
+        }
+        return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}],next_page_token:null});
+      }
       if(path==='/api/control-center/plants/master')return reply({items:[{
         id:'synthetic-plant',name:'Synthetic Plant A',code:'PLANT-TEST',city:'Panvel',state:'Maharashtra',
         address:'Example test address',owner_name:'Fixture Owner',owner_email:'fixture-owner@example.invalid',
@@ -335,6 +344,20 @@ try {
     await goAdmin('Plant Acquisition & Onboarding');
     assert.equal(await tab('Onboarding').getAttribute('aria-current'), 'page');
     await page.getByLabel('Plant Master search').waitFor();
+    await page.getByRole('button',{name:'Select location',exact:true}).click();
+    await page.getByLabel('City or area').fill('Panvel');
+    await button('Search location').click();
+    const nearby=page.locator('article').filter({hasText:'Synthetic Concrete'});
+    await nearby.waitFor();assert.equal(await page.getByText('Far Concrete',{exact:true}).count(),0);
+    assert(locationSearches>0);
+    await button('Load more Google plants').click();
+    await page.getByText('Second Nearby Concrete',{exact:true}).waitFor();
+    assert.equal(pageTwoSearches,1);assert.equal(await nearby.count(),1,'Repeated Google Place ID renders once');
+    assert.equal(await nearby.getByRole('button',{name:'Invite Plant',exact:true}).count(),1);
+    assert.equal(await nearby.getByRole('button',{name:'Onboard Plant',exact:true}).count(),1);
+    assert.equal(await nearby.getByRole('button',{name:'Plant Profile',exact:true}).count(),1);
+    await page.getByRole('button',{name:'Select location',exact:true}).click();
+    await button('Clear location').click();
     await goAdmin('Plant Acquisition & Onboarding');
     await goAdmin('Plans & Payments');
     const paymentDirectory=page.getByRole('region',{name:'Plans and payments'});
@@ -355,6 +378,13 @@ try {
     catalogReadFails=false;
     await catalog.getByRole('button',{name:'Refresh pricing'}).click();
     await catalog.getByText('Catalog version 1',{exact:true}).waitFor();
+    const planCard=paymentDirectory.locator('article').filter({hasText:'Synthetic Plant A'});
+    await planCard.getByText('Select plan',{exact:true}).click();
+    const choices=planCard.getByRole('group',{name:'Published subscription plans'});
+    await choices.getByRole('button',{name:/Enterprise 360 Annual/}).click();
+    assert.equal(await choices.getByRole('button',{name:/Enterprise 360 Annual/}).getAttribute('aria-pressed'),'true');
+    assert.equal(await planCard.getByRole('button',{name:'Copy selected plan information'}).isEnabled(),true);
+    assert.equal(await planCard.getByRole('button',{name:'Generate payment link'}).count(),0,'No fabricated payment action');
     const promotionPrice=catalog.getByLabel('Promotion · 30 days (INR)',{exact:true});
     const revisionReason=catalog.getByLabel('Reason for revision (10–500 characters)',{exact:true});
     const publishPrice=catalog.getByRole('button',{name:'Publish price version',exact:true});
@@ -428,7 +458,7 @@ try {
     await page.getByLabel('Google Maps location link').fill('https://maps.app.goo.gl/example');
     await button('Locate RMC Plant').click();
     await page.getByText('Choose the exact plant from the matching Google listings.',{exact:true}).waitFor();
-    await button('Onboard Plant').click();
+    await page.locator('article').filter({hasText:'Synthetic Concrete'}).getByRole('button',{name:'Onboard Plant',exact:true}).click();
     await page.getByLabel('Official owner email').waitFor();
     await button('Plant not on Google Maps? Add by address').click();
     await page.getByLabel('Plant name',{exact:true}).fill('Manual CI Plant');
