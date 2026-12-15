@@ -192,7 +192,7 @@ function plantEnquiryDetails(value: unknown): string {
   ].filter((part): part is string => typeof part === 'string' && part.trim().length > 0).join(' · ');
 }
 
-const SCREENS = ['dashboard','overview','plants','payments','invitation-report','visibility','approvals','marketing','automation','governance','chats','reviewer','admin-access','unowned','assign-owner','diagnostics','capabilities','sessions','settings','account'] as const;
+const SCREENS = ['dashboard','overview','plants','visibility','approvals','marketing','automation','governance','chats','reviewer','admin-access','unowned','assign-owner','diagnostics','capabilities','sessions','settings','account'] as const;
 type AdminScreen = typeof SCREENS[number];
 function currentScreen(): AdminScreen {
   const value = window.location.hash.replace(/^#\/admin\//,'');
@@ -202,8 +202,6 @@ const ADMIN_MENU = [
   {page:'dashboard',label:'Dashboard',caption:'Operations overview',icon:'admin-dashboard',permissions:[]},
   {page:'overview',label:'Platform KPIs',caption:'Live metrics and service health',icon:'platform-kpis',permissions:['system.view']},
   {page:'plants',label:'Plant Acquisition & Onboarding',caption:'Find, invite, register and manage plants',icon:'plants',permissions:['plant.view','user.view']},
-  {page:'payments',label:'Plans & Payments',caption:'Verified commercial payment records',icon:'payment',permissions:['plant.view','user.view','payment.view']},
-  {page:'invitation-report',label:'Invitation Report',caption:'Current session manual invitations',icon:'plant-reports',permissions:['plant.view','user.view','support.manage']},
   {page:'visibility',label:'Plant Visibility',caption:'Hold and restore app discovery',icon:'plant-visibility',permissions:['plant.view','plant_owners.manage','user.view']},
   {page:'approvals',label:'Approval Queue',caption:'Onboarding, plant order requests, KYC and RFQs',icon:'pending-approval',permissions:[]},
   {page:'marketing',label:'Marketing CRM',caption:'Channels, contacts and campaigns',icon:'marketing-crm',permissions:['support.manage']},
@@ -221,9 +219,9 @@ const ADMIN_MENU = [
 ] as const;
 const MENU_GROUPS: ReadonlyArray<{label:string;pages:readonly AdminScreen[]}> = [
   {label:'Dashboard',pages:['dashboard']},
-  {label:'Plant Management',pages:['plants','payments','visibility','unowned']},
+  {label:'Plant Management',pages:['plants','visibility','unowned']},
   {label:'Approvals',pages:['approvals']},
-  {label:'Marketing CRM',pages:['marketing','invitation-report']},
+  {label:'Marketing CRM',pages:['marketing']},
   {label:'WhatsApp Chats',pages:['chats']},
   {label:'Platform Management',pages:['overview','automation','diagnostics']},
   {label:'Access Management',pages:['governance','admin-access','reviewer','capabilities']},
@@ -275,7 +273,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     setModuleQuery('');
     setShowAdminNotices(false);
     setFieldLocationOpen(false);
-    if(page==='payments')setPaymentPlantId(null);
+    if(page==='plants'){setPlantWorkspace('onboarding');setPaymentPlantId(null);}
     if (currentScreen() === page) { setAdminScreen(page); return; }
     // This click already resets the workspace controls. A second hashchange
     // reset can discard search input entered immediately after navigation.
@@ -283,7 +281,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     setAdminScreen(page);
   }
   useEffect(()=>{
-    const update=()=>{setAdminScreen(currentScreen());setMobileMenuOpen(false);setModuleQuery('');setShowAdminNotices(false);};
+    const update=()=>{setAdminScreen(currentScreen());setPlantWorkspace('onboarding');setPaymentPlantId(null);setMobileMenuOpen(false);setModuleQuery('');setShowAdminNotices(false);};
     window.addEventListener('hashchange',update);
     return ()=>window.removeEventListener('hashchange',update);
   },[]);
@@ -331,6 +329,10 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   const [inviteRecords,setInviteRecords]=useState<InviteRecord[]>([]);
   const recordInvite=(record:InviteRecord)=>setInviteRecords(old=>[record,...old.filter(row=>row.key!==record.key)]);
   const [paymentPlantId,setPaymentPlantId]=useState<string|null>(null);
+  const [plantWorkspace,setPlantWorkspace]=useState<'onboarding'|'payments'|'invitation-report'>('onboarding');
+  function openPlantWorkspace(next:'onboarding'|'payments'|'invitation-report',plantId:string|null=null){
+    navigateAdmin('plants');setPlantWorkspace(next);setPaymentPlantId(plantId);
+  }
   const [fieldArea,setFieldArea]=useState('');
   const [fieldLocation,setFieldLocation]=useState<{lat:number;lng:number;label:string}|null>(null);
   const [fieldLocationOpen,setFieldLocationOpen]=useState(false);
@@ -735,7 +737,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
   async function locateMapLink(event:React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if(placesLoading||masterLoading||onboardBusy||staffInviteBusy)return;
-    setMapFeedback('');setPlacesError('');setGooglePlaces([]);setMasterDetail(null);setProfileGooglePlant(null);
+    setMapFeedback('');setPlacesError('');setGooglePlaces([]);setMasterItems([]);setMasterTotal(0);setMasterOffset(0);setMasterDetail(null);setProfileGooglePlant(null);
     setSelectedGooglePlant(null);setOnboardForm(emptyOnboard);setOnboardError('');
     setPlacesLoading(true);
     try{
@@ -746,6 +748,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       }else if(typeof data.pin?.lat==='number'&&typeof data.pin?.lng==='number'){
         beginManualPlant(data.pin);
       }else if(typeof data.query==='string'){
+        setMasterSearch(data.query.slice(0,100));setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');
+        await loadPlantMaster(0,data.query.slice(0,100),true);
         setPlacesQuery(data.query);await searchGooglePlaces(undefined,data.query);
         setMapFeedback('Choose the exact plant from the matching Google listings.');
       }else throw new Error('No plant location returned.');
@@ -1918,8 +1922,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
               <small>Location biases Google results; registered plants use the entered city or name. No distance estimate is shown unless supported.</small>
               {fieldLocationError&&<p role="alert">{fieldLocationError}</p>}
             </section>}
-            {isCentral&&adminScreen==='payments'&&permissions.includes('plant.view')&&permissions.includes('user.view')&&permissions.includes('payment.view')&&<><PlantPaymentsWorkspace key={paymentPlantId||'directory'} initialPlantId={paymentPlantId} canReconcile={permissions.includes('plant_owners.manage')}/>{permissions.includes('plant_owners.manage')&&<details className="tm-clean-panel"><summary>Commercial plan catalog</summary><CommercialCatalog/></details>}</>}
-            {isCentral&&adminScreen==='invitation-report'&&permissions.includes('plant.view')&&permissions.includes('user.view')&&permissions.includes('support.manage')&&<SessionInvitationReport records={inviteRecords}/>}
+            {isCentral&&adminScreen==='plants'&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<nav className="tm-clean-card-actions" aria-label="Plant workspace sections"><button type="button" aria-current={plantWorkspace==='onboarding'?'page':undefined} onClick={()=>openPlantWorkspace('onboarding')}>Onboarding</button>{permissions.includes('payment.view')&&<button type="button" aria-current={plantWorkspace==='payments'?'page':undefined} onClick={()=>openPlantWorkspace('payments')}>Plans &amp; Payments</button>}{permissions.includes('support.manage')&&<button type="button" aria-current={plantWorkspace==='invitation-report'?'page':undefined} onClick={()=>openPlantWorkspace('invitation-report')}>Invitation Report</button>}</nav>}
+            {isCentral&&adminScreen==='plants'&&plantWorkspace==='payments'&&permissions.includes('plant.view')&&permissions.includes('user.view')&&permissions.includes('payment.view')&&<><PlantPaymentsWorkspace key={paymentPlantId||'directory'} initialPlantId={paymentPlantId} canReconcile={permissions.includes('plant_owners.manage')}/>{permissions.includes('plant_owners.manage')&&<details className="tm-clean-panel"><summary>Commercial plan catalog</summary><CommercialCatalog/></details>}</>}
+            {isCentral&&adminScreen==='plants'&&plantWorkspace==='invitation-report'&&permissions.includes('plant.view')&&permissions.includes('user.view')&&permissions.includes('support.manage')&&<SessionInvitationReport records={inviteRecords}/>}
             {isCentral && error && <div className="tm-feedback tm-feedback-error" role="alert">{error}</div>}
             {isCentral && notice && <div className="tm-feedback tm-feedback-success" role="status">{notice}</div>}
             {!isCentral && <div className="tm-identity-strip" style={{ marginTop: 20, padding: 16, border: '1px solid var(--tm-border)', borderRadius: 10,
@@ -1986,7 +1991,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                   <div className="tm-dashboard-section-heading"><div><h3>Operational summary</h3><p>Current platform activity. Use the menu to open a workspace directly.</p></div></div>
                   {adminOverviewError&&permissions.includes('system.view')&&<div role="alert" className="tm-feedback tm-feedback-error">{adminOverviewError}</div>}
                   <div className="tm-clean-shortcuts" aria-label="Quick admin actions">
-                    {([{page:'plants',label:'Onboard Plant',icon:'plants'},{page:'payments',label:'Plans & Payments',icon:'payment'},{page:'invitation-report',label:'Invitation Report',icon:'plant-reports'},{page:'automation',label:'Automation Centre',icon:'automation'},{page:'chats',label:'WhatsApp',icon:'whatsapp-chats'}] as const).filter(item=>visibleMenu.some(menu=>menu.page===item.page)).map(item=><button type="button" key={item.page} onClick={()=>navigateAdmin(item.page)}><TrackIcon name={item.icon} size={24}/>{item.label}</button>)}
+                    {permissions.includes('plant.view')&&permissions.includes('user.view')&&<><button type="button" onClick={()=>openPlantWorkspace('onboarding')}><TrackIcon name="plants" size={24}/>Onboard Plant</button>{permissions.includes('payment.view')&&<button type="button" onClick={()=>openPlantWorkspace('payments')}><TrackIcon name="payment" size={24}/>Plans &amp; Payments</button>}{permissions.includes('support.manage')&&<button type="button" onClick={()=>openPlantWorkspace('invitation-report')}><TrackIcon name="plant-reports" size={24}/>Invitation Report</button>}</>}
+                    {permissions.includes('system.view')&&<button type="button" onClick={()=>navigateAdmin('automation')}><TrackIcon name="automation" size={24}/>Automation Centre</button>}
+                    {permissions.includes('support.manage')&&<button type="button" onClick={()=>navigateAdmin('chats')}><TrackIcon name="whatsapp-chats" size={24}/>WhatsApp</button>}
                   </div>
                   <div className="tm-kpi-row" aria-label="Dashboard live KPI tiles">
                     <div className="tm-kpi-card"><small>Unread notifications</small><strong>{adminNoticeError?'Unavailable':adminUnread}</strong></div>
@@ -2026,7 +2033,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
             {user.role === 'central_admin' && adminScreen==='visibility' && permissions.includes('plant.view') && permissions.includes('user.view') && permissions.includes('plant_owners.manage') && (
               <PlantVisibility />
             )}
-            {user.role === 'central_admin' && adminScreen==='plants' && permissions.includes('plant.view') && permissions.includes('user.view') && (
+            {user.role === 'central_admin' && adminScreen==='plants' && plantWorkspace==='onboarding' && permissions.includes('plant.view') && permissions.includes('user.view') && (
               <section id="plant-master" aria-label="Central Admin Plant Master" style={{marginTop:18,padding:14,border:'1px solid var(--tm-border)',borderRadius:12}}>
                 <div style={{display:'flex',alignItems:'center',gap:10}}>
                   <TrackIcon name="plants" size={24} />
@@ -2275,7 +2282,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                       </form>:<p style={{fontSize:12,color:'var(--tm-muted)'}}>Owner assignment permission required.</p>}
                       {permissions.includes('plant_owners.manage')&&<button type="button" style={{...buttonStyle,marginTop:8}} onClick={()=>{navigateAdmin('approvals');void loadOwnerRequests();}}>Open owner onboarding requests</button>}
                     </div>
-                    {permissions.includes('plant.view')&&permissions.includes('user.view')&&permissions.includes('payment.view')&&<button type="button" style={buttonStyle} onClick={()=>{navigateAdmin('payments');setPaymentPlantId(masterDetail.plant.id);}}>View plant payments</button>}
+                    {permissions.includes('plant.view')&&permissions.includes('user.view')&&permissions.includes('payment.view')&&<button type="button" style={buttonStyle} onClick={()=>openPlantWorkspace('payments',masterDetail.plant.id)}>View plant payments</button>}
                     {user?.role==='central_admin'&&permissions.includes('automation.manage')&&permissions.includes('plant.view')&&<IndustrialIntegrations key={masterDetail.plant.id} plantId={masterDetail.plant.id} />}
                     {user?.role==='central_admin'&&permissions.includes('plant_owners.manage')&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<StaffWorkspaceConfiguration key={masterDetail.plant.id} plantId={masterDetail.plant.id} staff={masterDetail.staff} onStaffChanged={staff=>setMasterDetail(current=>current&&current.plant.id===masterDetail.plant.id?{...current,staff}:current)}/>}
 
