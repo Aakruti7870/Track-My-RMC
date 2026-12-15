@@ -29,7 +29,7 @@ try {
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage','payment.view'];
     const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
     let syntheticRefundRequested=false;
-    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;
+    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;let inviteRecord=null;let driverWrites=0;
     const catalogSkus=['ESSENTIAL_1M','PROFESSIONAL_3M','BUSINESS_6M','ENTERPRISE_12M','PROMOTION_7D','PROMOTION_15D','PROMOTION_30D'];
     let catalogVersion=1,catalogPrices=[999900,2599900,4499900,7999900,49900,89900,149900];
     let catalogReadFails=true,catalogWrites=0;
@@ -123,11 +123,33 @@ try {
         addedStaff.push({user_id:'manual-ci-dispatch',name:body.full_name,email:body.email,role:body.role,active:false,employment_status:'PENDING'});
         return reply({success:true,status:'PENDING'});
       }
-      if(path==='/api/plant-onboarding/places')return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}]});
+      if(path==='/api/control-center/plant-acquisition/invites'){
+        if(route.request().method()==='POST'){
+          assert.equal(inviteRecord,null);
+          assert.deepEqual(route.request().postDataJSON(),{key:'place:ChIJ_synthetic',name:'Synthetic Concrete',phone:'+919000000002',consent_confirmed:true,resume:false});
+          inviteRecord={key:'place:ChIJ_synthetic',name:'Synthetic Concrete',status:'prepared',at:'2026-12-15T00:00:00Z'};
+          return reply({success:true,key:inviteRecord.key,status:'prepared'});
+        }
+        const rows=inviteRecord?[inviteRecord]:[];
+        return reply({totals:{total:rows.length,confirmed:rows.filter(i=>i.status==='confirmed').length,prepared:rows.filter(i=>i.status==='prepared').length},items:url.searchParams.has('key')?rows.filter(i=>i.key===url.searchParams.get('key')):rows,has_more:false});
+      }
+      if(decodeURIComponent(path)==='/api/control-center/plant-acquisition/invites/place:ChIJ_synthetic/confirm'){
+        assert.equal(route.request().method(),'POST');assert.equal(inviteRecord?.status,'prepared');
+        inviteRecord.status='confirmed';return reply({success:true,status:'confirmed'});
+      }
+      if(path==='/api/control-center/plants/manual-ci-plant/driver-invitations'){
+        assert(registeredManual&&stepUpVerified);
+        assert.deepEqual(route.request().postDataJSON(),{name:'Fixture Driver',phone:'+919000000001',reason:'Synthetic driver registration'});
+        driverWrites++;return reply({success:true,driver_id:'fixture-driver',status:'PENDING'});
+      }
+      if(path==='/api/control-center/plant-acquisition/places')return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}]});
       if(path==='/api/control-center/plants/master')return reply({items:[{
         id:'synthetic-plant',name:'Synthetic Plant A',code:'PLANT-TEST',city:'Panvel',state:'Maharashtra',
         address:'Example test address',owner_name:'Fixture Owner',owner_email:'fixture-owner@example.invalid',
-        owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:1
+        owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:1,
+        ...(url.searchParams.get('include_commercial')==='true'?{server_now:'2026-12-15T00:00:00Z',
+          subscription:{name:'Fixture Monthly',status:'ACTIVE',starts_at:'2026-11-15T00:00:00Z',ends_at:'2026-12-15T00:02:00Z'},
+          promotion:{status:'ACTIVE',radius_km:15,ends_at:'2026-12-15T00:02:00Z'}}:{})
       }],total:1});
       if(path==='/api/control-center/plants/synthetic-plant/governance')return reply({
         plant_id:'synthetic-plant',plant_name:'Synthetic Plant A',active:true,intake_mode:'RFQ_ONLY',
@@ -319,6 +341,17 @@ try {
     await page.getByLabel('Plant Master search').waitFor();
     await goAdmin('Plant Acquisition & Onboarding');
     await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Plans & Payments',exact:true}).click();
+    const paymentDirectory=page.getByRole('region',{name:'Plans and payments'});
+    const expiryCard=paymentDirectory.locator('article').filter({hasText:'Fixture Monthly'});
+    await expiryCard.getByText(/\d+m remaining/).first().waitFor();
+    await expiryCard.getByRole('button',{name:'View plant payments',exact:true}).click();
+    await paymentDirectory.getByRole('region',{name:'Plant commercial payments'}).waitFor();
+    // Simulate time spent in payment details without changing browser wall-clock time.
+    await page.evaluate(()=>{const read=performance.now.bind(performance);Object.defineProperty(performance,'now',{configurable:true,value:()=>read()+180000});});
+    await paymentDirectory.getByRole('button',{name:'Back to payment plants'}).click();
+    await expiryCard.getByText('Period ended — refresh status',{exact:true}).first().waitFor();
+    assert.equal(await expiryCard.getByText('Period ended — refresh status',{exact:true}).count(),2);
+    await page.evaluate(()=>{delete performance.now;});
     await page.getByText('Commercial plan catalog',{exact:true}).click();
     const catalog=page.getByRole('region',{name:'Commercial plan pricing'});
     await catalog.getByText('Could not load commercial catalog. Refresh before editing.').waitFor();
@@ -380,14 +413,18 @@ try {
     await googleCard.getByLabel('Recipient WhatsApp number').fill('9000000002');
     assert.equal(await googleCard.getByRole('button',{name:'Open WhatsApp',exact:true}).isDisabled(),true);
     await googleCard.getByLabel('Recipient agreed to this invitation; I checked that they have not opted out.').check();
-    const whatsapp=googleCard.getByRole('link',{name:'Open WhatsApp',exact:true});
+    await page.evaluate(()=>{window.open=()=>null;});
+    await googleCard.getByRole('button',{name:'Open WhatsApp',exact:true}).click();
+    const whatsapp=googleCard.getByRole('link',{name:'Open WhatsApp (prepared invitation)',exact:true});
+    await whatsapp.waitFor();
     const href=new URL(await whatsapp.getAttribute('href'));
     assert.equal(href.origin,'https://wa.me');assert.equal(href.pathname,'/919000000002');assert.match(href.searchParams.get('text'),/Synthetic Concrete/);
-    // Confirm link construction and local session tracking without opening a real conversation.
-    await whatsapp.evaluate(el=>el.addEventListener('click',event=>event.preventDefault(),{once:true}));
-    await whatsapp.click();
+    // No external message sent; backend preparation alone is not a confirmed send.
+    assert.equal(inviteRecord.status,'prepared');
     page.once('dialog',dialog=>dialog.accept());
     await googleCard.getByRole('button',{name:'Mark invitation sent'}).click();
+    await googleCard.getByText('Invitation manually confirmed. No repeat invitation needed.').waitFor();
+    assert.equal(inviteRecord.status,'confirmed');
     await goAdmin('Plant Acquisition & Onboarding');
     await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Invitation Report',exact:true}).click();
     await page.getByRole('region',{name:'Invitation report'}).getByText('Synthetic Concrete',{exact:true}).waitFor();
@@ -450,6 +487,13 @@ try {
     const reservedRole=page.getByLabel('Staff role',{exact:true}).locator('option[value="dispatcher"][disabled]');
     await reservedRole.waitFor({state:'attached'});
     assert.equal(await reservedRole.evaluate(option=>option.disabled),true,'Pending invitation reserves role');
+    await page.locator('summary').filter({hasText:/^Register Driver$/}).click();
+    await page.getByLabel('Driver name').fill('Fixture Driver');
+    await page.getByLabel('Driver WhatsApp number').fill('+919000000001');
+    await page.getByLabel('Registration reason',{exact:true}).fill('Synthetic driver registration');
+    await button('Register Driver').click();
+    await page.getByText(/Driver registered. WhatsApp OTP verification/).waitFor();
+    assert.equal(driverWrites,1);
     await page.getByText('Advanced registered plant filters',{exact:true}).click();
     await button('Refresh registered plants').click();
     assert.equal(await button('Open registered plants').count(),0,'Plant Master opens directly');
@@ -529,7 +573,8 @@ try {
     assert.equal(await button('Close plant record').count(),0);
     await goAdmin('Plant Acquisition & Onboarding');
     await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Invitation Report',exact:true}).click();
-    await page.getByText('No invitations recorded in this session.',{exact:true}).waitFor();
+    await page.getByRole('region',{name:'Invitation report'}).getByText('Synthetic Concrete',{exact:true}).waitFor();
+    assert.equal(await page.getByText('Recipient WhatsApp number',{exact:true}).count(),0,'Invitation recipient is not persisted in report');
     await goAdmin('Plant Acquisition & Onboarding');
     await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Plans & Payments',exact:true}).click();
     await page.getByText('Commercial plan catalog',{exact:true}).click();

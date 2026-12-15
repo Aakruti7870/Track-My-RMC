@@ -705,6 +705,9 @@ pub struct PlantMasterFilter {
     state: Option<String>,
     pincode: Option<String>,
     area: Option<String>,
+    lat: Option<f64>,
+    lng: Option<f64>,
+    include_commercial: Option<bool>,
     owner: Option<String>,
     status: Option<String>,
     limit: Option<i64>,
@@ -728,11 +731,22 @@ pub async fn list_plant_master(
 ) -> Result<Json<serde_json::Value>, AppError> {
     admin.require("plant.view")?;
     admin.require("user.view")?; // Owner email and employee identities are personal data.
+    let include_commercial = filters.include_commercial.unwrap_or(false);
+    if include_commercial {
+        admin.require("payment.view")?;
+    }
     let q = bounded_plant_filter(filters.q, "search")?;
     let city = bounded_plant_filter(filters.city, "city")?;
     let state_filter = bounded_plant_filter(filters.state, "state")?;
     let pincode = bounded_plant_filter(filters.pincode, "pincode")?;
     let area = bounded_plant_filter(filters.area, "area")?;
+    let (lat, lng) = match (filters.lat, filters.lng) {
+        (None, None) => (None, None),
+        (Some(a), Some(b)) if (-90.0..=90.0).contains(&a) && (-180.0..=180.0).contains(&b) => {
+            (Some(a), Some(b))
+        }
+        _ => return Err(AppError::BadRequest("Invalid discovery coordinates".into())),
+    };
     let owner = filters.owner.as_deref().unwrap_or("all");
     if !matches!(owner, "all" | "assigned" | "unassigned") {
         return Err(AppError::BadRequest("Invalid plant owner filter".into()));
@@ -750,6 +764,10 @@ pub async fn list_plant_master(
         return Err(AppError::BadRequest("Invalid plant page offset".into()));
     }
 
+    // Location-scoped Admin discovery includes held and inactive plants; it is not the public feed.
+    let distance = r#"CASE WHEN $8::double precision IS NOT NULL THEN
+        6371.0 * 2 * asin(sqrt(least(1.0, greatest(0.0,
+        power(sin(radians(p.latitude-$8)/2),2) + cos(radians($8))*cos(radians(p.latitude))*power(sin(radians(p.longitude-$9)/2),2))))) END"#;
     // Parameterized queries intentionally share their predicate for an accurate
     // total, independent of the current page. Never interpolate client input.
     let predicate = r#"
@@ -797,6 +815,9 @@ pub async fn list_plant_master(
                    SELECT 1 FROM plant_listing_requests lr
                    WHERE lr.plant_id = p.id AND lr.status = 'APPROVED')))
     "#;
+    let predicate = format!(
+        "{predicate} AND ($8::double precision IS NULL OR (p.latitude IS NOT NULL AND p.longitude IS NOT NULL AND ({distance}) <= 50.0))"
+    );
     let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {predicate}"))
         .bind(&q)
         .bind(&city)
@@ -805,6 +826,8 @@ pub async fn list_plant_master(
         .bind(&pincode)
         .bind(&area)
         .bind(owner)
+        .bind(lat)
+        .bind(lng)
         .fetch_one(&state.db)
         .await?;
     let rows: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
@@ -817,14 +840,38 @@ pub async fn list_plant_master(
             'google_place_blocked',EXISTS(SELECT 1 FROM google_plant_visibility_exclusions x
                 WHERE x.place_id=p.google_place_id AND NOT x.is_visible),
             'owner_id',u.id,'owner_name',u.full_name,'owner_email',u.email,
+            'owner_phone',u.phone,'contact_phone',p.contact_phone,
+            'distance_km',({distance}),
+            'grades',ARRAY(SELECT DISTINCT grade FROM plant_rate_cards r WHERE r.plant_id=p.id AND r.active AND r.effective_from<=CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to>=CURRENT_DATE) ORDER BY grade),
             'owner_active',COALESCE(u.is_active,FALSE),
+            'server_now', CASE WHEN $12::boolean THEN NOW() END,
+            'subscription', CASE WHEN $12::boolean THEN (
+                SELECT jsonb_build_object('plan_code',plan.plan_code,'name',plan.name,
+                    'starts_at',s.current_period_start,'ends_at',s.current_period_end,
+                    'status',CASE WHEN s.status='CANCELLED' THEN 'CANCELLED'
+                        WHEN s.current_period_end<=NOW() THEN 'EXPIRED'
+                        WHEN s.status='ACTIVE' AND s.current_period_start>NOW() THEN 'SCHEDULED'
+                        ELSE s.status END)
+                FROM plant_plan_subscriptions s JOIN plant_subscription_plans plan ON plan.id=s.plan_id
+                WHERE s.plant_id=p.id
+                ORDER BY CASE WHEN s.status='ACTIVE' AND s.current_period_start<=NOW()
+                    AND s.current_period_end>NOW() THEN 0 ELSE 1 END,
+                    s.current_period_end DESC,s.id DESC LIMIT 1
+            ) END,
+            'promotion', CASE WHEN $12::boolean THEN (
+                SELECT jsonb_build_object('radius_km',pr.radius_km,'ends_at',pr.ends_at,
+                    'status',CASE WHEN pr.status='ACTIVE' AND pr.ends_at<=NOW() THEN 'EXPIRED'
+                        WHEN pr.status='ACTIVE' AND pr.starts_at>NOW() THEN 'SCHEDULED'
+                        ELSE pr.status END)
+                FROM plant_promotions pr WHERE pr.plant_id=p.id ORDER BY pr.ends_at DESC NULLS LAST LIMIT 1
+            ) END,
             'onboarding_approved',EXISTS(
                 SELECT 1 FROM plant_listing_requests lr
                 WHERE lr.plant_id=p.id AND lr.status='APPROVED'),
             'intake_mode',COALESCE((SELECT order_intake_mode FROM plant_admin_controls WHERE plant_id=p.id),'DIRECT'),
             'staff_count',(SELECT COUNT(*) FROM plant_staff ps
                 WHERE ps.plant_id=p.id AND ps.is_active AND ps.removed_at IS NULL))
-        {predicate} ORDER BY p.updated_at DESC,p.id LIMIT $8 OFFSET $9
+        {predicate} ORDER BY ({distance}) NULLS LAST,p.updated_at DESC,p.id LIMIT $10 OFFSET $11
     "#
     ))
     .bind(&q)
@@ -834,8 +881,11 @@ pub async fn list_plant_master(
     .bind(&pincode)
     .bind(&area)
     .bind(owner)
+    .bind(lat)
+    .bind(lng)
     .bind(limit)
     .bind(offset)
+    .bind(include_commercial)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
