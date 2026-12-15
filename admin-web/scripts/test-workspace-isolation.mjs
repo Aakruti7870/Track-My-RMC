@@ -29,7 +29,7 @@ try {
     const sessionPermissions=['user.view','plant.view','plant_owners.manage','order.view','support.manage','payment.view'];
     const channels=[];const importedPhones=new Set();let importCalls=0;let rejectNextBroadcast=true;
     let syntheticRefundRequested=false;
-    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;let inviteRecord=null;let driverWrites=0;
+    let registeredManual=false;const addedStaff=[];let stepUpVerified=false;let inviteRecord=null;let driverWrites=0;let locationSearches=0;let pageTwoSearches=0;
     const catalogSkus=['ESSENTIAL_1M','PROFESSIONAL_3M','BUSINESS_6M','ENTERPRISE_12M','PROMOTION_7D','PROMOTION_15D','PROMOTION_30D'];
     let catalogVersion=1,catalogPrices=[999900,2599900,4499900,7999900,49900,89900,149900];
     let catalogReadFails=true,catalogWrites=0;
@@ -142,7 +142,16 @@ try {
         assert.deepEqual(route.request().postDataJSON(),{name:'Fixture Driver',phone:'+919000000001',reason:'Synthetic driver registration'});
         driverWrites++;return reply({success:true,driver_id:'fixture-driver',status:'PENDING'});
       }
-      if(path==='/api/control-center/plant-acquisition/places')return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}]});
+      if(path==='/api/maps/geocode')return reply({lat:19.02,lng:73.12});
+      if(path==='/api/control-center/plant-acquisition/places'){
+        if(url.searchParams.has('lat')){
+          assert.equal(url.searchParams.get('lat'),'19.02');assert.equal(url.searchParams.get('lng'),'73.12');locationSearches++;
+          const first={place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206',lat:19.03,lng:73.13};
+          if(url.searchParams.get('page_token')==='fixture-next'){pageTwoSearches++;return reply({configured:true,places:[first,{place_id:'ChIJ_second',name:'Second Nearby Concrete',address:'Another nearby address',lat:19.04,lng:73.14}],next_page_token:null});}
+          return reply({configured:true,places:[first,{place_id:'ChIJ_far',name:'Far Concrete',address:'Outside selected radius',lat:28.6,lng:77.2}],next_page_token:'fixture-next'});
+        }
+        return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}],next_page_token:null});
+      }
       if(path==='/api/control-center/plants/master')return reply({items:[{
         id:'synthetic-plant',name:'Synthetic Plant A',code:'PLANT-TEST',city:'Panvel',state:'Maharashtra',
         address:'Example test address',owner_name:'Fixture Owner',owner_email:'fixture-owner@example.invalid',
@@ -247,17 +256,21 @@ try {
       throw Error('Unexpected API path: '+path);
     });
     const button=name=>page.getByRole('button',{name,exact:true});
-    const adminNav=name=>page.locator('.tm-sidebar nav .tm-sidebar-link')
-      .filter({hasText:new RegExp('^'+name+'\\b')});
+    const nav=page.getByRole('navigation',{name:'Admin bottom navigation'});
+    const tab=name=>nav.getByRole('button',{name,exact:true});
+    const pageKeys={'Account':'account','Logout All Sessions':'sessions','Approval Queue':'approvals','WhatsApp Chats':'chats','Governance':'governance','Platform KPIs':'overview'};
+    const adminNav=name=>page.locator('[data-admin-page="'+pageKeys[name]+'"]');
     const goAdmin=async name=>{
-      const toggle=page.locator('.tm-mobile-menu-toggle');
-      if(await toggle.isVisible() && await toggle.getAttribute('aria-expanded')==='false')await toggle.click();
-      const item=adminNav(name);
-      const group=item.locator('xpath=ancestor::div[contains(@class,"tm-sidebar-group")]');
-      const disclosure=group.locator('.tm-nav-group-toggle');
-      if(await disclosure.count()&&await disclosure.getAttribute('aria-expanded')==='false')await disclosure.click();
-      await item.click();
-      if(await toggle.isVisible())assert.equal(await toggle.getAttribute('aria-expanded'),'false','Mobile menu closes after navigation');
+      if(name==='Dashboard')return tab('Dashboard').click();
+      if(name==='Plant Acquisition & Onboarding')return tab('Onboarding').click();
+      if(name==='Settings')return tab('Setting').click();
+      if(name==='Plans & Payments')return tab('Plan & Payment').click();
+      if(name==='Marketing CRM')return tab('CRM').click();
+      if(name==='Invitation Report'){await tab('CRM').click();return page.getByRole('button',{name:'Invitation Report',exact:true}).click();}
+      if(name==='WhatsApp Chats')await tab('CRM').click();
+      else if(name==='Approval Queue'||name==='Platform KPIs')await tab('Dashboard').click();
+      else await tab('Setting').click();
+      await adminNav(name).click();
     };
     const checkViewportFit=()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth);
     const signIn=async email=>{
@@ -267,22 +280,15 @@ try {
       await page.getByLabel('Email verification code',{exact:true}).fill('123456');await button('Verify email code').click();
       await page.locator('.tm-signin-steps [aria-current="step"]').filter({hasText:'Authenticator'}).waitFor();
       await page.getByLabel('Authenticator code',{exact:true}).fill('123456');await button('Verify authenticator and sign in').click();
-      await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();
-      if (width === 390) {
-        const toggle=page.locator('.tm-mobile-menu-toggle');
-        assert.equal(await toggle.getAttribute('aria-expanded'),'false','Mobile menu initially collapsed');
-        await toggle.click();
-        const currentNav = page.locator('.tm-sidebar nav [aria-current="page"]');
-        const appearance = await currentNav.evaluate(el => ({
-          height: el.getBoundingClientRect().height,
-          color: getComputedStyle(el).color,
-          background: getComputedStyle(el).backgroundColor,
-          gradient: getComputedStyle(el).backgroundImage,
-        }));
-        assert(appearance.height >= 48, 'Mobile Admin navigation must retain a 48px target');
-        assert.equal(appearance.gradient, 'none', 'Selected navigation uses a flat surface');
-        assert.notEqual(appearance.color, appearance.background, 'Selected navigation label must remain visible');
-        await toggle.click();
+      await page.getByRole('heading',{name:'TrackMyRMC Admin',exact:true}).waitFor();
+      assert.equal(await page.locator('.tm-sidebar').count(),0,'Sidebar removed');
+      assert.deepEqual(await nav.getByRole('button').allTextContents(),['Dashboard','Onboarding','Plan & Payment','CRM','Setting']);
+      assert.equal(await nav.locator('[aria-current="page"]').count(),1);
+      if(width===390){
+        const appearance=await nav.locator('[aria-current="page"]').evaluate(el=>({height:el.getBoundingClientRect().height,color:getComputedStyle(el).color,background:getComputedStyle(el).backgroundColor,gradient:getComputedStyle(el).backgroundImage}));
+        assert(appearance.height>=48,'Mobile Admin navigation retains a 48px target');
+        assert.equal(appearance.gradient,'none');
+        assert.notEqual(appearance.color,appearance.background);
       }
     };
     await page.goto(origin+'/admin/');
@@ -312,35 +318,48 @@ try {
     await goAdmin('Account');
     await page.reload();
     await page.getByRole('region',{name:'Account details',exact:true}).getByText('first@example.invalid',{exact:true}).waitFor();
-    assert.equal(await adminNav('Account').getAttribute('aria-current'),'page','Account route survives session restoration');
-    const sidebarLogo=page.getByRole('complementary',{name:'Super Admin sidebar'}).getByRole('img',{name:'TrackMyRMC official logo'});
+    assert.equal(await tab('Setting').getAttribute('aria-current'),'page','Account route survives session restoration');
+    const sidebarLogo=page.locator('.tm-app-header').getByRole('img',{name:'TrackMyRMC official logo'});
     assert.equal(await sidebarLogo.evaluate(async img=>{
       await img.decode();
       return img.currentSrc;
-    }),signInLogoSource,'The dashboard sidebar uses the same brand mark as sign-in');
+    }),signInLogoSource,'The dashboard header uses the same brand mark as sign-in');
     await goAdmin('Dashboard');
     await page.getByLabel('Dashboard overview').waitFor();
     assert.equal(await page.locator('.tm-dashboard .tm-module-card').count(),0,'Dashboard does not duplicate navigation modules');
-    const toggle=page.locator('.tm-mobile-menu-toggle');
-    if(await toggle.isVisible())await toggle.click();
+    await goAdmin('Settings');
     const search=page.getByLabel('Find a workspace');
-    await search.fill('settings');
-    await adminNav('Settings').waitFor();
+    await search.fill('account');
+    await adminNav('Account').waitFor();
     await search.fill('governance');
     await page.getByText('No matching workspaces.',{exact:true}).waitFor();
     assert.equal(await adminNav('Governance').count(),0,'Search cannot expose restricted modules');
     await search.fill('KYC');
     await adminNav('Approval Queue').waitFor();
     await button('Clear search').click();
-    const labels=await page.locator('.tm-sidebar-link').allTextContents();
+    const labels=await nav.getByRole('button').allTextContents();
     assert.equal(new Set(labels).size,labels.length,'Each navigation destination appears once');
     assert.equal(await checkViewportFit(),true,'Simplified dashboard fits viewport');
     assert.match(await page.locator('main').getAttribute('class')||'',/tm-dark/,'graphite theme should be the default');
     await goAdmin('Plant Acquisition & Onboarding');
-    assert.equal(await adminNav('Plant Acquisition & Onboarding').getAttribute('aria-current'), 'page');
+    assert.equal(await tab('Onboarding').getAttribute('aria-current'), 'page');
     await page.getByLabel('Plant Master search').waitFor();
+    await page.getByRole('button',{name:'Select location',exact:true}).click();
+    await page.getByLabel('City or area').fill('Panvel');
+    await button('Search location').click();
+    const nearby=page.locator('article').filter({hasText:'Synthetic Concrete'});
+    await nearby.waitFor();assert.equal(await page.getByText('Far Concrete',{exact:true}).count(),0);
+    assert(locationSearches>0);
+    await button('Load more Google plants').click();
+    await page.getByText('Second Nearby Concrete',{exact:true}).waitFor();
+    assert.equal(pageTwoSearches,1);assert.equal(await nearby.count(),1,'Repeated Google Place ID renders once');
+    assert.equal(await nearby.getByRole('button',{name:'Invite Plant',exact:true}).count(),1);
+    assert.equal(await nearby.getByRole('button',{name:'Onboard Plant',exact:true}).count(),1);
+    assert.equal(await nearby.getByRole('button',{name:'Plant Profile',exact:true}).count(),1);
+    await page.getByRole('button',{name:'Select location',exact:true}).click();
+    await button('Clear location').click();
     await goAdmin('Plant Acquisition & Onboarding');
-    await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Plans & Payments',exact:true}).click();
+    await goAdmin('Plans & Payments');
     const paymentDirectory=page.getByRole('region',{name:'Plans and payments'});
     const expiryCard=paymentDirectory.locator('article').filter({hasText:'Fixture Monthly'});
     await expiryCard.getByText(/\d+m remaining/).first().waitFor();
@@ -359,6 +378,13 @@ try {
     catalogReadFails=false;
     await catalog.getByRole('button',{name:'Refresh pricing'}).click();
     await catalog.getByText('Catalog version 1',{exact:true}).waitFor();
+    const planCard=paymentDirectory.locator('article').filter({hasText:'Synthetic Plant A'});
+    await planCard.getByText('Select plan',{exact:true}).click();
+    const choices=planCard.getByRole('group',{name:'Published subscription plans'});
+    await choices.getByRole('button',{name:/Enterprise 360 Annual/}).click();
+    assert.equal(await choices.getByRole('button',{name:/Enterprise 360 Annual/}).getAttribute('aria-pressed'),'true');
+    assert.equal(await planCard.getByRole('button',{name:'Copy selected plan information'}).isEnabled(),true);
+    assert.equal(await planCard.getByRole('button',{name:'Generate payment link'}).count(),0,'No fabricated payment action');
     const promotionPrice=catalog.getByLabel('Promotion · 30 days (INR)',{exact:true});
     const revisionReason=catalog.getByLabel('Reason for revision (10–500 characters)',{exact:true});
     const publishPrice=catalog.getByRole('button',{name:'Publish price version',exact:true});
@@ -393,11 +419,11 @@ try {
       assert.deepEqual(selected,['rgb(7, 8, 13)', mode === 'Light' ? 'rgb(255, 130, 1)' : 'rgb(255, 120, 0)'],'selected theme uses readable graphite on orange');
     }
     await page.reload();
-    await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();
-    assert.equal(await adminNav('Settings').getAttribute('aria-current'),'page');
+    await page.getByRole('heading',{name:'TrackMyRMC Admin',exact:true}).waitFor();
+    assert.equal(await tab('Setting').getAttribute('aria-current'),'page');
     await page.goBack();
     await page.waitForURL(url=>url.hash==='#/admin/plants');
-    await page.waitForFunction(()=>document.querySelector('.tm-sidebar [aria-current="page"]')?.textContent?.trim()==='Plant Acquisition & Onboarding');
+    await page.waitForFunction(()=>document.querySelector('.tm-app-bottom-nav [aria-current="page"]')?.textContent?.trim()==='Onboarding');
     await goAdmin('Dashboard');
     await page.waitForURL(url=>url.hash==='#/admin/dashboard');
     await goAdmin('WhatsApp Chats');
@@ -426,13 +452,13 @@ try {
     await googleCard.getByText('Invitation manually confirmed. No repeat invitation needed.').waitFor();
     assert.equal(inviteRecord.status,'confirmed');
     await goAdmin('Plant Acquisition & Onboarding');
-    await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Invitation Report',exact:true}).click();
+    await goAdmin('Invitation Report');
     await page.getByRole('region',{name:'Invitation report'}).getByText('Synthetic Concrete',{exact:true}).waitFor();
     await goAdmin('Plant Acquisition & Onboarding');
     await page.getByLabel('Google Maps location link').fill('https://maps.app.goo.gl/example');
     await button('Locate RMC Plant').click();
     await page.getByText('Choose the exact plant from the matching Google listings.',{exact:true}).waitFor();
-    await button('Onboard Plant').click();
+    await page.locator('article').filter({hasText:'Synthetic Concrete'}).getByRole('button',{name:'Onboard Plant',exact:true}).click();
     await page.getByLabel('Official owner email').waitFor();
     await button('Plant not on Google Maps? Add by address').click();
     await page.getByLabel('Plant name',{exact:true}).fill('Manual CI Plant');
@@ -498,7 +524,7 @@ try {
     await button('Refresh registered plants').click();
     assert.equal(await button('Open registered plants').count(),0,'Plant Master opens directly');
     await page.getByText('Fixture Owner').first().waitFor();
-    await button('Open plant record').click();
+    await page.locator('article').filter({hasText:'Synthetic Plant A'}).getByRole('button',{name:'Onboard Plant',exact:true}).click();
     await page.getByText('Test Supervisor').waitFor();
     const advanced=page.locator('summary').filter({hasText:'Plant profile, owner assignment, billing & advanced controls'});
     if(await advanced.locator('xpath=..').getAttribute('open')===null)await advanced.click();
@@ -558,6 +584,7 @@ try {
     await page.getByLabel('Registered Plant Owner account ID',{exact:true}).fill('previous-account-id');
     await page.getByLabel('Reason for privileged change',{exact:true}).fill('Unsent private account reason');
     assert.equal(await page.getByLabel('Fresh authenticator code',{exact:true}).count(),0,'Fresh authenticator code must be removed from admin settings');
+    await goAdmin('Settings');
     await button('Sign out').click();await page.getByRole('heading',{name:'Central Admin sign in',exact:true}).waitFor();
     await page.getByText(failedLogout?'Signed out locally. Server revocation could not be confirmed; the session expires automatically.':'Signed out and server session revoked.',{exact:true}).waitFor();
     await page.reload();
@@ -572,11 +599,11 @@ try {
     assert.equal(await page.getByRole('heading',{name:/Step 2 — Channel Created:/}).count(),0);
     assert.equal(await button('Close plant record').count(),0);
     await goAdmin('Plant Acquisition & Onboarding');
-    await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Invitation Report',exact:true}).click();
+    await goAdmin('Invitation Report');
     await page.getByRole('region',{name:'Invitation report'}).getByText('Synthetic Concrete',{exact:true}).waitFor();
     assert.equal(await page.getByText('Recipient WhatsApp number',{exact:true}).count(),0,'Invitation recipient is not persisted in report');
     await goAdmin('Plant Acquisition & Onboarding');
-    await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Plans & Payments',exact:true}).click();
+    await goAdmin('Plans & Payments');
     await page.getByText('Commercial plan catalog',{exact:true}).click();
     await catalog.getByText('Catalog version 2',{exact:true}).waitFor();
     assert.equal(await promotionPrice.inputValue(),'1500.00','Only saved catalog prices survive account switch');

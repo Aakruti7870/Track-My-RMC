@@ -90,7 +90,40 @@ function ExpiryCountdown({endsAt,serverNow,anchor}:{endsAt:string;serverNow:stri
   const remaining=Math.max(0,Math.floor((end-server-Math.max(0,now-anchor))/1000));
   return <span>{remaining===0?'Period ended — refresh status':Math.floor(remaining/86400)+'d '+Math.floor(remaining%86400/3600)+'h '+Math.floor(remaining%3600/60)+'m remaining'}</span>;
 }
-type PaymentPlant={id:string;name:string;city:string;owner_name:string|null;owner_email:string|null;onboarding_approved:boolean;server_now?:string|null;subscription?:{name:string;status:string;ends_at:string;starts_at:string}|null;promotion?:{status:string;radius_km:number;ends_at:string|null}|null};
+type PaymentPlant={id:string;name:string;city:string;owner_name:string|null;owner_email:string|null;owner_active?:boolean;onboarding_approved:boolean;server_now?:string|null;subscription?:{name:string;status:string;ends_at:string;starts_at:string}|null;promotion?:{status:string;radius_km:number;ends_at:string|null}|null};
+const PLAN_LABELS:Record<string,string>={ESSENTIAL_1M:'Monthly',PROFESSIONAL_3M:'Professional Quarterly',BUSINESS_6M:'Business Plus · 6 months',ENTERPRISE_12M:'Enterprise 360 Annual'};
+type PublishedPlan={sku:string;amount_minor:number};
+function SelectPlantPlan({plant}:{plant:PaymentPlant}){
+  const [plans,setPlans]=useState<PublishedPlan[]>([]),[version,setVersion]=useState<number|null>(null),[selected,setSelected]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+  const [attempt,setAttempt]=useState(0),[open,setOpen]=useState(false);
+  useEffect(()=>{
+    if(!open)return;
+    let active=true;setBusy(true);setError('');setPlans([]);setVersion(null);setSelected('');setMessage('');
+    apiClient.get('/api/plant-plans/launch-catalog').then(({data})=>{
+      if(!active)return;
+      const options:PublishedPlan[]=(Array.isArray(data.plans)?data.plans:[]).filter((p:PublishedPlan)=>Object.prototype.hasOwnProperty.call(PLAN_LABELS,p.sku)&&Number.isSafeInteger(p.amount_minor)&&p.amount_minor>0);
+      if(options.length!==4||new Set(options.map(p=>p.sku)).size!==4||!Number.isSafeInteger(data.catalog_version))throw Error('Pricing unavailable');
+      setPlans(options);setVersion(data.catalog_version);
+    }).catch(()=>{if(active)setError('Published pricing unavailable. Refresh before selecting a plan.');}).finally(()=>{if(active)setBusy(false);});
+    return()=>{active=false;};
+  },[plant.id,attempt,open]);
+  const choice=plans.find(p=>p.sku===selected);
+  const price=(minor:number)=>'₹'+(minor/100).toLocaleString('en-IN',{maximumFractionDigits:2});
+  async function copyPlan(){
+    if(!choice||version===null)return;
+    const text='TrackMyRMC plan information for '+plant.name+'\n'+PLAN_LABELS[choice.sku]+' — '+price(choice.amount_minor)+' (published catalog v'+version+').\nFinal billing, eligibility and taxes are confirmed through the official owner account. No payment has been collected or access activated.\nOfficial sign-in: https://trackmyrmc.com/login';
+    try{await navigator.clipboard.writeText(text);setMessage('Plan information copied. No payment link or payment order was created.');}catch{setMessage('Clipboard unavailable. Copy the selected plan details manually.');}
+  }
+  return <details className="tm-clean-panel" onToggle={event=>setOpen(event.currentTarget.open)}><summary>Select plan</summary>
+    <p>Published package prices for this plant. Selecting a plan is informational only; it does not create a charge or grant access.</p>
+    {busy&&<p role="status">Loading pricing…</p>}{error&&<p role="alert">{error}</p>}
+    <div className="tm-app-module-grid" role="group" aria-label="Published subscription plans">{plans.map(plan=><button type="button" key={plan.sku} aria-pressed={selected===plan.sku} className="tm-app-module" onClick={()=>{setSelected(plan.sku);setMessage('');}}><span>{PLAN_LABELS[plan.sku]}</span><strong>{price(plan.amount_minor)}</strong></button>)}</div>
+    <button type="button" onClick={()=>setAttempt(n=>n+1)} disabled={busy}>Refresh published plans</button>
+    <button type="button" disabled={!choice||busy} onClick={()=>void copyPlan()}>Copy selected plan information</button>
+    <p className="tm-app-location-hint">Admin-generated provider payment links are not supported by the current checkout API. No payment URL can be generated here yet.</p>
+    {message&&<p role="status">{message}</p>}
+  </details>;
+}
 export function PlantPaymentsWorkspace({canReconcile,initialPlantId}:{canReconcile:boolean;initialPlantId:string|null}) {
   const [rows,setRows]=useState<PaymentPlant[]>([]),[selected,setSelected]=useState<string|null>(initialPlantId),[q,setQ]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[offset,setOffset]=useState(0),[total,setTotal]=useState(0);
   const generation=useRef(0);
@@ -104,11 +137,11 @@ export function PlantPaymentsWorkspace({canReconcile,initialPlantId}:{canReconci
   }
   useEffect(()=>{void load();return()=>{generation.current++;};},[]);
   return <section aria-label="Plans and payments" className="tm-clean-panel">
-    <h3>Plans &amp; Payments</h3><p>Existing verified payment records, reconciliation and refund controls. Read-only subscription and promotion expiry. No manual entitlement or expiry changes.</p>
+    <h3>Plans &amp; Payments</h3><p>Existing verified payment records, reconciliation and refund controls. Published plan selection and read-only subscription/promotion expiry. No manual entitlement or expiry changes.</p>
     {selected?<><button type="button" onClick={()=>setSelected(null)}>Back to payment plants</button><CommercialPayments key={selected} plantId={selected} canReconcile={canReconcile}/></>:<>
       <form className="tm-clean-search" onSubmit={event=>{event.preventDefault();void load();}}><label>Search onboarded plants<input value={q} maxLength={100} onChange={e=>setQ(e.target.value)}/></label><button type="submit" disabled={busy}>Find payment records</button></form>
       {error&&<p role="alert">{error}</p>}{busy&&<p role="status">Loading…</p>}
-      {rows.map(plant=><article className="tm-clean-plant-card" key={plant.id}><div className="tm-clean-plant-heading"><Factory size={24}/><div><strong>{plant.name}</strong><p>{plant.city} · {plant.owner_name||'Owner not assigned'}</p><small>{plant.owner_email||'No owner email'}</small></div></div><p>{plant.subscription?plant.subscription.name+' · '+plant.subscription.status:plant.subscription===null?'No subscription recorded':'Subscription status unavailable'}</p>{plant.subscription?.status==='ACTIVE'&&plant.server_now&&<p><ExpiryCountdown endsAt={plant.subscription.ends_at} serverNow={plant.server_now} anchor={directoryAnchor}/></p>}{plant.promotion&&<p>Promotion: {plant.promotion.status} · {plant.promotion.radius_km} km {plant.promotion.status==='ACTIVE'&&plant.promotion.ends_at&&plant.server_now&&<ExpiryCountdown endsAt={plant.promotion.ends_at} serverNow={plant.server_now} anchor={directoryAnchor}/>}</p>}<button type="button" onClick={()=>setSelected(plant.id)}>View plant payments</button></article>)}
+      {rows.map(plant=><article className="tm-clean-plant-card" key={plant.id}><div className="tm-clean-plant-heading"><Factory size={24}/><div><strong>{plant.name}</strong><p>{plant.city} · {plant.owner_name||'Owner not assigned'}</p><small>{plant.owner_email||'No owner email'}</small></div></div><p>{plant.subscription?plant.subscription.name+' · '+plant.subscription.status:plant.subscription===null?'No subscription recorded':'Subscription status unavailable'}</p>{plant.subscription?.status==='ACTIVE'&&plant.server_now&&<p><ExpiryCountdown endsAt={plant.subscription.ends_at} serverNow={plant.server_now} anchor={directoryAnchor}/></p>}{plant.promotion&&<p>Promotion: {plant.promotion.status} · {plant.promotion.radius_km} km {plant.promotion.status==='ACTIVE'&&plant.promotion.ends_at&&plant.server_now&&<ExpiryCountdown endsAt={plant.promotion.ends_at} serverNow={plant.server_now} anchor={directoryAnchor}/>}</p>}{canReconcile&&plant.owner_active!==false&&<SelectPlantPlan key={plant.id} plant={plant}/>}<button type="button" onClick={()=>setSelected(plant.id)}>View plant payments</button></article>)}
       {!busy&&!error&&!rows.length&&<p>No approved plants with assigned owners match this search.</p>}
       <div><button type="button" disabled={busy||offset===0} onClick={()=>void load(Math.max(0,offset-20))}>Previous payment page</button> <button type="button" disabled={busy||offset+20>=total} onClick={()=>void load(offset+20)}>Next payment page</button></div>
     </>}
