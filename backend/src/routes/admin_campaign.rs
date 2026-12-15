@@ -565,7 +565,9 @@ pub async fn invite_plant(
     let place = super::plant_onboarding::checked_place_id(&body.place_id)?;
     let label = body.plant_label.trim();
     if !(2..=160).contains(&label.chars().count()) || label.chars().any(char::is_control) {
-        return Err(AppError::BadRequest("Enter the confirmed plant name".into()));
+        return Err(AppError::BadRequest(
+            "Enter the confirmed plant name".into(),
+        ));
     }
     let recipient = normalized(&body.phone)?;
     let why = reason(&body.reason)?;
@@ -587,7 +589,9 @@ pub async fn invite_plant(
     let (phone, waba, locale) = marketing_sender(&state)?;
     let details = super::plant_onboarding::google_place_details(&state, place).await?;
     if details["businessStatus"].as_str() == Some("CLOSED_PERMANENTLY") {
-        return Err(AppError::Conflict("This plant is permanently closed".into()));
+        return Err(AppError::Conflict(
+            "This plant is permanently closed".into(),
+        ));
     }
     approved_meta_template(&state, template, image_id).await?;
     let mut tx = state.db.begin().await?;
@@ -597,11 +601,12 @@ pub async fn invite_plant(
         .bind(place)
         .execute(&mut *tx)
         .await?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM plant_acquisition_invites WHERE place_id=$1)")
-            .bind(place)
-            .fetch_one(&mut *tx)
-            .await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM plant_acquisition_invites WHERE place_id=$1)",
+    )
+    .bind(place)
+    .fetch_one(&mut *tx)
+    .await?;
     if exists {
         return Err(AppError::Conflict(
             "An invitation already exists for this place. Review its delivery status.".into(),
@@ -620,7 +625,10 @@ pub async fn invite_plant(
     .fetch_optional(&mut *tx)
     .await?;
     let contact = contact.ok_or_else(|| {
-        AppError::Forbidden("Record independent consent for this recipient and sender in Marketing CRM first".into())
+        AppError::Forbidden(
+            "Record independent consent for this recipient and sender in Marketing CRM first"
+                .into(),
+        )
     })?;
     let segment: Uuid = sqlx::query_scalar(
         "INSERT INTO admin_marketing_segments(name,created_by) VALUES($1,$2) RETURNING id",
@@ -641,7 +649,10 @@ pub async fn invite_plant(
          VALUES($1,$2,$3,$4,$5,'SENDING',$4,NOW(),$6,$7,$8,$9,NOW()) RETURNING id",
     )
     .bind(segment)
-    .bind(format!("Plant invite: {}", label.chars().take(100).collect::<String>()))
+    .bind(format!(
+        "Plant invite: {}",
+        label.chars().take(100).collect::<String>()
+    ))
     .bind(template)
     .bind(admin.user_id)
     .bind(image_id)
@@ -679,7 +690,9 @@ pub async fn invite_plant(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"success":true,"campaign_id":campaign,"status":"pending"})))
+    Ok(Json(
+        json!({"success":true,"campaign_id":campaign,"status":"pending"}),
+    ))
 }
 
 #[derive(Deserialize)]
