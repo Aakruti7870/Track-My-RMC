@@ -755,6 +755,13 @@ pub async fn receive_meta_webhook(
                 {
                     fanout_provider_status(&state, sender_id, id, status).await;
                     if state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender_id) {
+                        crate::services::central_operational_alerts::mark_provider_status(
+                            &state,
+                            id,
+                            status,
+                            notification["biz_opaque_callback_data"].as_str(),
+                        )
+                        .await?;
                         crate::services::plant_owner_welcome::mark_whatsapp_status(
                             &state,
                             id,

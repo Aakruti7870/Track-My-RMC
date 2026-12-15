@@ -36,6 +36,26 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         return Ok(0);
     }
 
+    let stopped = super::central_operational_alerts::recipient_opted_out(
+        &state.db,
+        recipient.as_deref().expect("configuration checked"),
+    )
+    .await?;
+    if stopped {
+        return Ok(0);
+    }
+    if super::whatsapp_service::require_approved_template(
+        state,
+        template.as_deref().expect("configuration checked"),
+        &std::env::var("PLANT_OWNER_ALERT_TEMPLATE_LOCALE").unwrap_or_else(|_| "en_US".into()),
+        "UTILITY",
+    )
+    .await
+    .is_err()
+    {
+        return Ok(0);
+    }
+
     sqlx::query(
         "UPDATE plant_owner_registration_requests
          SET alert_status='UNCERTAIN',alert_error='provider_outcome_unknown',

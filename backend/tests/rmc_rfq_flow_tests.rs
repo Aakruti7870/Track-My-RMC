@@ -158,6 +158,13 @@ async fn plant_order_review_dispatches_only_to_central_admin_and_replays_once(db
     .await
     .unwrap();
     assert_eq!(recipients, vec![admin]);
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM central_operational_alerts WHERE source='plant_order_review_requests' AND category='order'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(queued, 1);
     for table in ["orders", "rmc_rfq_leads"] {
         let count: i64 = sqlx::query_scalar(&format!(
             "SELECT COUNT(*) FROM {table} WHERE customer_id=$1"
@@ -303,6 +310,13 @@ async fn approved_lead_reuses_existing_quoting_and_notifies_owner_customer(db: P
     assert_eq!(again_status, StatusCode::OK, "{again}");
     assert_eq!(again["id"], created["id"]);
     assert_eq!(again["idempotent_replay"], true);
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM central_operational_alerts WHERE category='quotation'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(queued, 1, "Canonical RFQ and lead must not send twice");
 
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM customer_quotation_requests WHERE customer_id=$1")
