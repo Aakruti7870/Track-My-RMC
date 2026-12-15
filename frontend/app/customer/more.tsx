@@ -32,6 +32,7 @@ const KYC_LABELS: Record<string, string> = {
 };
 
 const CUSTOMER_MORE_KEYS = [
+  "civil-tools",
   "customer-support",
   "account-deletion",
 ] as const;
