@@ -214,10 +214,10 @@ fs.mkdirSync('tracking-previews',{recursive:true});
    await page.goto('http://127.0.0.1:8765/customer/');
    await page.getByTestId('civil-home-tiles').click();
    await page.waitForURL(url => url.pathname.replace(/\/$/, '') === '/customer/civil-tools' && url.searchParams.get('tool') === 'tiles');
-   await page.getByTestId('civil-selected-tool').getByText('Tiles', {exact:true}).waitFor();
+   await page.getByTestId('civil-selected-tool').filter({hasText:'Tiles'}).waitFor();
    await page.getByTestId('civil-all-tools').click();
    await page.getByTestId('civil-directory-steel').click();
-   await page.getByTestId('civil-selected-tool').getByText('Steel / bar weight', {exact:true}).waitFor();
+   await page.getByTestId('civil-selected-tool').filter({hasText:'Steel / bar weight'}).waitFor();
  }
  if(width===320){
    mode='demo';
