@@ -101,16 +101,23 @@ try {
   await page.getByRole('heading', {name:'Save your recovery codes',exact:true}).waitFor();
   await page.getByLabel('I have saved the recovery codes', {exact:true}).check();
   await page.getByRole('button', {name:'Continue to Control Center',exact:true}).click();
-  await page.getByRole('heading', { name: 'Command Center', exact: true }).waitFor();
-  // Workspace navigation buttons include a descriptive caption in their accessible name.
-  await page.getByRole('navigation', { name: 'Control Center sections' })
-    .getByRole('button', { name: /^Approval Queue\b/ }).click();
+  await page.getByRole('heading', { name: 'TrackMyRMC Admin', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor();
+  const adminNav = page.getByRole('navigation', { name: 'Admin bottom navigation' });
+  await adminNav.waitFor();
+  assert.deepEqual(await adminNav.getByRole('button').allTextContents(), ['Dashboard', 'Onboarding', 'Plan & Payment', 'CRM', 'Setting']);
+  assert.equal(await adminNav.getByRole('button', { name: 'Dashboard', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await page.getByRole('navigation', { name: 'Control Center sections' }).count(), 0);
+  await page.getByLabel('Quick admin actions').getByRole('button', { name: /^Onboarding & approvals\b/ }).click();
+  await page.getByRole('heading', { name: 'Approval Queue', exact: true }).waitFor();
   const cookie =(await page.context().cookies()).find(item=>item.name==='__Secure-tmrmc-admin');
   assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite==='Strict');
   assert.equal(cookie.path,'/api/admin/auth/');
   await page.reload();
-  await page.getByRole('heading', {name:'Command Center',exact:true}).waitFor();
+  await page.getByRole('heading', {name:'TrackMyRMC Admin',exact:true}).waitFor();
+  await page.getByRole('heading', {name:'Approval Queue',exact:true}).waitFor();
   assert.match(page.url(),/#\/admin\/approvals$/);
+  assert.equal(await adminNav.getByRole('button', {name:'Dashboard',exact:true}).getAttribute('aria-current'),'page');
   await page.getByRole('button', { name: 'users', exact: true }).click();
   await page.locator('tbody').getByText('CI Central Admin', { exact: true }).waitFor();
   for (const kind of ['orders', 'support', 'audit', 'sessions']) {
@@ -145,7 +152,8 @@ try {
   assert.equal((await suspended).status(),200);
   console.log('PASS: real Control Center Owner approval and revocation require authenticated step-up');
   assert.equal(await page.evaluate(()=>sessionStorage.getItem('trackmyrmc_admin_token')),null,'bearer must not persist in browser storage');
-  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await adminNav.getByRole('button', { name: 'Setting', exact: true }).click();
+  await page.getByLabel('Settings and administration').getByRole('button', { name: 'Sign out', exact: true }).click();
   await page.getByRole('heading', { name: 'Central Admin sign in', exact: true }).waitFor();
   assert.equal(await page.evaluate(() => sessionStorage.getItem('trackmyrmc_admin_token')), null);
   const revoked=await page.request.get('http://127.0.0.1:8000/api/admin/auth/me',{headers:{Authorization:'Bearer '+token}});
