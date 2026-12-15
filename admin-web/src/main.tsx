@@ -199,14 +199,14 @@ const SCREENS = ['dashboard','overview','plants','payments','invitation-report',
 type AdminScreen = typeof SCREENS[number];
 function currentScreen(): AdminScreen {
   const value = window.location.hash.replace(/^#\/admin\//,'');
-  return value==='assign-owner'?'unowned':SCREENS.find(item=>item===value)||'dashboard';
+  return value==='assign-owner'?'unowned':SCREENS.find(item=>item===value)||'plants';
 }
 const ADMIN_MENU = [
   {page:'dashboard',label:'Dashboard',caption:'Operations overview',icon:'admin-dashboard',permissions:[]},
   {page:'overview',label:'Platform KPIs',caption:'Live metrics and service health',icon:'platform-kpis',permissions:['system.view']},
   {page:'plants',label:'Plant Master',caption:'Locate, onboard, verify and manage plants',icon:'plants',permissions:['plant.view','user.view']},
-  {page:'payments',label:'Plans & Payments',caption:'Plant subscription and promotion payment records',icon:'plants',permissions:['plant.view','user.view','payment.view']},
-  {page:'invitation-report',label:'Invitation Report',caption:'Recorded WhatsApp handoff attempts by plant',icon:'marketing-crm',permissions:['plant.view','support.manage']},
+  {page:'payments',label:'Plans & Payments',caption:'Plant subscription and promotion payment records',icon:'payment',permissions:['plant.view','user.view','payment.view']},
+  {page:'invitation-report',label:'Invitation Report',caption:'Recorded WhatsApp handoff attempts by plant',icon:'plant-reports',permissions:['plant.view','support.manage']},
   {page:'visibility',label:'Plant Visibility',caption:'Hold and restore app discovery',icon:'plant-visibility',permissions:['plant.view','plant_owners.manage','user.view']},
   {page:'approvals',label:'Approval Queue',caption:'Onboarding, plant order requests, KYC and RFQs',icon:'pending-approval',permissions:[]},
   {page:'marketing',label:'Marketing CRM',caption:'Channels, contacts and campaigns',icon:'marketing-crm',permissions:['support.manage']},
@@ -595,7 +595,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     }catch(e){setAdminNoticeError(errorMessage(e));}
   }
 
-  async function loadPlantMaster(offset=0, location=fieldLocation, query=masterSearch, city=masterCity) {
+  async function loadPlantMaster(offset=0, location=fieldLocation, query=masterSearch, city=masterCity, resetFilters=false) {
     if(!permissions.includes('plant.view')||!permissions.includes('user.view')){
       setMasterError('Plant and user directory permissions are required.');return;
     }
@@ -604,7 +604,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     setMasterDetail(null);setMasterDetailError('');setMasterItems([]);
     try{
       const response=await apiClient.get('/api/control-center/plants/master',{params:{
-        q:query,city,state:masterState,status:masterStatus,owner:masterOwner,limit:20,offset,...(location?{lat:location.lat,lng:location.lng}:{})
+        q:query,city,state:resetFilters?'':masterState,status:resetFilters?'all':masterStatus,owner:resetFilters?'all':masterOwner,limit:20,offset,...(location?{lat:location.lat,lng:location.lng}:{})
       }});
       setMasterItems(response.data?.items||[]);
       setMasterTotal(Number(response.data?.total||0));
@@ -658,7 +658,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     setMasterSearch('');setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');
     navigateAdmin('plants');
     // Explicit location is also passed to these calls; React state updates are asynchronous.
-    await loadPlantMaster(0,location,'','');
+    await loadPlantMaster(0,location,'','',true);
     const query=location.label==='Current location'?'ready mix concrete plant':'ready mix concrete plant in '+location.label;
     setPlacesQuery(query.slice(0,120));await searchGooglePlaces(undefined,query.slice(0,120),location);
   }
@@ -1903,7 +1903,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
             {isCentral&&fieldLocationOpen&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<section className="tm-field-location-panel" aria-label="Search location">
               <button type="button" disabled={fieldLocationBusy} onClick={chooseCurrentLocation}><LocateFixed size={17}/> Use current location</button>
               <form onSubmit={chooseFieldArea}><label>City or area<input aria-label="Discovery city or area" value={fieldArea} maxLength={90} onChange={e=>setFieldArea(e.target.value)} required placeholder="City, district or PIN code"/></label><button type="submit" disabled={fieldLocationBusy}>Search location</button></form>
-              <button type="button" onClick={()=>{setFieldLocation(null);setFieldLocationOpen(false);navigateAdmin('plants');void loadPlantMaster(0,null,'','');}}>Clear location</button>
+              <button type="button" onClick={()=>{setFieldLocation(null);setFieldLocationOpen(false);setGooglePlaces([]);setPlacesQuery('');setMasterSearch('');setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');navigateAdmin('plants');void loadPlantMaster(0,null,'','',true);}}>Clear location</button>
               {fieldLocationError&&<p role="alert">{fieldLocationError}</p>}
             </section>}
             {isCentral&&<nav className="tm-field-modules" aria-label="Field operations">
@@ -2032,13 +2032,13 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                 </form>
                 {permissions.includes('plant_owners.manage')&&<button type="button" disabled={masterLoading||placesLoading||ownerAssignmentBusy||onboardBusy||staffInviteBusy||plantRecordBusy||geocodeBusy}
                   onClick={()=>beginManualPlant()} style={{...buttonStyle,marginTop:8,background:'var(--tm-raised)',color:'var(--tm-text)',border:'1px solid var(--tm-border)'}}>Add / Onboard New Plant</button>}
-                <form className="tm-field-search" onSubmit={event=>{event.preventDefault();const q=placesQuery.trim();void loadPlantMaster(0,fieldLocation,q,'').then(()=>searchGooglePlaces(undefined,('ready mix concrete plant '+q).trim().slice(0,120)));}}>
-                  <label>Search city, plant name or required information<input aria-label="Field plant search" value={placesQuery} maxLength={100} onChange={e=>setPlacesQuery(e.target.value)} placeholder="Plant name, city or PIN code"/></label>
+                <form className="tm-field-search" onSubmit={event=>{event.preventDefault();const q=masterSearch.trim();setMasterCity('');setMasterState('');setMasterStatus('all');setMasterOwner('all');setPlacesQuery(q);void loadPlantMaster(0,fieldLocation,q,'',true).then(()=>searchGooglePlaces(undefined,('ready mix concrete plant '+q).trim().slice(0,120)));}}>
+                  <label>Search city, plant name or required information<input aria-label="Field plant search" value={masterSearch} maxLength={100} onChange={e=>setMasterSearch(e.target.value)} placeholder="Plant name, city or PIN code"/></label>
                   <button type="submit" disabled={placesLoading||masterLoading}>Search</button>
                 </form>
                 {googlePlaces.length>0&&!selectedGooglePlant&&!masterDetail&&<div style={{display:'grid',gap:8,marginTop:12}}>
                   <strong>Choose the matching Google Maps plant</strong>
-                  {googlePlaces.filter(item=>!masterItems.some(registered=>registered.google_place_id===item.place_id)).map(item=><article key={item.place_id} className="tm-field-plant-card">
+                  {googlePlaces.filter(item=>!masterItems.some(registered=>registered.google_place_id===item.place_id)).map(item=><article key={item.place_id} aria-label={item.name+' Google listing'} className="tm-field-plant-card">
                     <div className="tm-field-plant-heading"><Factory size={24}/><div><strong>{item.name}</strong><p>{item.address}</p><small>Google Maps listing · Registration not confirmed</small></div></div>
                     <div className="tm-field-card-actions">
                       {permissions.includes('support.manage')&&<InvitePlant plant={{place_id:item.place_id,name:item.name}}/>}

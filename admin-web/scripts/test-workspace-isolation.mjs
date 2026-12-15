@@ -124,10 +124,12 @@ try {
         return reply({success:true,status:'PENDING'});
       }
       if(path==='/api/plant-onboarding/places')return reply({configured:true,places:[{place_id:'ChIJ_synthetic',name:'Synthetic Concrete',address:'Synthetic address',city:'Panvel',state:'Maharashtra',pincode:'410206'}]});
+      if(path==='/api/control-center/field-invitations')return reply({items:[{key:'plant:synthetic-plant',plant_name:'Synthetic Plant A',attempts:['2026-12-15T06:00:00Z']}],has_more:false});
       if(path==='/api/control-center/plants/master')return reply({items:[{
         id:'synthetic-plant',name:'Synthetic Plant A',code:'PLANT-TEST',city:'Panvel',state:'Maharashtra',
         address:'Example test address',owner_name:'Fixture Owner',owner_email:'fixture-owner@example.invalid',
-        owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:1
+        owner_active:true,active:true,google_place_id:null,onboarding_approved:true,staff_count:1,
+        ...(url.searchParams.get('include_commercial')==='true'?{server_now:'2026-12-15T06:00:00Z',subscription:{plan_code:'ESSENTIAL_1M',name:'Monthly',status:'ACTIVE',starts_at:'2026-12-15T06:00:00Z',ends_at:'2027-01-15T06:00:00Z'}}:{})
       }],total:1});
       if(path==='/api/control-center/plants/synthetic-plant/governance')return reply({
         plant_id:'synthetic-plant',plant_name:'Synthetic Plant A',active:true,intake_mode:'RFQ_ONLY',
@@ -314,6 +316,12 @@ try {
     assert.equal(new Set(labels).size,labels.length,'Each navigation destination appears once');
     assert.equal(await checkViewportFit(),true,'Simplified dashboard fits viewport');
     assert.match(await page.locator('main').getAttribute('class')||'',/tm-dark/,'graphite theme should be the default');
+    await page.getByRole('navigation',{name:'Field operations'}).getByRole('button',{name:'Invitation Report',exact:true}).click();
+    await page.getByRole('region',{name:'Invitation report'}).getByRole('rowheader',{name:'Synthetic Plant A'}).waitFor();
+    assert.equal(await page.getByRole('region',{name:'Invitation report'}).getByRole('columnheader').count(),9);
+    await page.getByRole('navigation',{name:'Field operations'}).getByRole('button',{name:'Plans & Payments',exact:true}).click();
+    await page.getByText('Monthly · ACTIVE',{exact:true}).waitFor();
+    assert.match(await page.getByText(/remaining$/).first().textContent(),/\d+d \d+h \d+m remaining/);
     await goAdmin('Plant Master');
     assert.equal(await adminNav('Plant Master').getAttribute('aria-current'), 'page');
     await page.getByLabel('Plant Master search').waitFor();
@@ -373,9 +381,9 @@ try {
     await page.getByLabel('Google Maps location link').fill('https://maps.app.goo.gl/example');
     await button('Locate RMC Plant').click();
     await page.getByText('Choose the exact plant from the matching Google listings.',{exact:true}).waitFor();
-    await button('Select plant').click();
+    await page.getByRole('article',{name:'Synthetic Concrete Google listing'}).getByRole('button',{name:'Login Access',exact:true}).click();
     await page.getByLabel('Official owner email').waitFor();
-    await button('Plant not on Google Maps? Add by address').click();
+    await button('Add / Onboard New Plant').click();
     await page.getByLabel('Plant name',{exact:true}).fill('Manual CI Plant');
     await page.getByLabel('Complete plant address').fill('Synthetic batching plant address');
     await page.getByLabel('Latitude',{exact:true}).fill('19.02');

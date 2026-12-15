@@ -21,7 +21,9 @@ pub struct RecordInvitation {
 fn valid_place_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 fn valid_phone(value: &str) -> bool {
@@ -61,7 +63,11 @@ pub async fn record(
             }
         }
         (None, Some(place)) if valid_place_id(place) => format!("google:{place}"),
-        _ => return Err(AppError::BadRequest("Select exactly one plant identity".into())),
+        _ => {
+            return Err(AppError::BadRequest(
+                "Select exactly one plant identity".into(),
+            ))
+        }
     };
     let opted_out: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs WHERE phone_e164=$1)
@@ -85,7 +91,9 @@ pub async fn record(
     .fetch_one(&mut *tx)
     .await?;
     if count >= 8 {
-        return Err(AppError::BadRequest("Eight invitation attempts already recorded".into()));
+        return Err(AppError::BadRequest(
+            "Eight invitation attempts already recorded".into(),
+        ));
     }
     sqlx::query(
         "INSERT INTO central_field_invitations(plant_key,invitation_no,actor_id)

@@ -123,7 +123,7 @@ const menu = admin.slice(admin.indexOf("const ADMIN_MENU ="), admin.indexOf("con
 const menuPages = [...menu.matchAll(/page:'([^']+)'/g)].map(([, page]) => page);
 const webIcons = [...menu.matchAll(/page:'([^']+)'.*?icon:'([^']+)'/g)];
 const expectedAdminPages = [
-  "dashboard", "overview", "plants", "visibility", "approvals", "marketing", "chats",
+  "dashboard", "overview", "plants", "payments", "invitation-report", "visibility", "approvals", "marketing", "chats",
   "automation", "governance", "reviewer", "admin-access", "unowned", "diagnostics",
   "capabilities", "sessions", "settings", "account",
 ];

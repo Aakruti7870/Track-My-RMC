@@ -707,6 +707,7 @@ pub struct PlantMasterFilter {
     area: Option<String>,
     lat: Option<f64>,
     lng: Option<f64>,
+    include_commercial: Option<bool>,
     owner: Option<String>,
     status: Option<String>,
     limit: Option<i64>,
@@ -730,6 +731,10 @@ pub async fn list_plant_master(
 ) -> Result<Json<serde_json::Value>, AppError> {
     admin.require("plant.view")?;
     admin.require("user.view")?; // Owner email and employee identities are personal data.
+    let include_commercial = filters.include_commercial.unwrap_or(false);
+    if include_commercial {
+        admin.require("payment.view")?;
+    }
     let q = bounded_plant_filter(filters.q, "search")?;
     let city = bounded_plant_filter(filters.city, "city")?;
     let state_filter = bounded_plant_filter(filters.state, "state")?;
@@ -737,7 +742,11 @@ pub async fn list_plant_master(
     let area = bounded_plant_filter(filters.area, "area")?;
     let (lat, lng) = match (filters.lat, filters.lng) {
         (None, None) => (None, None),
-        (Some(a), Some(b)) if (-90.0..=90.0).contains(&a) && (-180.0..=180.0).contains(&b) => (Some(a), Some(b)),
+        (Some(a), Some(b))
+            if (-90.0..=90.0).contains(&a) && (-180.0..=180.0).contains(&b) =>
+        {
+            (Some(a), Some(b))
+        }
         _ => return Err(AppError::BadRequest("Invalid discovery coordinates".into())),
     };
     let owner = filters.owner.as_deref().unwrap_or("all");
@@ -808,7 +817,9 @@ pub async fn list_plant_master(
                    SELECT 1 FROM plant_listing_requests lr
                    WHERE lr.plant_id = p.id AND lr.status = 'APPROVED')))
     "#;
-    let predicate = format!("{predicate} AND ($8::double precision IS NULL OR (p.latitude IS NOT NULL AND p.longitude IS NOT NULL AND ({distance}) <= 50.0))");
+    let predicate = format!(
+        "{predicate} AND ($8::double precision IS NULL OR (p.latitude IS NOT NULL AND p.longitude IS NOT NULL AND ({distance}) <= 50.0))"
+    );
     let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {predicate}"))
         .bind(&q)
         .bind(&city)
@@ -835,6 +846,27 @@ pub async fn list_plant_master(
             'distance_km',({distance}),
             'grades',ARRAY(SELECT DISTINCT grade FROM plant_rate_cards r WHERE r.plant_id=p.id AND r.active AND r.effective_from<=CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to>=CURRENT_DATE) ORDER BY grade),
             'owner_active',COALESCE(u.is_active,FALSE),
+            'server_now', CASE WHEN $12::boolean THEN NOW() END,
+            'subscription', CASE WHEN $12::boolean THEN (
+                SELECT jsonb_build_object('plan_code',plan.plan_code,'name',plan.name,
+                    'starts_at',s.current_period_start,'ends_at',s.current_period_end,
+                    'status',CASE WHEN s.status='CANCELLED' THEN 'CANCELLED'
+                        WHEN s.current_period_end<=NOW() THEN 'EXPIRED'
+                        WHEN s.status='ACTIVE' AND s.current_period_start>NOW() THEN 'SCHEDULED'
+                        ELSE s.status END)
+                FROM plant_plan_subscriptions s JOIN plant_subscription_plans plan ON plan.id=s.plan_id
+                WHERE s.plant_id=p.id
+                ORDER BY CASE WHEN s.status='ACTIVE' AND s.current_period_start<=NOW()
+                    AND s.current_period_end>NOW() THEN 0 ELSE 1 END,
+                    s.current_period_end DESC,s.id DESC LIMIT 1
+            ) END,
+            'promotion', CASE WHEN $12::boolean THEN (
+                SELECT jsonb_build_object('radius_km',pr.radius_km,'ends_at',pr.ends_at,
+                    'status',CASE WHEN pr.status='ACTIVE' AND pr.ends_at<=NOW() THEN 'EXPIRED'
+                        WHEN pr.status='ACTIVE' AND pr.starts_at>NOW() THEN 'SCHEDULED'
+                        ELSE pr.status END)
+                FROM plant_promotions pr WHERE pr.plant_id=p.id ORDER BY pr.ends_at DESC NULLS LAST LIMIT 1
+            ) END,
             'onboarding_approved',EXISTS(
                 SELECT 1 FROM plant_listing_requests lr
                 WHERE lr.plant_id=p.id AND lr.status='APPROVED'),
@@ -855,6 +887,7 @@ pub async fn list_plant_master(
     .bind(lng)
     .bind(limit)
     .bind(offset)
+    .bind(include_commercial)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
