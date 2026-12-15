@@ -317,7 +317,8 @@ try {
     await goAdmin('Plant Acquisition & Onboarding');
     assert.equal(await adminNav('Plant Acquisition & Onboarding').getAttribute('aria-current'), 'page');
     await page.getByLabel('Plant Master search').waitFor();
-    await goAdmin('Plans & Payments');
+    await goAdmin('Plant Acquisition & Onboarding');
+    await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Plans & Payments',exact:true}).click();
     await page.getByText('Commercial plan catalog',{exact:true}).click();
     const catalog=page.getByRole('region',{name:'Commercial plan pricing'});
     await catalog.getByText('Could not load commercial catalog. Refresh before editing.').waitFor();
@@ -387,7 +388,8 @@ try {
     await whatsapp.click();
     page.once('dialog',dialog=>dialog.accept());
     await googleCard.getByRole('button',{name:'Mark invitation sent'}).click();
-    await goAdmin('Invitation Report');
+    await goAdmin('Plant Acquisition & Onboarding');
+    await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Invitation Report',exact:true}).click();
     await page.getByRole('region',{name:'Invitation report'}).getByText('Synthetic Concrete',{exact:true}).waitFor();
     await goAdmin('Plant Acquisition & Onboarding');
     await page.getByLabel('Google Maps location link').fill('https://maps.app.goo.gl/example');
@@ -525,9 +527,11 @@ try {
     assert.equal(await page.getByText('Second Custom Channel',{exact:true}).count(),0);
     assert.equal(await page.getByRole('heading',{name:/Step 2 — Channel Created:/}).count(),0);
     assert.equal(await button('Close plant record').count(),0);
-    await goAdmin('Invitation Report');
+    await goAdmin('Plant Acquisition & Onboarding');
+    await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Invitation Report',exact:true}).click();
     await page.getByText('No invitations recorded in this session.',{exact:true}).waitFor();
-    await goAdmin('Plans & Payments');
+    await goAdmin('Plant Acquisition & Onboarding');
+    await page.getByRole('navigation',{name:'Plant workspace sections'}).getByRole('button',{name:'Plans & Payments',exact:true}).click();
     await page.getByText('Commercial plan catalog',{exact:true}).click();
     await catalog.getByText('Catalog version 2',{exact:true}).waitFor();
     assert.equal(await promotionPrice.inputValue(),'1500.00','Only saved catalog prices survive account switch');
