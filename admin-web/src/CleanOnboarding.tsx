@@ -95,8 +95,9 @@ const PLAN_LABELS:Record<string,string>={ESSENTIAL_1M:'Monthly',PROFESSIONAL_3M:
 type PublishedPlan={sku:string;amount_minor:number};
 function SelectPlantPlan({plant}:{plant:PaymentPlant}){
   const [plans,setPlans]=useState<PublishedPlan[]>([]),[version,setVersion]=useState<number|null>(null),[selected,setSelected]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
-  const [attempt,setAttempt]=useState(0);
+  const [attempt,setAttempt]=useState(0),[open,setOpen]=useState(false);
   useEffect(()=>{
+    if(!open)return;
     let active=true;setBusy(true);setError('');setPlans([]);setVersion(null);setSelected('');setMessage('');
     apiClient.get('/api/plant-plans/launch-catalog').then(({data})=>{
       if(!active)return;
@@ -105,7 +106,7 @@ function SelectPlantPlan({plant}:{plant:PaymentPlant}){
       setPlans(options);setVersion(data.catalog_version);
     }).catch(()=>{if(active)setError('Published pricing unavailable. Refresh before selecting a plan.');}).finally(()=>{if(active)setBusy(false);});
     return()=>{active=false;};
-  },[plant.id,attempt]);
+  },[plant.id,attempt,open]);
   const choice=plans.find(p=>p.sku===selected);
   const price=(minor:number)=>'₹'+(minor/100).toLocaleString('en-IN',{maximumFractionDigits:2});
   async function copyPlan(){
@@ -113,7 +114,7 @@ function SelectPlantPlan({plant}:{plant:PaymentPlant}){
     const text='TrackMyRMC plan information for '+plant.name+'\n'+PLAN_LABELS[choice.sku]+' — '+price(choice.amount_minor)+' (published catalog v'+version+').\nFinal billing, eligibility and taxes are confirmed through the official owner account. No payment has been collected or access activated.\nOfficial sign-in: https://trackmyrmc.com/login';
     try{await navigator.clipboard.writeText(text);setMessage('Plan information copied. No payment link or payment order was created.');}catch{setMessage('Clipboard unavailable. Copy the selected plan details manually.');}
   }
-  return <details className="tm-clean-panel"><summary>Select plan</summary>
+  return <details className="tm-clean-panel" onToggle={event=>setOpen(event.currentTarget.open)}><summary>Select plan</summary>
     <p>Published package prices for this plant. Selecting a plan is informational only; it does not create a charge or grant access.</p>
     {busy&&<p role="status">Loading pricing…</p>}{error&&<p role="alert">{error}</p>}
     <div className="tm-app-module-grid" role="group" aria-label="Published subscription plans">{plans.map(plan=><button type="button" key={plan.sku} aria-pressed={selected===plan.sku} className="tm-app-module" onClick={()=>{setSelected(plan.sku);setMessage('');}}><span>{PLAN_LABELS[plan.sku]}</span><strong>{price(plan.amount_minor)}</strong></button>)}</div>
