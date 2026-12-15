@@ -50,13 +50,12 @@ pub async fn record(
     let mut tx = state.db.begin().await?;
     let key = match (body.plant_id, body.place_id.as_deref()) {
         (Some(id), None) => {
-            let place: Option<String> = sqlx::query_scalar(
-                "SELECT google_place_id FROM rmc_plants WHERE id=$1",
-            )
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| AppError::NotFound("Plant not found".into()))?;
+            let place: Option<String> =
+                sqlx::query_scalar("SELECT google_place_id FROM rmc_plants WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or_else(|| AppError::NotFound("Plant not found".into()))?;
             match place {
                 Some(place) if valid_place_id(&place) => format!("google:{place}"),
                 _ => format!("plant:{id}"),
@@ -84,12 +83,11 @@ pub async fn record(
         .bind(&key)
         .execute(&mut *tx)
         .await?;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM central_field_invitations WHERE plant_key=$1",
-    )
-    .bind(&key)
-    .fetch_one(&mut *tx)
-    .await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM central_field_invitations WHERE plant_key=$1")
+            .bind(&key)
+            .fetch_one(&mut *tx)
+            .await?;
     if count >= 8 {
         return Err(AppError::BadRequest(
             "Eight invitation attempts already recorded".into(),
@@ -105,7 +103,9 @@ pub async fn record(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"invitation_no":count+1,"status":"HANDOFF_RECORDED"})))
+    Ok(Json(
+        json!({"invitation_no":count+1,"status":"HANDOFF_RECORDED"}),
+    ))
 }
 
 #[derive(Deserialize)]

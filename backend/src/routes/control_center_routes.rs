@@ -742,9 +742,7 @@ pub async fn list_plant_master(
     let area = bounded_plant_filter(filters.area, "area")?;
     let (lat, lng) = match (filters.lat, filters.lng) {
         (None, None) => (None, None),
-        (Some(a), Some(b))
-            if (-90.0..=90.0).contains(&a) && (-180.0..=180.0).contains(&b) =>
-        {
+        (Some(a), Some(b)) if (-90.0..=90.0).contains(&a) && (-180.0..=180.0).contains(&b) => {
             (Some(a), Some(b))
         }
         _ => return Err(AppError::BadRequest("Invalid discovery coordinates".into())),
