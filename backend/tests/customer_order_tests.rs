@@ -335,6 +335,16 @@ async fn mobile_order_contract_uses_server_prices_and_concurrent_retries_create_
     assert_eq!(a.0, StatusCode::OK);
     assert_eq!(b.0, StatusCode::OK);
     assert_eq!(a.1["id"], b.1["id"]);
+    let alerts: Vec<Vec<String>> = sqlx::query_scalar(
+        "SELECT parameters FROM central_operational_alerts WHERE source='orders' AND category='order'",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0][1], "Test");
+    assert_eq!(alerts[0][2], "M25");
+    assert_eq!(alerts[0][3].parse::<f64>().unwrap(), 6.0);
     let money: (BigDecimal, BigDecimal) =
         sqlx::query_as("SELECT total_amount,tax_amount FROM orders WHERE customer_id=$1")
             .bind(customer)
@@ -400,6 +410,11 @@ async fn orders_enforce_kyc_site_ownership_rate_validity_and_draft_boundary(db: 
     payload["save_draft"] = json!(true);
     let (status, draft) = call(&app, "/api/customer/orders", Some(payload.clone()), &token).await;
     assert_eq!(status, StatusCode::OK);
+    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM central_operational_alerts")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(queued, 0, "Drafts must not create central alerts");
     let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM rmc_plants WHERE id=$1")
         .bind(plant)
         .fetch_one(&db)
