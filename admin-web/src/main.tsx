@@ -543,16 +543,23 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
 
   useEffect(()=>{
     if(stage!=='authenticated'||user?.role!=='central_admin')return;
-    let active=true;
-    apiClient.get('/api/notifications',{params:{limit:20}})
-      .then(response=>{
+    let active=true,inFlight=false;
+    async function refreshNotices(){
+      if(!active||inFlight)return;
+      inFlight=true;
+      try{
+        const response=await apiClient.get('/api/notifications',{params:{limit:20}});
         if(!active)return;
         setAdminNotices(response.data?.items||[]);
         setAdminUnread(Number(response.data?.unread||0));
-      })
-      .catch(e=>{if(active)setAdminNoticeError(errorMessage(e));});
-    return()=>{active=false;};
-  },[stage,user?.role]);
+        setAdminNoticeError('');
+      }catch(e){if(active)setAdminNoticeError(errorMessage(e));}
+      finally{inFlight=false;}
+    }
+    void refreshNotices();
+    const timer=window.setInterval(()=>void refreshNotices(),15000);
+    return()=>{active=false;window.clearInterval(timer);};
+  },[stage,user?.role,user?.id]);
 
 
   async function openAdminApproval(event:string) {
