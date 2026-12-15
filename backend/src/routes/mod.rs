@@ -294,6 +294,10 @@ pub fn build_app_router(state: AppState) -> Router {
             post(admin_governance::create_broadcast),
         )
         .route(
+            "/api/control-center/plants/:plant_id/driver-invitations",
+            post(driver_profile_routes::admin_invite_driver),
+        )
+        .route(
             "/api/control-center/plant-acquisition/places",
             get(plant_onboarding::search_acquisition_places),
         )
