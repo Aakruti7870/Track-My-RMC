@@ -243,7 +243,9 @@ async fn search_places_inner(
         .json(&request_body)
         .send()
         .await
-        .map_err(|_| AppError::InternalError("Location search is temporarily unavailable".to_string()))?;
+        .map_err(|_| {
+            AppError::InternalError("Location search is temporarily unavailable".to_string())
+        })?;
 
     if !response.status().is_success() {
         return Err(AppError::InternalError(
