@@ -414,7 +414,7 @@ try {
     await button('Verify and continue').click();
     await page.getByRole('heading',{name:'Manual CI Plant · Plant record'}).waitFor();
     assert.equal(stepUpVerified,true,'Step-up MFA dialog must verify authenticator and retry action');
-    await page.getByText('Register Driver',{exact:true}).click();
+    await page.locator('summary').filter({hasText:/^Register Driver$/}).click();
     await page.getByLabel('Driver name').fill('Fixture Driver');
     await page.getByLabel('Driver WhatsApp number').fill('+919000000001');
     await page.getByLabel('Registration reason',{exact:true}).fill('Synthetic driver registration');
@@ -453,7 +453,7 @@ try {
     await reservedRole.waitFor({state:'attached'});
     assert.equal(await reservedRole.evaluate(option=>option.disabled),true,'Pending invitation reserves role');
     const registeredFilters=page.locator('details').filter({has:page.locator('summary',{hasText:'Registered plants & filters'})});
-    if(!(await registeredFilters.getAttribute('open')!==null))await registeredFilters.locator('summary').click();
+    if(await registeredFilters.getAttribute('open')===null)await registeredFilters.locator('summary').click();
     await button('Refresh registered plants').click();
     assert.equal(await button('Open registered plants').count(),0,'Plant Master opens directly');
     await page.getByText('Fixture Owner').first().waitFor();
