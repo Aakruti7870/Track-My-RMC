@@ -759,7 +759,7 @@ pub struct MapLinkBody {
     pub link: String,
 }
 
-fn checked_place_id(raw: &str) -> Result<&str, AppError> {
+pub(crate) fn checked_place_id(raw: &str) -> Result<&str, AppError> {
     if !(3..=100).contains(&raw.len())
         || !raw
             .bytes()
@@ -770,7 +770,7 @@ fn checked_place_id(raw: &str) -> Result<&str, AppError> {
     Ok(raw)
 }
 
-async fn google_place_details(state: &AppState, id: &str) -> Result<Value, AppError> {
+pub(crate) async fn google_place_details(state: &AppState, id: &str) -> Result<Value, AppError> {
     let id = checked_place_id(id)?;
     let key = state
         .config
