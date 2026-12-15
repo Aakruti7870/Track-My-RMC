@@ -357,11 +357,6 @@ pub async fn marketing_overview(
              AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o WHERE o.phone_e164=c.phone_e164)))
          FROM admin_marketing_segments s LEFT JOIN admin_marketing_memberships m ON s.id=m.segment_id
          LEFT JOIN admin_marketing_contacts c ON c.id=m.contact_id
-         WHERE NOT EXISTS (
-             SELECT 1 FROM plant_acquisition_invites i
-             JOIN admin_marketing_campaign_drafts d ON d.id=i.campaign_id
-             WHERE d.segment_id=s.id
-         )
          GROUP BY s.id ORDER BY s.name LIMIT 100",
     )
     .bind(&sender)
