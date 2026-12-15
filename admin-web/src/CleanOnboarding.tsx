@@ -82,9 +82,9 @@ export function PersistentInvitationReport() {
     <button type="button" disabled={busy||offset===0} onClick={()=>void load(Math.max(0,offset-50))}>Previous report page</button> <button type="button" disabled={busy||!more} onClick={()=>void load(offset+50)}>Next report page</button>
   </section>;
 }
-function ExpiryCountdown({endsAt,serverNow}:{endsAt:string;serverNow:string}){
-  const [anchor,setAnchor]=useState(()=>performance.now()),[now,setNow]=useState(()=>performance.now());
-  useEffect(()=>{const t=performance.now();setAnchor(t);setNow(t);const timer=window.setInterval(()=>setNow(performance.now()),1000);return()=>window.clearInterval(timer);},[endsAt,serverNow]);
+function ExpiryCountdown({endsAt,serverNow,anchor}:{endsAt:string;serverNow:string;anchor:number}){
+  const [now,setNow]=useState(()=>performance.now());
+  useEffect(()=>{setNow(performance.now());const timer=window.setInterval(()=>setNow(performance.now()),1000);return()=>window.clearInterval(timer);},[endsAt,serverNow,anchor]);
   const end=Date.parse(endsAt),server=Date.parse(serverNow);
   if(!Number.isFinite(end)||!Number.isFinite(server))return <span>Expiry unavailable</span>;
   const remaining=Math.max(0,Math.floor((end-server-Math.max(0,now-anchor))/1000));
@@ -94,10 +94,11 @@ type PaymentPlant={id:string;name:string;city:string;owner_name:string|null;owne
 export function PlantPaymentsWorkspace({canReconcile,initialPlantId}:{canReconcile:boolean;initialPlantId:string|null}) {
   const [rows,setRows]=useState<PaymentPlant[]>([]),[selected,setSelected]=useState<string|null>(initialPlantId),[q,setQ]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[offset,setOffset]=useState(0),[total,setTotal]=useState(0);
   const generation=useRef(0);
+  const [directoryAnchor,setDirectoryAnchor]=useState(()=>performance.now());
   async function load(page=0){
     const request=++generation.current;
     setBusy(true);setError('');setRows([]);
-    try{const {data}=await apiClient.get('/api/control-center/plants/master',{params:{q:q.trim(),owner:'assigned',status:'approved',include_commercial:true,limit:20,offset:page}});if(request===generation.current){setRows(data.items||[]);setTotal(Number(data.total||0));setOffset(page);}}
+    try{const {data}=await apiClient.get('/api/control-center/plants/master',{params:{q:q.trim(),owner:'assigned',status:'approved',include_commercial:true,limit:20,offset:page}});if(request===generation.current){setDirectoryAnchor(performance.now());setRows(data.items||[]);setTotal(Number(data.total||0));setOffset(page);}}
     catch{if(request===generation.current)setError('Plant payment directory unavailable.');}
     finally{if(request===generation.current)setBusy(false);}
   }
@@ -107,7 +108,7 @@ export function PlantPaymentsWorkspace({canReconcile,initialPlantId}:{canReconci
     {selected?<><button type="button" onClick={()=>setSelected(null)}>Back to payment plants</button><CommercialPayments key={selected} plantId={selected} canReconcile={canReconcile}/></>:<>
       <form className="tm-clean-search" onSubmit={event=>{event.preventDefault();void load();}}><label>Search onboarded plants<input value={q} maxLength={100} onChange={e=>setQ(e.target.value)}/></label><button type="submit" disabled={busy}>Find payment records</button></form>
       {error&&<p role="alert">{error}</p>}{busy&&<p role="status">Loading…</p>}
-      {rows.map(plant=><article className="tm-clean-plant-card" key={plant.id}><div className="tm-clean-plant-heading"><Factory size={24}/><div><strong>{plant.name}</strong><p>{plant.city} · {plant.owner_name||'Owner not assigned'}</p><small>{plant.owner_email||'No owner email'}</small></div></div><p>{plant.subscription?plant.subscription.name+' · '+plant.subscription.status:plant.subscription===null?'No subscription recorded':'Subscription status unavailable'}</p>{plant.subscription?.status==='ACTIVE'&&plant.server_now&&<p><ExpiryCountdown endsAt={plant.subscription.ends_at} serverNow={plant.server_now}/></p>}{plant.promotion&&<p>Promotion: {plant.promotion.status} · {plant.promotion.radius_km} km {plant.promotion.status==='ACTIVE'&&plant.promotion.ends_at&&plant.server_now&&<ExpiryCountdown endsAt={plant.promotion.ends_at} serverNow={plant.server_now}/>}</p>}<button type="button" onClick={()=>setSelected(plant.id)}>View plant payments</button></article>)}
+      {rows.map(plant=><article className="tm-clean-plant-card" key={plant.id}><div className="tm-clean-plant-heading"><Factory size={24}/><div><strong>{plant.name}</strong><p>{plant.city} · {plant.owner_name||'Owner not assigned'}</p><small>{plant.owner_email||'No owner email'}</small></div></div><p>{plant.subscription?plant.subscription.name+' · '+plant.subscription.status:plant.subscription===null?'No subscription recorded':'Subscription status unavailable'}</p>{plant.subscription?.status==='ACTIVE'&&plant.server_now&&<p><ExpiryCountdown endsAt={plant.subscription.ends_at} serverNow={plant.server_now} anchor={directoryAnchor}/></p>}{plant.promotion&&<p>Promotion: {plant.promotion.status} · {plant.promotion.radius_km} km {plant.promotion.status==='ACTIVE'&&plant.promotion.ends_at&&plant.server_now&&<ExpiryCountdown endsAt={plant.promotion.ends_at} serverNow={plant.server_now} anchor={directoryAnchor}/>}</p>}<button type="button" onClick={()=>setSelected(plant.id)}>View plant payments</button></article>)}
       {!busy&&!error&&!rows.length&&<p>No approved plants with assigned owners match this search.</p>}
       <div><button type="button" disabled={busy||offset===0} onClick={()=>void load(Math.max(0,offset-20))}>Previous payment page</button> <button type="button" disabled={busy||offset+20>=total} onClick={()=>void load(offset+20)}>Next payment page</button></div>
     </>}
