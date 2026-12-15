@@ -149,6 +149,24 @@ pub async fn search_places(
     State(state): State<AppState>,
     Query(query): Query<PlacesQuery>,
 ) -> Result<impl IntoResponse, AppError> {
+    search_places_inner(&state, query, 6).await
+}
+
+pub async fn search_acquisition_places(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    Query(query): Query<PlacesQuery>,
+) -> Result<Json<Value>, AppError> {
+    admin.require("plant.view")?;
+    admin.require("user.view")?;
+    search_places_inner(&state, query, 20).await
+}
+
+async fn search_places_inner(
+    state: &AppState,
+    query: PlacesQuery,
+    page_size: u32,
+) -> Result<Json<Value>, AppError> {
     let q = bounded_text(&query.q, 3, 120, "Search query")?;
     let Some(key) = state.config.google_places_api_key.as_deref() else {
         return Ok(Json(json!({"configured": false, "places": []})));
@@ -161,7 +179,7 @@ pub async fn search_places(
 
     let mut request_body = json!({
         "textQuery": q,
-        "pageSize": 6,
+        "pageSize": page_size,
         "languageCode": "en",
         "regionCode": "IN"
     });
