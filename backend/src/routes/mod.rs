@@ -16,6 +16,7 @@ pub mod commercial_cashfree_sandbox;
 pub mod commercial_razorpay_test;
 pub mod concrete_transit_ai;
 pub mod control_center_routes;
+pub mod field_invitations;
 pub mod customer_order_drafts;
 pub mod customer_routes;
 pub mod customer_services;
@@ -199,6 +200,14 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/control-center/plants/onboarding-imports/:id/cancel",
             post(bulk_onboarding::cancel),
+        )
+        .route(
+            "/api/control-center/field-invitations",
+            get(field_invitations::report).post(field_invitations::record),
+        )
+        .route(
+            "/api/control-center/field-google-visibility/:place_id",
+            get(field_invitations::google_visibility),
         )
         // Central Admin Plant Master is a distinct, permission-gated read model.
         .route(
