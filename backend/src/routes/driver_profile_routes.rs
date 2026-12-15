@@ -255,7 +255,13 @@ pub async fn admin_invite_driver(
     admin.require("user.view")?;
     admin.require("plant_owners.manage")?;
     super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
-    register_driver(&state, plant, body, DriverInviteActor::Central(&admin, &headers)).await
+    register_driver(
+        &state,
+        plant,
+        body,
+        DriverInviteActor::Central(&admin, &headers),
+    )
+    .await
 }
 
 async fn register_driver(
@@ -318,7 +324,8 @@ async fn register_driver(
     }
     match actor {
         DriverInviteActor::Plant(actor) if actor.role != "fleet_manager" => {
-            super::plant_staff_manager::lock_authorization(&mut tx, actor, plant, "drivers").await?;
+            super::plant_staff_manager::lock_authorization(&mut tx, actor, plant, "drivers")
+                .await?;
         }
         DriverInviteActor::Central(admin, headers) => {
             super::control_center_routes::require_recent_step_up_using(&mut *tx, admin, headers)
@@ -333,7 +340,9 @@ async fn register_driver(
             .fetch_optional(&mut *tx)
             .await?;
             if eligible.is_none() {
-                return Err(AppError::Conflict("An active approved plant and active owner are required".into()));
+                return Err(AppError::Conflict(
+                    "An active approved plant and active owner are required".into(),
+                ));
             }
         }
         DriverInviteActor::Plant(_) => {}
