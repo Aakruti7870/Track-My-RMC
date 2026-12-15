@@ -36,13 +36,10 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
         return Ok(0);
     }
 
-    let stopped: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs WHERE phone_e164=$1)",
-    )
-    .bind(WhatsAppService::normalize_phone(
+    let stopped = super::central_operational_alerts::recipient_opted_out(
+        &state.db,
         recipient.as_deref().expect("configuration checked"),
-    ))
-    .fetch_one(&state.db)
+    )
     .await?;
     if stopped {
         return Ok(0);
