@@ -1971,9 +1971,7 @@ async fn plant_acquisition_report_counts_unique_places_and_enforces_permissions(
         StatusCode::OK
     );
     assert_eq!(
-        request(&router, endpoint, Some(token), Some(body))
-            .await
-            .0,
+        request(&router, endpoint, Some(token), Some(body)).await.0,
         StatusCode::CONFLICT
     );
     let (_, report) = request(&router, endpoint, Some(token), None).await;
