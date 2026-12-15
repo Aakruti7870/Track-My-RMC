@@ -393,6 +393,30 @@ async fn mobile_order_contract_uses_server_prices_and_concurrent_retries_create_
 }
 
 #[sqlx::test]
+async fn central_alerts_cover_order_production_transit_and_completion(db: PgPool) {
+    let (_, app, customer, plant, token) = fixture(&db).await;
+    let payload = order(plant, "central-order-lifecycle");
+    let (status, _) = call(&app, "/api/customer/orders", Some(payload), &token).await;
+    assert_eq!(status, StatusCode::OK);
+    for milestone in ["produced", "in_transit", "completed"] {
+        sqlx::query("UPDATE orders SET status=$1 WHERE customer_id=$2")
+            .bind(milestone)
+            .bind(customer)
+            .execute(&db)
+            .await
+            .unwrap();
+        let queued: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM central_operational_alerts WHERE source='orders' AND category='update' AND event=$1",
+        )
+        .bind(format!("Order {}", milestone.to_uppercase()))
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(queued, 1, "Missing lifecycle alert for {milestone}");
+    }
+}
+
+#[sqlx::test]
 async fn orders_enforce_kyc_site_ownership_rate_validity_and_draft_boundary(db: PgPool) {
     let (state, app, customer, plant, token) = fixture(&db).await;
     let mut payload = order(plant, "mobile-order-boundaries");
