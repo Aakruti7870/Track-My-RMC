@@ -294,6 +294,10 @@ pub fn build_app_router(state: AppState) -> Router {
             post(admin_governance::create_broadcast),
         )
         .route(
+            "/api/control-center/plant-acquisition/invites",
+            get(admin_campaign::plant_invite_report).post(admin_campaign::invite_plant),
+        )
+        .route(
             "/api/control-center/marketing/segments",
             post(admin_governance::create_segment),
         )
