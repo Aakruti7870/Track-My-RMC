@@ -8,6 +8,7 @@ pub(crate) enum TemplateContract {
     ApprovedOnly,
     StaticText,
     StaticImage,
+    AppInvite,
 }
 
 // Static payloads allow a fixed URL CTA, but never dynamic body/button
@@ -70,6 +71,19 @@ fn static_template_contract(item: &Value, image: bool) -> bool {
 pub(crate) fn supports_template_contract(item: &Value, contract: TemplateContract) -> bool {
     match contract {
         TemplateContract::ApprovedOnly => true,
+        TemplateContract::AppInvite => {
+            const PLAY_URL: &str =
+                "https://play.google.com/store/apps/details?id=com.trackmyrmc.concreteking";
+            static_template_contract(item, false)
+                && item["components"].as_array().is_some_and(|parts| {
+                    parts.iter().any(|part| {
+                        part["type"] == "BUTTONS"
+                            && part["buttons"].as_array().is_some_and(|buttons| {
+                                buttons.iter().any(|button| button["url"] == PLAY_URL)
+                            })
+                    })
+                })
+        }
         TemplateContract::StaticText => static_template_contract(item, false),
         TemplateContract::StaticImage => static_template_contract(item, true),
     }

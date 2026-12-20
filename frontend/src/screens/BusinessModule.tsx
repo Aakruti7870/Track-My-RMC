@@ -196,7 +196,14 @@ const MODULES: Record<string, ModuleDef> = {
       { key: "role", label: "Role", placeholder: "dispatcher / operator / supervisor / accountant / quality_engineer / fleet_manager / store_manager", required: true },
     ],
   },
-  customers: { title: "Customers", subtitle: "Customers served by this plant" },
+  customers: {
+    title: "Plant Customers", subtitle: "Saved contacts and customers who ordered from this plant",
+    addLabel: "Add Customer",
+    fields: [
+      { key: "name", label: "Customer name", required: true },
+      { key: "phone", label: "WhatsApp mobile number", placeholder: "10 digits or +country code and number", required: true },
+    ],
+  },
   reports: { title: "Plant Report", subtitle: "Live operational and commercial summary" },
 };
 
@@ -241,6 +248,12 @@ function dataPath(kind: string, plantId: string) {
   return `/master/plants/${plantId}/summary`;
 }
 
+const invitationLabels: Record<string, string> = {
+  not_requested: "No invite requested", skipped: "Invite not sent", pending: "Invite queued",
+  sending: "Sending invite", accepted: "Accepted by WhatsApp", sent: "Invite sent",
+  delivered: "Invite delivered", read: "Invite read", failed: "Invite failed", uncertain: "Delivery unknown",
+};
+
 function unpackRows(kind: string, data: any): Row[] {
   const arr = kind === "rates" ? data?.rate_cards
     : kind === "mixes" ? data?.mix_designs
@@ -267,7 +280,7 @@ function unpackRows(kind: string, data: any): Row[] {
     else if (kind === "purchases") row = { id: d.id, title: `${d.receipt_number} · ${d.supplier_name || "Supplier"}`, subtitle: `₹${Math.round(d.total_amount ?? d.total ?? 0)}${d.status ? ` · ${d.status}` : ""}`, meta: d.receipt_date };
     else if (kind === "attendance") row = { id: d.id || `${idx}`, title: d.user_name || "Staff", subtitle: d.check_in_time ? `In ${attendanceTime(d.check_in_time)}` : "Not checked in", meta: d.check_out_time ? `Out ${attendanceTime(d.check_out_time)}` : "Open" };
     else if (kind === "staff") row = { id: d.id, title: d.name, subtitle: d.role_label || d.role, meta: `${d.phone || d.email || ""}${d.status ? ` · ${d.status}` : ""}` };
-    else if (kind === "customers") row = { id: d.id, title: d.name, subtitle: d.phone || d.email || "Customer", meta: `${d.orders || 0} orders · ${d.delivered_m3 || 0} m³ delivered` };
+    else if (kind === "customers") row = { id: d.id, title: d.name, subtitle: d.phone || d.email || "Customer", meta: `${d.total_orders ?? 0} orders${d.invite_status ? " · " + invitationLabels[d.invite_status] : ""}` };
     else if (kind === "fleet") row = { id: d.id, title: d.registration_number || d.tm_number, subtitle: `${d.capacity_m3} m³ capacity`, meta: d.status };
     else if (kind === "inventory") {
       const stock = d.current_stock ?? d.stock;
@@ -347,7 +360,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
     setPermissions({});
     if (!isDelegatedStaff || !token) return;
     let active = true;
-    apiGet<{ permissions: Array<{ key: string; edit: boolean; create: boolean; export: boolean }> }>("/staff/module-permissions", token)
+    apiGet<{ permissions: { key: string; edit: boolean; create: boolean; export: boolean }[] }>("/staff/module-permissions", token)
       .then(result => {
         if (active) setPermissions(Object.fromEntries(result.permissions.map(item => [item.key, item])));
       }).catch(() => { if (active) setPermissions({}); });
@@ -355,13 +368,13 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
   }, [token, isDelegatedStaff]);
   const kindGrant: Record<string, string> = {
     mixes: "mix_designs", inventory: "material_inventory", fleet: "fleet_availability",
-    rates: "rate_cards", quotations: "quotations", expenses: "expenses",
+    customers: "quotations", rates: "rate_cards", quotations: "quotations", expenses: "expenses",
     purchases: "purchases", diesel: "diesel_ledger", suppliers: "suppliers",
   };
   const modulePermission = permissions[kindGrant[kind]];
   const canEditModule = kind === "staff" ? canManageStaff : kind === "fleet" && managerFleet ? true :
     (!isDelegatedStaff || !kindGrant[kind] || modulePermission?.edit === true);
-  const canCreateModule = kind === "inventory" ? isPlantOwner || modulePermission?.create === true
+  const canCreateModule = (kind === "inventory" || kind === "customers") ? isPlantOwner || modulePermission?.create === true
     : kind === "fleet" ? isPlantOwner || (user?.role === "fleet_manager" ? modulePermission?.create === true : managerFleet)
       : canEditModule;
 
@@ -392,7 +405,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
     try {
       const tasks: Promise<any>[] = [
         apiGet<any>(dataPath(kind, plantId), token),
-        apiGet<any>(`/master/plants/${plantId}/resources`, token),
+        kind === "customers" ? Promise.resolve(null) : apiGet<any>(`/master/plants/${plantId}/resources`, token),
       ];
       if ((kind === "purchases" || kind === "diesel") && canEditModule) {
         tasks.push(apiGet<any>(`/master/plants/${plantId}/suppliers`, token).catch(() => null));
@@ -487,6 +500,12 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
         await apiPost(`/master/plants/${plantId}/mix-designs`, token, payload);
       } else if (kind === "suppliers") {
         payload.active = true; await apiPost(`/master/plants/${plantId}/suppliers`, token, payload);
+      } else if (kind === "customers") {
+        const result = await apiPost<{ invite_status: string }>(dataPath(kind, plantId), token, {
+          ...payload, whatsapp_consent: form.consent === "yes",
+        });
+        setQuery("");
+        toast("Customer saved · " + invitationLabels[result.invite_status], "success");
       } else if (kind === "quotations") {
         payload.gst_rate ??= 18; payload.transport_amount ??= 0; payload.pumping_amount ??= 0;
         await apiPost(`/ops/plants/${plantId}/quotations`, token, payload);
@@ -527,7 +546,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
         }
         await apiPost(`/business/plants/${plantId}/staff/invitations`, token, payload);
       }
-      toast("Saved", "success");
+      if (kind !== "customers") toast("Saved", "success");
       setModal(false);
       await load();
     } catch (e: any) {
@@ -688,6 +707,9 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
           </ScrollView>
         ) : null}
 
+        {kind === "customers" && plantId && canCreateModule && def.addLabel ? (
+          <Button label={def.addLabel} onPress={openForm} />
+        ) : null}
         {!plantId && !loading && !error ? <Card><AppText variant="bodyMuted">No plant is assigned to this account.</AppText></Card> : null}
         {error ? <Card><AppText style={{ color: colors.error }}>{error}</AppText><Button label="Retry" onPress={() => void reloadWorkspace()} /></Card> : null}
         {kind==="reports" && (isPlantOwner || permissions.plant_reports?.export) ? <Button label="Export plant summary" variant="outline" onPress={async()=>{
@@ -753,6 +775,12 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
                     <Badge size="sm" {...r.stockStatus} />
                   ) : kind === "fleet" && r.raw?.status ? <Badge label={r.raw.status} status={r.raw.status} size="sm" /> : null}
                 </View>
+                {kind === "customers" && canCreateModule && ["not_requested", "skipped"].includes(r.raw?.invite_status) ? (
+                  <Button label="Invite on WhatsApp" variant="outline" onPress={() => {
+                    setForm({ name: r.title, phone: r.raw.invite_phone, existing: "yes" });
+                    setModal(true);
+                  }} />
+                ) : null}
                 {kind === "fleet" && canEditModule && ["idle", "available", "maintenance"].includes(r.raw?.status) ? (
                   <Button label={r.raw?.status === "maintenance" ? "Set Available" : "Set Maintenance"} variant="outline" onPress={() => toggleFleet(r)} />
                 ) : null}
@@ -806,7 +834,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
             <View style={{ flex: 1 }}><Button label="Check In" onPress={() => attendanceAction("checkin")} loading={saving} /></View>
             <View style={{ flex: 1 }}><Button label="Check Out" variant="outline" onPress={() => attendanceAction("checkout")} /></View>
           </View>
-        ) : def.addLabel && plantId && canCreateModule ? <Button label={def.addLabel} onPress={openForm} /> : null}
+        ) : kind !== "customers" && def.addLabel && plantId && canCreateModule ? <Button label={def.addLabel} onPress={openForm} /> : null}
 
         {(kind === "purchases" || kind === "diesel") && resources ? (
           <Card style={{ gap: spacing.sm }}>
@@ -823,7 +851,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
           <View accessibilityViewIsModal style={[styles.sheet, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}>
             <ScrollView contentContainerStyle={{ gap: spacing.md, paddingBottom: spacing.lg }} keyboardShouldPersistTaps="handled">
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                <AppText variant="heading" accessibilityRole="header" style={{ flex: 1 }}>{def.addLabel}</AppText>
+                <AppText variant="heading" accessibilityRole="header" style={{ flex: 1 }}>{kind === "customers" && form.existing ? "Invite customer" : def.addLabel}</AppText>
                 <Pressable accessibilityRole="button" accessibilityLabel="Close form" onPress={() => setModal(false)} style={styles.closeControl}>
                   <Ionicons name="close" size={24} color={colors.onSurface} />
                 </Pressable>
@@ -860,15 +888,27 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
                   <Input
                     key={f.key}
                     label={f.label}
+                    editable={!(kind === "customers" && form.existing)}
                     placeholder={f.placeholder}
                     value={form[f.key] || ""}
-                    keyboardType={f.numeric ? "numeric" : f.key === "email" ? "email-address" : "default"}
+                    keyboardType={f.key === "phone" ? "phone-pad" : f.numeric ? "numeric" : f.key === "email" ? "email-address" : "default"}
                     autoCapitalize={f.key === "email" ? "none" : undefined}
                     onChangeText={(value) => setForm((old) => ({ ...old, [f.key]: f.numeric ? value.replace(/[^0-9.-]/g, "") : value }))}
                   />
                 )
               ))}
-              <Button label="Save" onPress={submit} loading={saving} />
+              {kind === "customers" ? (
+                <View style={{ gap: spacing.sm }}>
+                  <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: form.consent === "yes" }}
+                    onPress={() => setForm(old => ({ ...old, consent: old.consent === "yes" ? "" : "yes" }))}
+                    style={{ flexDirection: "row", gap: spacing.sm, alignItems: "center", minHeight: 48 }}>
+                    <Ionicons name={form.consent === "yes" ? "checkbox" : "square-outline"} size={24} color={colors.brand} />
+                    <AppText style={{ flex: 1 }}>The customer agreed to receive a TrackMyRMC app download invitation on WhatsApp.</AppText>
+                  </Pressable>
+                  <AppText variant="caption">Invites require plant marketing to be enabled. Refresh this list to check delivery.</AppText>
+                </View>
+              ) : null}
+              <Button disabled={kind === "customers" && !!form.existing && form.consent !== "yes"} label={kind === "customers" && form.consent === "yes" ? "Save & invite" : "Save"} onPress={submit} loading={saving} />
               <Button label="Cancel" variant="outline" onPress={() => setModal(false)} />
             </ScrollView>
           </View>

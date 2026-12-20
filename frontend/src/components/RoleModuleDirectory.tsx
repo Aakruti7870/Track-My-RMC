@@ -28,7 +28,7 @@ export function RoleModuleDirectory({ role, title = "Your Modules" }: {
     if (!role || !["admin","dispatcher","operator","supervisor","accountant","quality_engineer","fleet_manager","store_manager"].includes(role) || !token) { setAllowed(null); return; }
     let active = true;
     setAllowed(null);
-    apiGet<{ permissions: Array<{key: string; view: boolean}> }>("/staff/module-permissions", token)
+    apiGet<{ permissions: {key: string; view: boolean}[] }>("/staff/module-permissions", token)
       .then(r => { if (active) setAllowed(r.permissions.filter(p => p.view).map(p => p.key)); })
       .catch(() => { if (active) setAllowed([]); });
     return () => { active = false; };
@@ -44,7 +44,7 @@ export function RoleModuleDirectory({ role, title = "Your Modules" }: {
     "business-mixes": "mix_designs", "business-inventory": "material_inventory",
     "business-suppliers": "suppliers", "business-purchases": "purchases",
     "business-fleet": "fleet_availability", "business-diesel": "diesel_ledger",
-    "business-quotations": "quotations", "business-expenses": "expenses",
+    "business-customers": "quotations", "business-quotations": "quotations", "business-expenses": "expenses",
     "business-payroll": "payroll",
     "business-reports": "plant_reports",
     "workforce-reports": "workforce", "employee-master": "employee_master",

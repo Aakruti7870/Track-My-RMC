@@ -612,38 +612,204 @@ pub async fn list_plant_customers(
     )
     .await?;
 
-    let rows = sqlx::query(
-        r#"
-        SELECT DISTINCT u.id, u.full_name, u.phone, u.email,
-               COUNT(o.id) as total_orders
-        FROM orders o
-        INNER JOIN users u ON u.id = o.customer_id
-        WHERE o.plant_id = $1
-        GROUP BY u.id, u.full_name, u.phone, u.email
-        ORDER BY u.full_name
-        "#,
-    )
-    .bind(plant_id)
-    .fetch_all(&state.db)
-    .await?;
-
-    let customers: Vec<_> = rows
-        .into_iter()
-        .map(|r| {
-            let id: Uuid = r.get("id");
-            let full_name: String = r.get("full_name");
-            let phone: Option<String> = r.get("phone");
-            let email: Option<String> = r.get("email");
-            let total_orders: i64 = r.get("total_orders");
-            json!({
-                "id": id,
-                "name": full_name,
-                "phone": phone,
-                "email": email,
-                "total_orders": total_orders
-            })
-        })
-        .collect();
-
+    let customers = plant_customers(&state.db, plant_id).await?;
     Ok(Json(json!({ "success": true, "customers": customers })))
+}
+
+async fn plant_customers(
+    db: &sqlx::PgPool,
+    plant: Uuid,
+) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+    // Only orders establish a relationship with a user. Never look up arbitrary accounts.
+    sqlx::query_scalar(
+        "WITH served AS (
+            SELECT u.id, u.full_name, u.phone, u.email, COUNT(*) AS total_orders,
+              CASE WHEN u.phone ~ '^[0-9]{10}$' THEN '+91' || u.phone
+                   ELSE '+' || ltrim(u.phone, '+') END AS phone_e164
+            FROM orders o JOIN users u ON u.id=o.customer_id
+            WHERE o.plant_id=$1 GROUP BY u.id
+         )
+         SELECT jsonb_build_object('id',COALESCE(s.id,c.id),'name',COALESCE(s.full_name,c.name),
+           'phone',COALESCE(s.phone,c.phone_e164),'email',s.email,
+           'total_orders',COALESCE(s.total_orders,0),'invite_status',c.invite_status,'invite_phone',c.phone_e164)
+         FROM served s FULL JOIN (SELECT * FROM plant_customer_contacts WHERE plant_id=$1) c
+           ON c.phone_e164=s.phone_e164
+         ORDER BY COALESCE(s.full_name,c.name)",
+    )
+    .bind(plant)
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct PlantCustomer {
+    name: String,
+    phone: String,
+    #[serde(default)]
+    whatsapp_consent: bool,
+}
+
+pub async fn add_plant_customer(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(plant): Path<Uuid>,
+    Json(input): Json<PlantCustomer>,
+) -> Result<impl IntoResponse, AppError> {
+    ensure_plant_staff_or_owner(&state, &user, plant).await?;
+    super::staff_module_permissions::require(
+        &state,
+        &user,
+        plant,
+        "quotations",
+        super::staff_module_permissions::Action::Create,
+    )
+    .await?;
+    let sender = state.config.crm_meta_phone_id().ok().flatten();
+    let active = std::env::var("DISPATCH_WHATSAPP_MARKETING_ENABLED").as_deref() == Ok("true")
+        && std::env::var("META_MARKETING_TEMPLATE_NAME").is_ok_and(|s| !s.trim().is_empty())
+        && state
+            .config
+            .meta_whatsapp_token
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    let status = save_contact(
+        &state.db,
+        plant,
+        user.user_id,
+        input,
+        sender.as_deref().filter(|_| active),
+    )
+    .await?;
+    Ok(Json(json!({"success":true,"invite_status":status})))
+}
+
+async fn save_contact(
+    db: &sqlx::PgPool,
+    plant: Uuid,
+    actor: Uuid,
+    input: PlantCustomer,
+    sender: Option<&str>,
+) -> Result<String, AppError> {
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err(AppError::BadRequest(
+            "Enter a customer name of 1–120 characters".into(),
+        ));
+    }
+    let digits =
+        crate::security::phone::canonical_login_phone(input.phone.trim()).ok_or_else(|| {
+            AppError::BadRequest("Enter 10 digits or a number with +country code".into())
+        })?;
+    let phone = format!("+{digits}");
+    let status: Option<String> = sqlx::query_scalar(
+        "INSERT INTO plant_customer_contacts
+         (plant_id,name,phone_e164,created_by,consent_at,consent_by,sender_phone_id,invite_status)
+         SELECT $1,$2,$3,$4,CASE WHEN $5 THEN now() END,CASE WHEN $5 THEN $4 END,$6,
+           CASE WHEN NOT $5 THEN 'not_requested'
+                WHEN $6::text IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM dispatch_whatsapp_plant_settings WHERE plant_id=$1 AND enabled AND marketing_enabled)
+                  OR EXISTS (SELECT 1 FROM whatsapp_marketing_opt_outs WHERE phone_e164=$3)
+                  THEN 'skipped' ELSE 'pending' END
+         ON CONFLICT (plant_id,phone_e164) DO UPDATE SET
+           consent_at=EXCLUDED.consent_at,consent_by=EXCLUDED.consent_by,
+           sender_phone_id=EXCLUDED.sender_phone_id,invite_status=EXCLUDED.invite_status
+         WHERE plant_customer_contacts.invite_status IN ('not_requested','skipped')
+           AND EXCLUDED.invite_status='pending'
+         RETURNING invite_status"
+    )
+    .bind(plant)
+    .bind(name)
+    .bind(phone)
+    .bind(actor)
+    .bind(input.whatsapp_consent)
+    .bind(sender.filter(|s| input.whatsapp_consent && !s.is_empty()))
+    .fetch_optional(db)
+    .await?;
+    status.ok_or_else(|| {
+        AppError::Conflict("This mobile number is already saved for this plant".into())
+    })
+}
+
+#[cfg(test)]
+mod plant_customer_tests {
+    use super::*;
+    #[sqlx::test]
+    async fn contact_consent_and_isolation(db: sqlx::PgPool) {
+        let owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO users(phone,hashed_password,full_name,role)
+          VALUES('fixture-owner','unused','Owner','owner') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let plants:Vec<Uuid>=sqlx::query_scalar("INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,state,pincode,contact_phone)
+         SELECT $1,'Test',code,19,73,'Test','Panvel','MH','410206','000' FROM (VALUES ('TEST1'),('TEST2')) p(code) RETURNING id")
+         .bind(owner).fetch_all(&db).await.unwrap();
+        let plant = plants[0];
+        let contact = |phone: &str, whatsapp_consent| PlantCustomer {
+            name: "Site buyer".into(),
+            phone: phone.into(),
+            whatsapp_consent,
+        };
+        assert!(
+            save_contact(&db, plant, owner, contact("invalid", true), Some("123"))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            save_contact(&db, plant, owner, contact("9000000001", false), Some("123"))
+                .await
+                .unwrap(),
+            "not_requested"
+        );
+        assert!(plant_customers(&db, plants[1]).await.unwrap().is_empty());
+        sqlx::query("INSERT INTO dispatch_whatsapp_plant_settings(plant_id,enabled,marketing_enabled) VALUES($1,true,true)").bind(plant).execute(&db).await.unwrap();
+        assert_eq!(
+            save_contact(
+                &db,
+                plant,
+                owner,
+                contact("+919000000001", true),
+                Some("123")
+            )
+            .await
+            .unwrap(),
+            "pending"
+        );
+        assert!(matches!(
+            save_contact(&db, plant, owner, contact("9000000001", true), Some("123")).await,
+            Err(AppError::Conflict(_))
+        ));
+        let rows = plant_customers(&db, plant).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["total_orders"], 0);
+        assert_eq!(rows[0]["invite_status"], "pending");
+        let customer: Uuid = sqlx::query_scalar(
+            "INSERT INTO users(phone,hashed_password,full_name,role)
+             VALUES('919000000001','unused','Buyer','customer') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let site: Uuid = sqlx::query_scalar(
+            "INSERT INTO customer_sites(customer_id,name,address_line,city,state,pincode,latitude,longitude,contact_person,contact_phone)
+             VALUES($1,'Site','Address','Panvel','MH','410206',19,73,'Buyer','9000000001') RETURNING id"
+        ).bind(customer).fetch_one(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO orders(order_number,customer_id,plant_id,site_id,concrete_grade,total_quantity_m3,delivery_date,delivery_time_slot,total_amount)
+             VALUES('CONTACT-TEST',$1,$2,$3,'M25',6,CURRENT_DATE,'10:00',100)"
+        ).bind(customer).bind(plant).bind(site).execute(&db).await.unwrap();
+        let rows = plant_customers(&db, plant).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["total_orders"], 1);
+        assert_eq!(rows[0]["id"], customer.to_string());
+        assert_eq!(rows[0]["invite_status"], "pending");
+        sqlx::query("INSERT INTO whatsapp_marketing_opt_outs(phone_e164,source) VALUES('+919000000002','whatsapp_stop')").execute(&db).await.unwrap();
+        assert_eq!(
+            save_contact(&db, plant, owner, contact("9000000002", true), Some("123"))
+                .await
+                .unwrap(),
+            "skipped"
+        );
+    }
 }

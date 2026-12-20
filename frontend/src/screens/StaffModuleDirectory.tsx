@@ -38,7 +38,7 @@ export const STAFF_MODULE_PERMISSIONS: Readonly<Record<string, string>> = {
   "business-purchases": "purchases",
   "business-fleet": "fleet_availability",
   "business-diesel": "diesel_ledger",
-  "business-quotations": "quotations",
+  "business-customers": "quotations", "business-quotations": "quotations",
   "business-expenses": "expenses",
   "business-payroll": "payroll",
   "business-reports": "plant_reports",
