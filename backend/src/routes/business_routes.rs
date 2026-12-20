@@ -621,11 +621,11 @@ async fn plant_customers(
     plant: Uuid,
 ) -> Result<Vec<serde_json::Value>, sqlx::Error> {
     // Only orders establish a relationship with a user. Never look up arbitrary accounts.
+    // OTP accounts already store international digits, even when there are ten.
     sqlx::query_scalar(
         "WITH served AS (
             SELECT u.id, u.full_name, u.phone, u.email, COUNT(*) AS total_orders,
-              CASE WHEN u.phone ~ '^[0-9]{10}$' THEN '+91' || u.phone
-                   ELSE '+' || ltrim(u.phone, '+') END AS phone_e164
+              '+' || ltrim(u.phone, '+') AS phone_e164
             FROM orders o JOIN users u ON u.id=o.customer_id
             WHERE o.plant_id=$1 GROUP BY u.id
          )
@@ -804,6 +804,51 @@ mod plant_customer_tests {
         assert_eq!(rows[0]["total_orders"], 1);
         assert_eq!(rows[0]["id"], customer.to_string());
         assert_eq!(rows[0]["invite_status"], "pending");
+
+        // The same ten digits can be an international account or a local Indian input.
+        // Neither order history nor invitation status may cross between them.
+        save_contact(&db, plant, owner, contact("+4523456789", true), Some("123"))
+            .await
+            .unwrap();
+        save_contact(&db, plant, owner, contact("4523456789", false), Some("123"))
+            .await
+            .unwrap();
+        let international: Uuid = sqlx::query_scalar(
+            "INSERT INTO users(phone,hashed_password,full_name,role)
+             VALUES('4523456789','unused','International buyer','customer') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "WITH site AS (
+                INSERT INTO customer_sites(customer_id,name,address_line,city,state,pincode,latitude,longitude,contact_person,contact_phone)
+                VALUES($1,'Site','Address','Panvel','MH','410206',19,73,'Buyer','4523456789') RETURNING id
+             )
+             INSERT INTO orders(order_number,customer_id,plant_id,site_id,concrete_grade,total_quantity_m3,delivery_date,delivery_time_slot,total_amount)
+             SELECT 'CONTACT-INTL',$1,$2,id,'M25',6,CURRENT_DATE,'10:00',100 FROM site",
+        )
+        .bind(international)
+        .bind(plant)
+        .execute(&db)
+        .await
+        .unwrap();
+        let rows = plant_customers(&db, plant).await.unwrap();
+        assert_eq!(rows.len(), 3);
+        let buyer = rows
+            .iter()
+            .find(|r| r["id"] == international.to_string())
+            .unwrap();
+        assert_eq!(buyer["invite_phone"], "+4523456789");
+        assert_eq!(buyer["invite_status"], "pending");
+        assert_eq!(buyer["total_orders"], 1);
+        let separate = rows
+            .iter()
+            .find(|r| r["invite_phone"] == "+914523456789")
+            .unwrap();
+        assert_eq!(separate["total_orders"], 0);
+        assert_eq!(separate["invite_status"], "not_requested");
+
         sqlx::query("INSERT INTO whatsapp_marketing_opt_outs(phone_e164,source) VALUES('+919000000002','whatsapp_stop')").execute(&db).await.unwrap();
         assert_eq!(
             save_contact(&db, plant, owner, contact("9000000002", true), Some("123"))
