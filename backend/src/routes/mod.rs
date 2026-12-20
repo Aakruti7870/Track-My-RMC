@@ -588,7 +588,7 @@ pub fn build_app_router(state: AppState) -> Router {
         )
         .route(
             "/api/master/plants/:plant_id/customers",
-            get(business_routes::list_plant_customers),
+            get(business_routes::list_plant_customers).post(business_routes::add_plant_customer),
         )
         // --- Business Module Operations ---
         .route(
@@ -679,7 +679,7 @@ pub fn build_app_router(state: AppState) -> Router {
         )
         .route(
             "/api/business/plants/:plant_id/customers",
-            get(business_routes::list_plant_customers),
+            get(business_routes::list_plant_customers).post(business_routes::add_plant_customer),
         )
         .route(
             "/api/master/sites/:site_id",

@@ -151,8 +151,12 @@ fs.mkdirSync(out, { recursive: true });
           role + ' Home horizontal overflow at ' + width);
         if (width === 390) await page.screenshot({ path: out + '/' + role + '-home-390.png', fullPage: true });
         const sections = await page.locator('[data-testid^="home-modules-"]').evaluateAll(nodes =>
-          nodes.map(node => node.querySelectorAll('[data-testid^="role-module-"]').length));
-        assert(sections.every(count => count > 0 && count <= 4), role + ' renders too many Home shortcuts');
+          nodes.map(node => ({
+            count: node.querySelectorAll('[data-testid^="role-module-"]').length,
+            hasCustomerAction: node.dataset.testid === 'home-modules-quick-access' &&
+              !!node.querySelector('[data-testid="role-module-add-customer"]'),
+          })));
+        assert(sections.every(({ count, hasCustomerAction }) => count > 0 && count <= (hasCustomerAction ? 5 : 4)), role + ' renders too many Home shortcuts');
         const seeAll = page.locator('[data-testid^="home-modules-"] [data-testid^="home-see-all-"]');
         assert(await seeAll.count(), role + ' needs a See All link for its longer categories');
         {

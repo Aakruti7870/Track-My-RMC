@@ -571,7 +571,9 @@ async fn process_verified_inbound(
     let phone = inbound["from"]
         .as_str()
         .filter(|_| is_marketing_stop(text))
-        .and_then(|from| dispatch_whatsapp::normalize_recipient(from).ok());
+        // Ingestion already validated the provider's international digits.
+        // A ten-digit sender ID can include the country code.
+        .map(|from| format!("+{from}"));
     if let Some(phone) = phone {
         let stop_all = text
             .trim()
@@ -811,6 +813,28 @@ mod marketing_stop_tests {
                 google_places_api_key: None,
             },
         )
+    }
+
+    #[sqlx::test]
+    async fn verified_stop_preserves_ten_digit_international_sender(db: PgPool) {
+        let state = state(db.clone());
+        let message = serde_json::json!({
+            "id": "wamid.international-stop",
+            "from": "4523456789",
+            "type": "text",
+            "text": {"body": "STOP"}
+        });
+        super::process_verified_inbound(&state, "12345", &message)
+            .await
+            .unwrap();
+        let suppressed: Vec<String> = sqlx::query_scalar(
+            "SELECT phone_e164 FROM whatsapp_marketing_opt_outs
+             WHERE phone_e164 IN ('+4523456789', '+914523456789')",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(suppressed, vec!["+4523456789"]);
     }
 
     #[sqlx::test]

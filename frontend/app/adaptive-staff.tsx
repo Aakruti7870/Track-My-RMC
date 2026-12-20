@@ -1,3 +1,4 @@
+import { addCustomerPath, canAddCustomer } from "@/src/navigation/plantCustomers";
 import React, { useCallback, useState } from "react";
 import { ActivityIndicator, ScrollView, View } from "react-native";
 import { Redirect, useFocusEffect, useRouter, type Href } from "expo-router";
@@ -89,6 +90,10 @@ function Workspace({ me, reload }: { me:Me; reload:()=>void }) {
         </View>
         {switchError ? <AppText accessibilityRole="alert">{switchError}</AppText> : null}
       </View>}
+      {!grantsLoading && !grantsError && canOpenStandardModule(me.role, workspace, grants, "quotations")
+        && canAddCustomer(me.role, grants) ? (
+        <Button label="Add Customer" onPress={() => router.push(addCustomerPath(grants?.plant_id))} />
+      ) : null}
       <Button label="Standard duties" variant="outline" onPress={()=>router.push(roleRouteFor(me.role) as Href)}/>
     </Card>
     <HomeAttendanceCard attendance={attendance}/>

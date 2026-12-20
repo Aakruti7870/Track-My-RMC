@@ -82,6 +82,11 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
     };
     let template = std::env::var("META_MARKETING_TEMPLATE_NAME").unwrap_or_default();
     let locale = std::env::var("META_MARKETING_TEMPLATE_LOCALE").unwrap_or_else(|_| "en_US".into());
+    if let Err(error) =
+        super::plant_customer_invites::tick(state, sender_id, secondary, &template, &locale).await
+    {
+        tracing::error!(?error, "Plant customer invitation worker failed");
+    }
     // No dispatch marketing is reserved until the actual WABA and static
     // payload contract are verified. A failed lookup is not a send attempt.
     if super::whatsapp_service::require_approved_template(state, &template, &locale, "MARKETING")
@@ -350,6 +355,7 @@ pub async fn mark_provider_status(
     if !matches!(status, "sent" | "delivered" | "read" | "failed") || provider_id.len() > 200 {
         return Ok(());
     }
+    super::plant_customer_invites::receipt(&state.db, provider_id, status, sender_id).await?;
     // "failed" never overwrites delivery; out-of-order updates cannot downgrade.
     let changed: Option<(Uuid, Uuid)> = sqlx::query_as(
         "UPDATE dispatch_whatsapp_marketing_events

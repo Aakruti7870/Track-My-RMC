@@ -18,6 +18,7 @@ async function assertFits(locator, viewportWidth) {
 (async () => {
   const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'], ...(process.env.OWNER_CHROMIUM_PATH ? { executablePath: process.env.OWNER_CHROMIUM_PATH } : {}) });
   try {
+    await require("./assert-plant-customers.cjs")(browser, out);
     for (const [scheme, width, height = 920] of [['light', 390], ['dark', 390], ['light', 280], ['light', 320], ['light', 360], ['light', 667, 375], ['light', 768], ['light', 1440]]) {
       const context = await browser.newContext({ viewport: { width, height } });
       await context.addInitScript(({ scheme }) => {
@@ -127,7 +128,7 @@ async function assertFits(locator, viewportWidth) {
           const summary = await page.getByTestId('owner-home-summary').evaluate(el => getComputedStyle(el).backgroundColor);
           assert.equal(summary, scheme === 'dark' ? 'rgb(18, 18, 18)' : 'rgb(250, 249, 245)');
           const quickRow = page.getByTestId('owner-quick-access-row');
-          await assertHomeCardRow(quickRow, { count: 5, shouldOverflow: width <= 390 });
+          await assertHomeCardRow(quickRow, { count: 6, shouldOverflow: width <= 390 });
           assert.equal(await page.locator('[data-testid^="owner-metric-"]').count(), 0);
           for (const id of ['owner-shortcut-insights', 'home-modules-owner-commercial', 'home-modules-owner-workforce', 'role-module-owner-drivers']) {
             assert.equal(await page.getByTestId(id).count(), 0);
@@ -189,6 +190,7 @@ async function assertFits(locator, viewportWidth) {
             await quickRow.focus();
             await page.keyboard.press('ArrowLeft');
             await page.keyboard.press('ArrowLeft');
+            await page.keyboard.press("ArrowLeft");
             assert.equal(await quickRow.evaluate(node => node.scrollLeft), 0);
             await page.keyboard.press('ArrowRight');
             assert(await quickRow.evaluate(node => node.scrollLeft > 0), 'Keyboard can reveal shortcuts');

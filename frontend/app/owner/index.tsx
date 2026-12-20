@@ -1,3 +1,4 @@
+import { withCustomerShortcut } from "@/src/navigation/plantCustomers";
 import React, { useCallback, useState } from "react";
 import { Pressable, RefreshControl, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useFocusEffect, useRouter, type Href } from "expo-router";
@@ -39,7 +40,7 @@ export default function OwnerHome() {
   const { user } = useAuth();
   const router = useRouter();
   const catalog = modulesForRole(user?.role);
-  const modules = HOME_SHORTCUTS.flatMap(([key, label]) => catalog.filter(module => module.key === key).map(module => ({ ...module, label })));
+  const modules = withCustomerShortcut(HOME_SHORTCUTS.flatMap(([key, label]) => catalog.filter(module => module.key === key).map(module => ({ ...module, label }))), plant?.id);
   useFocusEffect(useCallback(() => { void refreshPlants(); }, [refreshPlants]));
   const operations = (section = ""): Href => ({ pathname: "/owner/operations", params: { section, plantId: plant?.id ?? "" } });
   const profile: Href = { pathname: "/plant-profile", params: { assigned: "1", ...(plant ? { plantId: plant.id } : {}) } };

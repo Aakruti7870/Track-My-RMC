@@ -35,4 +35,5 @@ pub mod billing_service;
 pub mod payroll_lifecycle;
 pub mod support_cases;
 
+mod plant_customer_invites;
 pub mod quality_service;

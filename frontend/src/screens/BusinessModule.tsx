@@ -1,8 +1,9 @@
+import { addCustomerPath, invitationLabels } from "@/src/navigation/plantCustomers";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Platform, Share, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 
 import { apiGet, apiPost, apiPut } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -196,7 +197,10 @@ const MODULES: Record<string, ModuleDef> = {
       { key: "role", label: "Role", placeholder: "dispatcher / operator / supervisor / accountant / quality_engineer / fleet_manager / store_manager", required: true },
     ],
   },
-  customers: { title: "Customers", subtitle: "Customers served by this plant" },
+  customers: {
+    title: "Plant Customers", subtitle: "Saved contacts and customers who ordered from this plant",
+    addLabel: "Add Customer",
+  },
   reports: { title: "Plant Report", subtitle: "Live operational and commercial summary" },
 };
 
@@ -267,7 +271,7 @@ function unpackRows(kind: string, data: any): Row[] {
     else if (kind === "purchases") row = { id: d.id, title: `${d.receipt_number} · ${d.supplier_name || "Supplier"}`, subtitle: `₹${Math.round(d.total_amount ?? d.total ?? 0)}${d.status ? ` · ${d.status}` : ""}`, meta: d.receipt_date };
     else if (kind === "attendance") row = { id: d.id || `${idx}`, title: d.user_name || "Staff", subtitle: d.check_in_time ? `In ${attendanceTime(d.check_in_time)}` : "Not checked in", meta: d.check_out_time ? `Out ${attendanceTime(d.check_out_time)}` : "Open" };
     else if (kind === "staff") row = { id: d.id, title: d.name, subtitle: d.role_label || d.role, meta: `${d.phone || d.email || ""}${d.status ? ` · ${d.status}` : ""}` };
-    else if (kind === "customers") row = { id: d.id, title: d.name, subtitle: d.phone || d.email || "Customer", meta: `${d.orders || 0} orders · ${d.delivered_m3 || 0} m³ delivered` };
+    else if (kind === "customers") row = { id: d.id, title: d.name, subtitle: d.phone || d.email || "Customer", meta: `${d.total_orders ?? 0} orders${d.invite_status ? " · " + invitationLabels[d.invite_status] : ""}` };
     else if (kind === "fleet") row = { id: d.id, title: d.registration_number || d.tm_number, subtitle: `${d.capacity_m3} m³ capacity`, meta: d.status };
     else if (kind === "inventory") {
       const stock = d.current_stock ?? d.stock;
@@ -347,7 +351,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
     setPermissions({});
     if (!isDelegatedStaff || !token) return;
     let active = true;
-    apiGet<{ permissions: Array<{ key: string; edit: boolean; create: boolean; export: boolean }> }>("/staff/module-permissions", token)
+    apiGet<{ permissions: { key: string; edit: boolean; create: boolean; export: boolean }[] }>("/staff/module-permissions", token)
       .then(result => {
         if (active) setPermissions(Object.fromEntries(result.permissions.map(item => [item.key, item])));
       }).catch(() => { if (active) setPermissions({}); });
@@ -355,13 +359,13 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
   }, [token, isDelegatedStaff]);
   const kindGrant: Record<string, string> = {
     mixes: "mix_designs", inventory: "material_inventory", fleet: "fleet_availability",
-    rates: "rate_cards", quotations: "quotations", expenses: "expenses",
+    customers: "quotations", rates: "rate_cards", quotations: "quotations", expenses: "expenses",
     purchases: "purchases", diesel: "diesel_ledger", suppliers: "suppliers",
   };
   const modulePermission = permissions[kindGrant[kind]];
   const canEditModule = kind === "staff" ? canManageStaff : kind === "fleet" && managerFleet ? true :
     (!isDelegatedStaff || !kindGrant[kind] || modulePermission?.edit === true);
-  const canCreateModule = kind === "inventory" ? isPlantOwner || modulePermission?.create === true
+  const canCreateModule = (kind === "inventory" || kind === "customers") ? isPlantOwner || modulePermission?.create === true
     : kind === "fleet" ? isPlantOwner || (user?.role === "fleet_manager" ? modulePermission?.create === true : managerFleet)
       : canEditModule;
 
@@ -392,7 +396,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
     try {
       const tasks: Promise<any>[] = [
         apiGet<any>(dataPath(kind, plantId), token),
-        apiGet<any>(`/master/plants/${plantId}/resources`, token),
+        kind === "customers" ? Promise.resolve(null) : apiGet<any>(`/master/plants/${plantId}/resources`, token),
       ];
       if ((kind === "purchases" || kind === "diesel") && canEditModule) {
         tasks.push(apiGet<any>(`/master/plants/${plantId}/suppliers`, token).catch(() => null));
@@ -420,7 +424,10 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
   };
 
   useEffect(() => { void loadPlants(); }, [loadPlants]);
-  useEffect(() => { if (plantId) load(); }, [plantId, load]);
+  useEffect(() => { if (plantId && kind !== "customers") void load(); }, [plantId, kind, load]);
+  useFocusEffect(useCallback(() => {
+    if (plantId && kind === "customers") void load();
+  }, [plantId, kind, load]));
 
   const staffAssignments = useMemo<PlantRoleAssignment[]>(
     () => (data?.people || []).map((person: any) => ({
@@ -688,6 +695,9 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
           </ScrollView>
         ) : null}
 
+        {kind === "customers" && plantId && canCreateModule && def.addLabel ? (
+          <Button label={def.addLabel} onPress={() => router.push(addCustomerPath(plantId))} />
+        ) : null}
         {!plantId && !loading && !error ? <Card><AppText variant="bodyMuted">No plant is assigned to this account.</AppText></Card> : null}
         {error ? <Card><AppText style={{ color: colors.error }}>{error}</AppText><Button label="Retry" onPress={() => void reloadWorkspace()} /></Card> : null}
         {kind==="reports" && (isPlantOwner || permissions.plant_reports?.export) ? <Button label="Export plant summary" variant="outline" onPress={async()=>{
@@ -753,6 +763,10 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
                     <Badge size="sm" {...r.stockStatus} />
                   ) : kind === "fleet" && r.raw?.status ? <Badge label={r.raw.status} status={r.raw.status} size="sm" /> : null}
                 </View>
+                {kind === "customers" && canCreateModule && ["not_requested", "skipped"].includes(r.raw?.invite_status) ? (
+                  <Button label="Invite on WhatsApp" variant="outline"
+                    onPress={() => router.push(addCustomerPath(plantId ?? undefined, r.id))} />
+                ) : null}
                 {kind === "fleet" && canEditModule && ["idle", "available", "maintenance"].includes(r.raw?.status) ? (
                   <Button label={r.raw?.status === "maintenance" ? "Set Available" : "Set Maintenance"} variant="outline" onPress={() => toggleFleet(r)} />
                 ) : null}
@@ -806,7 +820,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
             <View style={{ flex: 1 }}><Button label="Check In" onPress={() => attendanceAction("checkin")} loading={saving} /></View>
             <View style={{ flex: 1 }}><Button label="Check Out" variant="outline" onPress={() => attendanceAction("checkout")} /></View>
           </View>
-        ) : def.addLabel && plantId && canCreateModule ? <Button label={def.addLabel} onPress={openForm} /> : null}
+        ) : kind !== "customers" && def.addLabel && plantId && canCreateModule ? <Button label={def.addLabel} onPress={openForm} /> : null}
 
         {(kind === "purchases" || kind === "diesel") && resources ? (
           <Card style={{ gap: spacing.sm }}>
@@ -862,7 +876,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
                     label={f.label}
                     placeholder={f.placeholder}
                     value={form[f.key] || ""}
-                    keyboardType={f.numeric ? "numeric" : f.key === "email" ? "email-address" : "default"}
+                    keyboardType={f.key === "phone" ? "phone-pad" : f.numeric ? "numeric" : f.key === "email" ? "email-address" : "default"}
                     autoCapitalize={f.key === "email" ? "none" : undefined}
                     onChangeText={(value) => setForm((old) => ({ ...old, [f.key]: f.numeric ? value.replace(/[^0-9.-]/g, "") : value }))}
                   />
