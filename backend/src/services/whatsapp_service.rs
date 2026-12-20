@@ -359,6 +359,16 @@ impl WhatsAppService {
         info!("WhatsApp OTP accepted by Meta Cloud API");
         Ok(())
     }
+    // Consent, STOP and first-touch checks use this exact E.164 destination.
+    // Meta expects digits only. Never infer a domestic prefix a second time.
+    fn promotion_recipient(phone: &str) -> Option<&str> {
+        let digits = phone.strip_prefix('+')?;
+        ((10..=15).contains(&digits.len())
+            && !digits.starts_with('0')
+            && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(digits)
+    }
+
     /// Marketing is an independent approved template with *fixed* message text
     /// and fixed Play Store CTA. It is never appended to the Utility body.
     /// The consent and 30-day cooldown are enforced by dispatch_marketing::tick.
@@ -382,10 +392,8 @@ impl WhatsAppService {
         {
             return Err("meta_sender_not_configured".into());
         }
-        let to = Self::normalize_phone(recipient);
-        if !(10..=15).contains(&to.len()) || !to.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err("invalid_recipient".into());
-        }
+        let to =
+            Self::promotion_recipient(recipient).ok_or_else(|| "invalid_recipient".to_string())?;
         // Template content is approved in WhatsApp Manager. No dynamic body
         // parameters can be abused to smuggle promotional text into Utility.
         let payload = json!({
@@ -720,5 +728,20 @@ mod secondary_static_marketing_contract_tests {
         );
         let dynamic = json!({"components":[{"type":"BODY","text":"Hello"},{"type":"BUTTONS","buttons":[{"type":"URL","text":"Click","url":"https://example.com/{{1}}"}]}]});
         assert!(!static_template_contract(&dynamic, false));
+    }
+}
+
+#[cfg(test)]
+mod promotion_recipient_tests {
+    use super::WhatsAppService;
+
+    #[test]
+    fn preserves_the_consented_country_code() {
+        let recipient = WhatsAppService::promotion_recipient;
+        assert_eq!(recipient("+4523456789"), Some("4523456789"));
+        assert_eq!(recipient("+919000000001"), Some("919000000001"));
+        for invalid in ["4523456789", "+04523456789", "+45 23456789", "+123"] {
+            assert_eq!(recipient(invalid), None);
+        }
     }
 }

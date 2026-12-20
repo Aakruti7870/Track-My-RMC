@@ -418,12 +418,12 @@ try {
     }
     if (user.role === 'plant_owner') {
       phase = 'owner Home shortcuts and Load Pipeline';
-      await expect(page.getByTestId('owner-quick-access').locator('[data-testid^="owner-shortcut-"]')).toHaveCount(5);
+      await expect(page.getByTestId('owner-quick-access').locator('[data-testid^="owner-shortcut-"]')).toHaveCount(6);
       const homeKeys = await page.getByTestId('owner-quick-access').locator('[data-testid^="owner-shortcut-"]').filter({ visible: true })
         .evaluateAll(nodes => nodes.map(node => node.getAttribute('data-testid').slice('owner-shortcut-'.length)));
-      assert.deepEqual(new Set(homeKeys), new Set([
-        'owner-orders', 'business-inventory', 'business-reports', 'business-fleet', 'business-quotations',
-      ]), 'Owner Home must expose the five current role shortcuts');
+      assert.deepEqual(homeKeys, [
+        'owner-orders', 'add-customer', 'business-inventory', 'business-reports', 'business-fleet', 'business-quotations',
+      ], 'Owner Home must show Add Customer second and retain all existing shortcuts');
       await expect(page.getByTestId('plant-load-pipeline')).toBeVisible();
       await expect(page.locator('[data-testid^="owner-metric-"]')).toHaveCount(0);
       for (const id of ['owner-shortcut-insights', 'home-modules-owner-commercial', 'home-modules-owner-workforce', 'role-module-owner-drivers']) {
@@ -523,12 +523,27 @@ try {
       phase = 'staff Home permission resolution';
       await expect.poll(() => successfulPaths.has('/api/staff/module-permissions')).toBe(true);
 
+      // The create action is additional to the browsable customer directory.
+      const grantResponse = await context.request.get('http://127.0.0.1:8301/api/staff/module-permissions', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(grantResponse.status(), 200);
+      const grants = await grantResponse.json();
+      assert.equal(grants.role, user.role);
+      assert.equal(grants.plant_id, currentIdentity.plant_id);
+      const canCreateCustomer = ['admin', 'accountant'].includes(user.role) &&
+        grants.permissions.some(g => g.key === 'quotations' && g.view && g.create === true);
+      if (canCreateCustomer) visibleKeys.push('add-customer');
       const quickAccess = staffHome.getByTestId('home-modules-quick-access');
       phase = 'staff Quick Access';
       await expect(quickAccess.getByRole('heading', { name: 'Quick Access', exact: true })).toBeVisible();
-      await expect.poll(async () => (await visibleModuleCards(quickAccess)).length).toBe(Math.min(4, expectedHome.length));
+      await expect.poll(async () => (await visibleModuleCards(quickAccess)).length).toBe(Math.min(4, expectedHome.length) + Number(canCreateCustomer));
       const quickKeys = await visibleModuleCards(quickAccess);
       const allowedHomeKeys = new Set(expectedHome.map(({ key }) => key));
+      if (canCreateCustomer) {
+        allowedHomeKeys.add('add-customer');
+        assert.equal(quickKeys[1], 'add-customer');
+      }
       assert.equal(new Set(quickKeys).size, quickKeys.length, 'Staff Quick Access repeats a shortcut');
       assert(quickKeys.every(key => allowedHomeKeys.has(key)), 'Staff Quick Access exposes a shortcut outside effective permissions');
 
