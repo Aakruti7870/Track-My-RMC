@@ -99,7 +99,7 @@ export function staffModulesForScope(role: string | null | undefined, scope: Sta
 // Only existing functional destinations are eligible: do not turn design ideas
 // into new routes without an accompanying API, permission and data contract.
 export const STAFF_MODULE_GROUPS: ModuleGroup[] = ["Operations", "Commercial", "Workforce", "Tools", "Account"];
-export type StaffModuleGrant = { key: string; view: boolean };
+export type StaffModuleGrant = { key: string; view: boolean; create?: boolean };
 export function visibleStaffModules(modules: RoleModule[], grants?: readonly StaffModuleGrant[], canManageStaff = false) {
   const allowed = new Set(grants?.filter(grant => grant.view).map(grant => grant.key));
   return modules.filter(module => {

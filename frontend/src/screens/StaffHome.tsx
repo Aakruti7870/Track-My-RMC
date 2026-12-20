@@ -1,3 +1,4 @@
+import { canAddCustomer, withCustomerShortcut } from "@/src/navigation/plantCustomers";
 import { screenOverflow } from "@/src/theme/sceneBackground";
 import React from "react";
 import { Platform, Pressable, RefreshControl, StyleSheet, useWindowDimensions, View } from "react-native";
@@ -84,7 +85,7 @@ export function StaffHome() {
   const { data, loading, error, refetch, reload } = useGet<HomeData>("/staff/home");
   const attendance = useHomeAttendance("staff", refetch);
   const { data: grants, loading: grantsLoading, error: grantsError, refetch: refreshGrants } =
-    useGet<{ plant_id?: string; permissions: StaffModuleGrant[] }>("/staff/module-permissions");
+    useGet<{ plant_id?: string; role?: string; permissions: StaffModuleGrant[] }>("/staff/module-permissions");
   const admin = user?.role === "admin";
   const adminPlant = admin && !grantsError ? grants?.plant_id : undefined;
   const { data: manager, refetch: refreshManager } = useGet<{ enabled: boolean; can_manage_staff?: boolean }>(admin ? "/staff/manager-access" : null);
@@ -108,7 +109,9 @@ export function StaffHome() {
           : module.key === "business-inventory" ? "Inventory" : module.label,
       }))
     : [];
-  const quickModules = admin ? adminShortcuts : modules.slice(0, 4);
+  const shortcutsForRole = admin ? adminShortcuts : modules.slice(0, 4);
+  const quickModules = !grantsError && !grantsLoading && canAddCustomer(user?.role, grants)
+    ? withCustomerShortcut(shortcutsForRole, grants?.plant_id) : shortcutsForRole;
   const roleTools = STAFF_MODULE_GROUPS.map(category => {
     const entries = modules.filter(module => module.group === category);
     const remaining = entries.filter(module => !quickModules.some(quick => quick.key === module.key));

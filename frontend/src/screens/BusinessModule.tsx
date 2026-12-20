@@ -1,8 +1,9 @@
+import { addCustomerPath, invitationLabels } from "@/src/navigation/plantCustomers";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Platform, Share, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 
 import { apiGet, apiPost, apiPut } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -199,10 +200,6 @@ const MODULES: Record<string, ModuleDef> = {
   customers: {
     title: "Plant Customers", subtitle: "Saved contacts and customers who ordered from this plant",
     addLabel: "Add Customer",
-    fields: [
-      { key: "name", label: "Customer name", required: true },
-      { key: "phone", label: "WhatsApp mobile number", placeholder: "10 digits or +country code and number", required: true },
-    ],
   },
   reports: { title: "Plant Report", subtitle: "Live operational and commercial summary" },
 };
@@ -247,12 +244,6 @@ function dataPath(kind: string, plantId: string) {
   if (kind === "inventory") return `/business/plants/${plantId}/materials`;
   return `/master/plants/${plantId}/summary`;
 }
-
-const invitationLabels: Record<string, string> = {
-  not_requested: "No invite requested", skipped: "Invite not sent", pending: "Invite queued",
-  sending: "Sending invite", accepted: "Accepted by WhatsApp", sent: "Invite sent",
-  delivered: "Invite delivered", read: "Invite read", failed: "Invite failed", uncertain: "Delivery unknown",
-};
 
 function unpackRows(kind: string, data: any): Row[] {
   const arr = kind === "rates" ? data?.rate_cards
@@ -433,7 +424,10 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
   };
 
   useEffect(() => { void loadPlants(); }, [loadPlants]);
-  useEffect(() => { if (plantId) load(); }, [plantId, load]);
+  useEffect(() => { if (plantId && kind !== "customers") void load(); }, [plantId, kind, load]);
+  useFocusEffect(useCallback(() => {
+    if (plantId && kind === "customers") void load();
+  }, [plantId, kind, load]));
 
   const staffAssignments = useMemo<PlantRoleAssignment[]>(
     () => (data?.people || []).map((person: any) => ({
@@ -500,12 +494,6 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
         await apiPost(`/master/plants/${plantId}/mix-designs`, token, payload);
       } else if (kind === "suppliers") {
         payload.active = true; await apiPost(`/master/plants/${plantId}/suppliers`, token, payload);
-      } else if (kind === "customers") {
-        const result = await apiPost<{ invite_status: string }>(dataPath(kind, plantId), token, {
-          ...payload, whatsapp_consent: form.consent === "yes",
-        });
-        setQuery("");
-        toast("Customer saved · " + invitationLabels[result.invite_status], "success");
       } else if (kind === "quotations") {
         payload.gst_rate ??= 18; payload.transport_amount ??= 0; payload.pumping_amount ??= 0;
         await apiPost(`/ops/plants/${plantId}/quotations`, token, payload);
@@ -546,7 +534,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
         }
         await apiPost(`/business/plants/${plantId}/staff/invitations`, token, payload);
       }
-      if (kind !== "customers") toast("Saved", "success");
+      toast("Saved", "success");
       setModal(false);
       await load();
     } catch (e: any) {
@@ -708,7 +696,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
         ) : null}
 
         {kind === "customers" && plantId && canCreateModule && def.addLabel ? (
-          <Button label={def.addLabel} onPress={openForm} />
+          <Button label={def.addLabel} onPress={() => router.push(addCustomerPath(plantId))} />
         ) : null}
         {!plantId && !loading && !error ? <Card><AppText variant="bodyMuted">No plant is assigned to this account.</AppText></Card> : null}
         {error ? <Card><AppText style={{ color: colors.error }}>{error}</AppText><Button label="Retry" onPress={() => void reloadWorkspace()} /></Card> : null}
@@ -776,10 +764,8 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
                   ) : kind === "fleet" && r.raw?.status ? <Badge label={r.raw.status} status={r.raw.status} size="sm" /> : null}
                 </View>
                 {kind === "customers" && canCreateModule && ["not_requested", "skipped"].includes(r.raw?.invite_status) ? (
-                  <Button label="Invite on WhatsApp" variant="outline" onPress={() => {
-                    setForm({ name: r.title, phone: r.raw.invite_phone, existing: "yes" });
-                    setModal(true);
-                  }} />
+                  <Button label="Invite on WhatsApp" variant="outline"
+                    onPress={() => router.push(addCustomerPath(plantId ?? undefined, r.id))} />
                 ) : null}
                 {kind === "fleet" && canEditModule && ["idle", "available", "maintenance"].includes(r.raw?.status) ? (
                   <Button label={r.raw?.status === "maintenance" ? "Set Available" : "Set Maintenance"} variant="outline" onPress={() => toggleFleet(r)} />
@@ -851,7 +837,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
           <View accessibilityViewIsModal style={[styles.sheet, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}>
             <ScrollView contentContainerStyle={{ gap: spacing.md, paddingBottom: spacing.lg }} keyboardShouldPersistTaps="handled">
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                <AppText variant="heading" accessibilityRole="header" style={{ flex: 1 }}>{kind === "customers" && form.existing ? "Invite customer" : def.addLabel}</AppText>
+                <AppText variant="heading" accessibilityRole="header" style={{ flex: 1 }}>{def.addLabel}</AppText>
                 <Pressable accessibilityRole="button" accessibilityLabel="Close form" onPress={() => setModal(false)} style={styles.closeControl}>
                   <Ionicons name="close" size={24} color={colors.onSurface} />
                 </Pressable>
@@ -888,7 +874,6 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
                   <Input
                     key={f.key}
                     label={f.label}
-                    editable={!(kind === "customers" && form.existing)}
                     placeholder={f.placeholder}
                     value={form[f.key] || ""}
                     keyboardType={f.key === "phone" ? "phone-pad" : f.numeric ? "numeric" : f.key === "email" ? "email-address" : "default"}
@@ -897,18 +882,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
                   />
                 )
               ))}
-              {kind === "customers" ? (
-                <View style={{ gap: spacing.sm }}>
-                  <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: form.consent === "yes" }}
-                    onPress={() => setForm(old => ({ ...old, consent: old.consent === "yes" ? "" : "yes" }))}
-                    style={{ flexDirection: "row", gap: spacing.sm, alignItems: "center", minHeight: 48 }}>
-                    <Ionicons name={form.consent === "yes" ? "checkbox" : "square-outline"} size={24} color={colors.brand} />
-                    <AppText style={{ flex: 1 }}>The customer agreed to receive a TrackMyRMC app download invitation on WhatsApp.</AppText>
-                  </Pressable>
-                  <AppText variant="caption">Invites require plant marketing to be enabled. Refresh this list to check delivery.</AppText>
-                </View>
-              ) : null}
-              <Button disabled={kind === "customers" && !!form.existing && form.consent !== "yes"} label={kind === "customers" && form.consent === "yes" ? "Save & invite" : "Save"} onPress={submit} loading={saving} />
+              <Button label="Save" onPress={submit} loading={saving} />
               <Button label="Cancel" variant="outline" onPress={() => setModal(false)} />
             </ScrollView>
           </View>
