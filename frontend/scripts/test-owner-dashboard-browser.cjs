@@ -462,7 +462,7 @@ async function assertFits(locator, viewportWidth) {
       'QUALITY_INSPECTION_FAILED', 'RFQ_PENDING_PLANT', 'WORKFORCE_LEAVE_PENDING',
     ];
     const plantId = '00000000-0000-0000-0000-000000000007';
-    for (const width of [280, 320, 390, 768, 1440]) {
+    for (const width of [280, 320, 389, 390, 411, 768, 1440]) {
       const context = await browser.newContext({ viewport: { width, height: 920 } });
       await context.addInitScript(() => {
         localStorage.setItem('tmrmc_token', JSON.stringify('isolated-owner-browser-test'));
@@ -475,6 +475,7 @@ async function assertFits(locator, viewportWidth) {
         reminder_after_minutes: 60, sla_minutes: 60,
       }));
       let saved = 0;
+      let lifecycleRequests = 0;
       await page.route('**/api/**', async route => {
         const url = new URL(route.request().url()), path = url.pathname;
         if (path.endsWith('/me')) return route.fulfill({ json: {
@@ -489,6 +490,7 @@ async function assertFits(locator, viewportWidth) {
           plants: [{ id: plantId, name: 'Isolated test plant' }],
         } });
         if (path.endsWith('/pipeline')) return route.fulfill({ json: { counts: {}, total: 0, loads: [] } });
+        if (path.endsWith('/plant-plans/lifecycle')) lifecycleRequests++;
         if (path.endsWith('/automation/rules')) return route.fulfill({ json: { rules: ruleState, worker_enabled: true } });
         if (path.endsWith('/dispatch-whatsapp')) return route.fulfill({ json: {
           enabled: true, marketing_enabled: false, preference_exists: true,
@@ -506,6 +508,7 @@ async function assertFits(locator, viewportWidth) {
       });
       await page.goto('http://127.0.0.1:8765/owner/');
       await page.getByTestId('tab-operations').click();
+      assert.equal(lifecycleRequests, 0, 'Owner Home must not load subscription data');
       const grid = page.getByTestId('owner-automation-grid');
       await page.getByTestId('owner-automation-toggle-ORDER_ACCEPTED_NOTICE').waitFor();
       const boxes = await grid.locator(':scope > *').evaluateAll(elements => elements.map(element => {
@@ -514,6 +517,9 @@ async function assertFits(locator, viewportWidth) {
       }));
       assert.equal(boxes.length, 9, 'Show every backend rule');
       const columns = width < 320 ? 2 : 3;
+      const bounds = await grid.boundingBox();
+      assert(bounds && Math.abs(boxes[columns - 1].x + boxes[columns - 1].width - bounds.x - bounds.width) < 2,
+        'First row fills the automation grid');
       for (let i = 1; i < boxes.length; i++) {
         if (i % columns === 0) assert(boxes[i].y > boxes[i - 1].y, 'Cards wrap at the viewport column count');
         else assert(Math.abs(boxes[i].y - boxes[i - 1].y) < 2, 'Cards align on the same row');
