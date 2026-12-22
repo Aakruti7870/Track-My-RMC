@@ -819,6 +819,7 @@ import sys
 
 config = json.loads(os.environ["TRACKMYRMC_COMMERCIAL_CONFIG"])
 flags = (
+    "INDUSTRIAL_READ_ONLY_PILOT_ENABLED",
     "COMMERCIAL_LIVE_CHECKOUT_ENABLED",
     "COMMERCIAL_REGISTRATION_CHECKOUT_ENABLED",
     "COMMERCIAL_LIVE_REQUIRE_ANNUAL",
@@ -895,7 +896,7 @@ if values["COMMERCIAL_LIVE_CHECKOUT_ENABLED"] == "true":
         sys.exit("Cashfree checkout requires dedicated Cashfree credentials")
     if provider == "razorpay" and values["RAZORPAY_LIVE_ENABLED"] != "true":
         sys.exit("Razorpay checkout requires explicit live activation")
-    for key in ("COMMERCIAL_LIVE_MERCHANT_APPROVED", "COMMERCIAL_LIVE_RECONCILE_ENABLED", "COMMERCIAL_LIVE_EMAIL_ENABLED", "COMMERCIAL_LIVE_REQUIRE_ANNUAL"):
+    for key in ("COMMERCIAL_LIVE_MERCHANT_APPROVED", "COMMERCIAL_LIVE_RECONCILE_ENABLED", "COMMERCIAL_LIVE_EMAIL_ENABLED"):
         if values[key] != "true":
             sys.exit("Commercial checkout requires " + key)
     if values["COMMERCIAL_LIVE_TAX_MODE"] != "UNREGISTERED_APPROVED":

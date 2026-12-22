@@ -1,4 +1,4 @@
-//! Staged, read-only industrial gateway. No control or financial posting.
+//! Commissioned, read-only industrial gateway. No control or financial posting.
 use super::control_center_routes::require_recent_step_up_using;
 use crate::{auth::control_center::WebAdmin, error::AppError, state::AppState};
 use axum::{
@@ -17,16 +17,23 @@ use uuid::Uuid;
 
 type Reply = Result<Json<Value>, AppError>;
 
-fn staged(state: &AppState) -> Result<(), AppError> {
-    if !matches!(
-        state.config.environment.as_str(),
-        "test" | "staging" | "development"
-    ) {
+fn runtime_allowed(environment: &str, enabled: bool) -> bool {
+    matches!(environment, "test" | "staging" | "development")
+        || (environment == "production" && enabled)
+}
+
+fn runtime(state: &AppState) -> Result<(), AppError> {
+    let enabled = std::env::var("INDUSTRIAL_READ_ONLY_PILOT_ENABLED").as_deref() == Ok("true");
+    if !runtime_allowed(&state.config.environment, enabled) {
         return Err(AppError::Forbidden(
             "Industrial pilot runtime unavailable".into(),
         ));
     }
     Ok(())
+}
+
+fn source_allowed(environment: &str, mode: &str) -> bool {
+    mode == "PILOT" || (environment != "production" && mode == "SIMULATED")
 }
 
 fn bad() -> AppError {
@@ -99,7 +106,8 @@ pub async fn list(
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
-        json!({"devices":rows,"pilot_runtime":staged(&state).is_ok()}),
+        json!({"devices":rows,"pilot_runtime":runtime(&state).is_ok(),
+            "pilot_only":state.config.environment == "production"}),
     ))
 }
 
@@ -131,12 +139,12 @@ pub async fn enroll(
     Path(plant): Path<Uuid>,
     Json(body): Json<Profile>,
 ) -> Reply {
-    staged(&state)?;
+    runtime(&state)?;
     admin_permissions(&admin)?;
     if !matches!(
         body.category.as_str(),
         "batch" | "weighbridge" | "accounting"
-    ) || !matches!(body.source_mode.as_str(), "SIMULATED" | "PILOT")
+    ) || !source_allowed(&state.config.environment, &body.source_mode)
         || !clean(&body.model, 1, 100)
         || !clean(&body.firmware, 1, 100)
         || !clean(&body.interface_name, 1, 100)
@@ -365,7 +373,7 @@ pub async fn ingest(
     Path(device): Path<Uuid>,
     Json(event): Json<Event>,
 ) -> Reply {
-    staged(&state)?;
+    runtime(&state)?;
     let token = headers
         .get(AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -403,6 +411,9 @@ pub async fn ingest(
             .as_slice()
             .ct_eq(digest.as_slice()),
     ) {
+        return Err(unauthorized());
+    }
+    if !source_allowed(&state.config.environment, &profile.source_mode) {
         return Err(unauthorized());
     }
     let (kind, batch) = validate(&event.payload, &profile.source_mode, &profile.category)?;
@@ -480,6 +491,18 @@ pub async fn ingest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_pilot_requires_switch_and_rejects_simulation() {
+        assert!(!runtime_allowed("production", false));
+        assert!(runtime_allowed("production", true));
+        assert!(!runtime_allowed("unknown", true));
+        assert!(!source_allowed("production", "SIMULATED"));
+        assert!(!source_allowed("production", "CONTROL"));
+        assert!(source_allowed("production", "PILOT"));
+        assert!(runtime_allowed("staging", false));
+        assert!(source_allowed("staging", "SIMULATED"));
+    }
 
     #[test]
     fn decimal_and_unit_validation() {
