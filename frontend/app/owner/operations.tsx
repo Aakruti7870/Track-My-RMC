@@ -100,9 +100,13 @@ const AUTOMATION_ICONS: Record<string, React.ComponentProps<typeof Ionicons>["na
 function OwnerAutomation({ plantId, contentWidth, showWhatsapp = false }: { plantId: string; contentWidth: number; showWhatsapp?: boolean }) {
   const p = useOwnerPalette();
   const { fontScale } = useWindowDimensions();
-  const readableWidth = contentWidth / fontScale;
+  const [gridWidth, setGridWidth] = useState(0);
+  const availableWidth = gridWidth || contentWidth;
+  const readableWidth = availableWidth / fontScale;
   const columns = readableWidth >= 280 ? 3 : readableWidth >= 185 ? 2 : 1;
-  const tileWidth = (contentWidth - AUTOMATION_GRID_GAP * (columns - 1)) / columns;
+  // Android may round the measured width up. Leave room before wrapping,
+  // then share the remainder across the cards in each full row.
+  const tileWidth = Math.max(0, Math.floor((availableWidth - 1 - AUTOMATION_GRID_GAP * (columns - 1)) / columns));
   const stackSettings = readableWidth < 240;
   const [selectedRuleKey, setSelectedRuleKey] = useState<string | null>(null);
   const { token } = useAuth();
@@ -168,14 +172,19 @@ function OwnerAutomation({ plantId, contentWidth, showWhatsapp = false }: { plan
         {rules && !rules.worker_enabled ? <AppText accessibilityRole="alert" style={{ color: operationalStatus("warning", p.dark), fontSize: 12 }}>
           Automation engine not activated. Preferences are saved, but the background worker is currently off.
         </AppText> : null}
-        <View testID="owner-automation-grid" style={{ flexDirection: "row", flexWrap: "wrap", gap: AUTOMATION_GRID_GAP }}>
+        {rules?.rules?.some(rule => !rule.published) ? (
+          <AppText style={{ color: p.muted, fontSize: 12 }}>Central Admin must publish pending rules before you can turn them on.</AppText>
+        ) : null}
+        <View testID="owner-automation-grid"
+          onLayout={event => setGridWidth(event.nativeEvent.layout.width)}
+          style={{ flexDirection: "row", flexWrap: "wrap", gap: AUTOMATION_GRID_GAP }}>
           {(rules?.rules ?? []).map(rule => {
             const available = rule.published && !rule.globally_paused;
             const on = rule.enabled && available;
             const disabled = (!available && !rule.enabled) || Boolean(busyRule);
-            const status = !rule.published ? "Pending" : rule.globally_paused ? "Paused" : on ? "Active" : "Ready";
+            const status = !rule.published ? "Pending" : rule.globally_paused ? "Paused" : on ? (rules?.worker_enabled ? "Active" : "Saved") : "Ready";
             return <OwnerGlass key={rule.key} style={{
-              width: tileWidth, minHeight: 96, paddingHorizontal: 4, paddingVertical: 3,
+              width: tileWidth, flexGrow: 1, minHeight: 96, paddingHorizontal: 4, paddingVertical: 3,
               borderRadius: 12, borderColor: selectedRuleKey === rule.key ? p.accent : p.border,
               justifyContent: "space-between", alignItems: "center", gap: 2,
             }}>
