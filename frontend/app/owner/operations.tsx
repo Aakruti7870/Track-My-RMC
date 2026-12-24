@@ -9,6 +9,7 @@ import { ErrorView } from "@/src/components/StateViews";
 import { AppText } from "@/src/components/ui/AppText";
 import { OwnerFrame, OwnerGlass, OwnerList, useOwnerPalette } from "@/src/owner/OwnerUI";
 import { IndustrialIntegrations } from "@/src/owner/IndustrialIntegrations";
+import { WhatsAppConnect } from "@/src/owner/WhatsAppConnect";
 import { operationalStatus } from "@/src/theme/tokens";
 import { IndustrialInsights } from "@/src/owner/IndustrialInsights";
 
@@ -165,6 +166,7 @@ function OwnerAutomation({ plantId, contentWidth, showWhatsapp = false }: { plan
   return <View testID="owner-native-automation-center" style={{ gap: 10, marginBottom: 14 }}>
         <AppText style={{ color: p.text, fontWeight: "700", fontSize: 17 }}>Automation Centre</AppText>
         <IndustrialIntegrations key={plantId} plantId={plantId} />
+        <WhatsAppConnect key={"whatsapp-" + plantId} plantId={plantId} />
         {ruleError ? <AppText style={{ color: operationalStatus("critical", p.dark) }}>{ruleError}</AppText> : null}
         {requestError ? <AppText accessibilityRole="alert" style={{ color: operationalStatus("critical", p.dark) }}>{requestError}</AppText> : null}
         {notice ? <AppText style={{ color: p.text }}>{notice}</AppText> : null}
