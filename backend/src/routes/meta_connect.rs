@@ -654,8 +654,11 @@ mod tests {
         let later = DateTime::<Utc>::from_timestamp(2000, 0).unwrap();
         let sooner = DateTime::<Utc>::from_timestamp(1500, 0).unwrap();
         assert_eq!(
-            effective_expiry(&json!({"expires_at":2000,"data_access_expires_at":1500}), now)
-                .unwrap(),
+            effective_expiry(
+                &json!({"expires_at":2000,"data_access_expires_at":1500}),
+                now
+            )
+            .unwrap(),
             Some(sooner)
         );
         assert_eq!(
