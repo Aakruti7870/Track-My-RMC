@@ -168,7 +168,9 @@ pub async fn receive(
     if signatures.next().is_some()
         || !signature.is_some_and(|header| signature_valid(&cfg.secret, header, &raw))
     {
-        return Err(AppError::Unauthorized("Invalid Meta webhook signature".into()));
+        return Err(AppError::Unauthorized(
+            "Invalid Meta webhook signature".into(),
+        ));
     }
     let payload: Value = serde_json::from_slice(&raw)
         .map_err(|_| AppError::BadRequest("Invalid Meta webhook JSON".into()))?;
@@ -334,12 +336,11 @@ mod tests {
         )
         .await
         .unwrap();
-        let statuses: Vec<String> = sqlx::query_scalar(
-            "SELECT status FROM meta_connect_review_receipts ORDER BY status",
-        )
-        .fetch_all(&db)
-        .await
-        .unwrap();
+        let statuses: Vec<String> =
+            sqlx::query_scalar("SELECT status FROM meta_connect_review_receipts ORDER BY status")
+                .fetch_all(&db)
+                .await
+                .unwrap();
         assert_eq!(statuses, vec!["delivered".to_owned(), "sent".to_owned()]);
 
         sqlx::query("DELETE FROM meta_connect_review_sends WHERE attempt_id=$1")
@@ -347,10 +348,11 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM meta_connect_review_receipts")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM meta_connect_review_receipts")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(remaining, 0);
     }
 }

@@ -315,12 +315,15 @@ pub async fn execute(
     };
     let persist_error = |_| {
         AppError::InternalError(
-            "Meta accepted the test action but recording failed; consult Meta before retrying".into(),
+            "Meta accepted the test action but recording failed; consult Meta before retrying"
+                .into(),
         )
     };
     let mut tx = state.db.begin().await.map_err(persist_error)?;
     if let Some(id) = attempt_id {
-        let message = safe_result["message_id"].as_str().ok_or_else(provider_error)?;
+        let message = safe_result["message_id"]
+            .as_str()
+            .ok_or_else(provider_error)?;
         let updated = sqlx::query(
             "UPDATE meta_connect_review_sends SET message_id=$2
              WHERE attempt_id=$1 AND message_id IS NULL",
