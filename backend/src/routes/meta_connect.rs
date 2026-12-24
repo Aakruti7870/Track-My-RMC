@@ -31,6 +31,42 @@ fn pilot_enabled() -> bool {
     std::env::var("META_CONNECT_PILOT_ENABLED").as_deref() == Ok("true")
 }
 
+// Use the same plant-first lock order as owner authorization and withdrawal.
+async fn expire_grants_batch(db: &sqlx::PgPool) -> Result<usize, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let plants: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT p.id FROM rmc_plants p JOIN meta_connect_pilots c ON c.plant_id=p.id
+         WHERE c.status='CONNECTED' AND c.token_expires_at<=clock_timestamp()
+         ORDER BY c.token_expires_at, p.id LIMIT 100 FOR UPDATE OF p SKIP LOCKED",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for plant in &plants {
+        sqlx::query("SELECT meta_connect_expire_for_plant($1)")
+            .bind(plant)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(plants.len())
+}
+
+pub fn spawn_grant_expiry_worker(db: sqlx::PgPool) {
+    if std::env::var("META_CONNECT_GRANT_EXPIRY_ENABLED").as_deref() != Ok("true") {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if expire_grants_batch(&db).await.is_err() {
+                tracing::warn!("Meta Connect local grant expiry cleanup failed");
+            }
+        }
+    });
+}
+
 fn require_pilot() -> Result<(), AppError> {
     if !pilot_enabled() {
         return Err(AppError::Forbidden(
@@ -700,7 +736,7 @@ mod tests {
             owners.push(owner);
         }
         let mut plants = Vec::new();
-        for code in ["CT1", "CT2", "CT3"] {
+        for code in ["CT1", "CT2", "CT3", "CT4", "CT5"] {
             let plant: Uuid = sqlx::query_scalar(
                 "INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,
                     state,pincode,contact_phone,is_active)
@@ -714,7 +750,7 @@ mod tests {
             .unwrap();
             plants.push(plant);
         }
-        for (idx, plant) in plants.iter().enumerate().take(2) {
+        for (idx, plant) in plants.iter().enumerate().filter(|(idx, _)| *idx != 2) {
             sqlx::query(
                 "INSERT INTO meta_connect_pilots(plant_id,owner_id,status,waba_id,phone_number_id,
                     token_ciphertext,token_expires_at)
@@ -763,6 +799,52 @@ mod tests {
             assert!(cleared);
         }
 
+        // Background cleanup must preserve grants without a reported deadline.
+        sqlx::query("UPDATE meta_connect_pilots SET token_expires_at=NULL WHERE plant_id=$1")
+            .bind(plants[4])
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(expire_grants_batch(&db).await.unwrap(), 0);
+        sqlx::query(
+            "UPDATE meta_connect_pilots SET token_expires_at=now()-interval '1 second'
+             WHERE plant_id=$1",
+        )
+        .bind(plants[3])
+        .execute(&db)
+        .await
+        .unwrap();
+        // Locked plants must be skipped instead of blocking current tenant operations.
+        let mut locked = db.begin().await.unwrap();
+        sqlx::query("SELECT id FROM rmc_plants WHERE id=$1 FOR UPDATE")
+            .bind(plants[3])
+            .execute(&mut *locked)
+            .await
+            .unwrap();
+        assert_eq!(expire_grants_batch(&db).await.unwrap(), 0);
+        locked.rollback().await.unwrap();
+        assert_eq!(expire_grants_batch(&db).await.unwrap(), 1);
+        assert_eq!(expire_grants_batch(&db).await.unwrap(), 0);
+        let swept: bool = sqlx::query_scalar(
+            "SELECT status='REAUTH_REQUIRED' AND revision=2 AND token_ciphertext IS NULL
+                AND waba_id IS NULL AND phone_number_id IS NULL AND token_expires_at IS NULL
+             FROM meta_connect_pilots WHERE plant_id=$1",
+        )
+        .bind(plants[3])
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(swept);
+        let no_deadline_intact: bool = sqlx::query_scalar(
+            "SELECT status='CONNECTED' AND revision=1 AND token_ciphertext IS NOT NULL
+                AND token_expires_at IS NULL FROM meta_connect_pilots WHERE plant_id=$1",
+        )
+        .bind(plants[4])
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(no_deadline_intact);
+
         // An unexpired connection belonging to a different plant cannot be cleared.
         sqlx::query("SELECT meta_connect_expire_for_plant($1)")
             .bind(plants[1])
@@ -807,7 +889,7 @@ mod tests {
             .fetch_one(&db)
             .await
             .unwrap();
-        assert_eq!(count, 3);
+        assert_eq!(count, 4);
     }
 
     #[test]
