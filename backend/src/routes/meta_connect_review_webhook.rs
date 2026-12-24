@@ -15,6 +15,37 @@ use uuid::Uuid;
 
 const MAX_RECEIPTS: usize = 1000;
 const MAX_HOSTED_EVENTS: usize = 1000;
+const PRUNE_HOSTED_EVENTS: &str =
+    "DELETE FROM meta_connect_hosted_events WHERE received_at<now()-interval '7 days'
+         OR provider_timestamp<extract(epoch FROM now()-interval '7 days')::bigint";
+const PRUNE_REVIEW_SENDS: &str =
+    "DELETE FROM meta_connect_review_sends WHERE created_at<now()-interval '7 days'";
+
+/// Run only when explicitly enabled for the Connect environment.
+pub fn spawn_retention_worker(db: sqlx::PgPool) {
+    if std::env::var("META_CONNECT_RETENTION_ENABLED").as_deref() != Ok("true") {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if purge_expired_evidence(&db).await.is_err() {
+                tracing::warn!("Meta Connect evidence cleanup failed");
+            }
+        }
+    });
+}
+
+async fn purge_expired_evidence(db: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(PRUNE_HOSTED_EVENTS).execute(&mut *tx).await?;
+    // The attempt foreign key cascades deletion to its signed receipts.
+    sqlx::query(PRUNE_REVIEW_SENDS).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
 
 #[derive(Deserialize)]
 pub struct Verification {
@@ -318,12 +349,7 @@ async fn persist_hosted_events(
     let mut tx = db.begin().await?;
     // The inbox is deliberately unassigned. Capturing an event is not proof
     // of the TrackMyRMC plant owner's identity. Never fetch tokens here.
-    sqlx::query(
-        "DELETE FROM meta_connect_hosted_events WHERE received_at<now()-interval '7 days'
-         OR provider_timestamp<extract(epoch FROM now()-interval '7 days')::bigint",
-    )
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query(PRUNE_HOSTED_EVENTS).execute(&mut *tx).await?;
     for event in events {
         sqlx::query(
             "INSERT INTO meta_connect_hosted_events(waba_id,owner_business_id,provider_timestamp)
@@ -452,6 +478,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pilots, 0);
+    }
+
+    #[sqlx::test]
+    async fn retention_removes_old_evidence_without_new_events(db: sqlx::PgPool) {
+        sqlx::query(
+            "INSERT INTO meta_connect_hosted_events
+                 (waba_id,owner_business_id,provider_timestamp,received_at)
+             VALUES ('123','789',extract(epoch FROM now())::bigint,now()-interval '8 days'),
+                    ('456','789',extract(epoch FROM now())::bigint,now())",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for days in [0_i32, 8] {
+            let attempt = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO meta_connect_review_sends
+                     (attempt_id,waba_id,phone_number_id,message_id,created_at)
+                 VALUES ($1,'123','456','wamid.'||$2::integer::text,now()-$2::integer*interval '1 day')",
+            )
+            .bind(attempt)
+            .bind(days)
+            .execute(&db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO meta_connect_review_receipts
+                     (attempt_id,message_id,status,provider_timestamp)
+                 SELECT attempt_id,message_id,'delivered',extract(epoch FROM created_at)::bigint
+                 FROM meta_connect_review_sends WHERE attempt_id=$1",
+            )
+            .bind(attempt)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        for _ in 0..2 {
+            purge_expired_evidence(&db).await.unwrap();
+        }
+
+        let (waba, send, receipt): (String, String, String) = sqlx::query_as(
+            "SELECT (SELECT waba_id FROM meta_connect_hosted_events),
+                    (SELECT message_id FROM meta_connect_review_sends),
+                    (SELECT message_id FROM meta_connect_review_receipts)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(waba, "456");
+        assert_eq!(send, "wamid.0");
+        assert_eq!(receipt, "wamid.0");
     }
 
     #[sqlx::test]

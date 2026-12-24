@@ -227,6 +227,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("Plant Owner utility alert worker enabled");
     }
 
+    trackmyrmc_backend::routes::meta_connect_review_webhook::spawn_retention_worker(
+        state.db.clone(),
+    );
+
     if trackmyrmc_backend::services::central_operational_alerts::worker_enabled() {
         let alert_state = state.clone();
         tokio::spawn(async move {
