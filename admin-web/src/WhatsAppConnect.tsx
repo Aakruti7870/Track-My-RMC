@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import apiClient from './api';
+import { MetaConnectReviewTest } from './MetaConnectReviewTest';
 
 type Status = 'NOT_REQUESTED' | 'REQUESTED' | 'APPROVED' | 'CONNECTED' | 'SUSPENDED' | 'WITHDRAWN';
 type Overview = {
@@ -76,6 +77,7 @@ export function WhatsAppConnect({ plantId }: { plantId: string }) {
       <button type="button" disabled={busy || loading} onClick={() => void load()}>Refresh</button>
       {loading && <p role="status">Loading connection…</p>}
       {error && <p role="alert">{error}</p>}
+      <MetaConnectReviewTest key={plantId} />
       {data && <>
         <p><strong>{labels[data.connection.status]}</strong></p>
         <p>Pilot: {data.pilot_enabled ? 'Enabled' : 'Disabled'} · Authorization API: {data.authorization_enabled ? 'Enabled' : 'Disabled'}</p>

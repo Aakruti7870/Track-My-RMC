@@ -33,7 +33,9 @@ fn pilot_enabled() -> bool {
 
 fn require_pilot() -> Result<(), AppError> {
     if !pilot_enabled() {
-        return Err(AppError::Forbidden("WhatsApp Connect pilot is not enabled".into()));
+        return Err(AppError::Forbidden(
+            "WhatsApp Connect pilot is not enabled".into(),
+        ));
     }
     Ok(())
 }
@@ -61,21 +63,25 @@ impl ConnectConfig {
     fn load() -> Result<Self, AppError> {
         require_pilot()?;
         if std::env::var("META_CONNECT_EXCHANGE_ENABLED").as_deref() != Ok("true") {
-            return Err(AppError::Forbidden("Meta client authorization is not enabled".into()));
+            return Err(AppError::Forbidden(
+                "Meta client authorization is not enabled".into(),
+            ));
         }
         let read = |name| std::env::var(name).map_err(|_| configuration_error());
         let secret = read("META_CONNECT_APP_SECRET")?;
         let config_id = read("META_CONNECT_CONFIG_ID")?;
         let graph_version = read("META_CONNECT_GRAPH_VERSION")?;
-        let version = graph_version.strip_prefix('v').and_then(|v| v.split_once('.'));
+        let version = graph_version
+            .strip_prefix('v')
+            .and_then(|v| v.split_once('.'));
         if secret.len() < 16
             || !valid_id(&config_id)
             || !version.is_some_and(|(major, minor)| valid_id(major) && valid_id(minor))
         {
             return Err(configuration_error());
         }
-        let raw_key = hex::decode(read("META_CONNECT_TOKEN_KEY_HEX")?)
-            .map_err(|_| configuration_error())?;
+        let raw_key =
+            hex::decode(read("META_CONNECT_TOKEN_KEY_HEX")?).map_err(|_| configuration_error())?;
         let key: [u8; 32] = raw_key.try_into().map_err(|_| configuration_error())?;
         Ok(Self {
             secret,
@@ -189,7 +195,9 @@ pub async fn request(
     require_pilot()?;
     check_role(&owner, &["owner", "plant_owner"])?;
     if !body.consent || body.consent_version != CONSENT_VERSION {
-        return Err(AppError::BadRequest("Explicit pilot consent required".into()));
+        return Err(AppError::BadRequest(
+            "Explicit pilot consent required".into(),
+        ));
     }
     let mut tx = state.db.begin().await?;
     lock_owner(&mut tx, plant, Some(owner.user_id)).await?;
@@ -245,7 +253,9 @@ pub async fn review(
     admin.require("automation.manage")?;
     let reason = body.reason.trim();
     if !(10..=500).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
-        return Err(AppError::BadRequest("Enter a reason of 10–500 characters".into()));
+        return Err(AppError::BadRequest(
+            "Enter a reason of 10–500 characters".into(),
+        ));
     }
     let (next, action) = match body.action {
         Decision::Approve => {
@@ -304,7 +314,14 @@ pub async fn withdraw(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::Conflict("No active pilot to withdraw".into()))?;
-    audit(&mut tx, owner.user_id, plant, "meta_connect.withdraw", json!({"revision":revision})).await?;
+    audit(
+        &mut tx,
+        owner.user_id,
+        plant,
+        "meta_connect.withdraw",
+        json!({"revision":revision}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({"status":"WITHDRAWN","revision":revision})))
 }
@@ -358,18 +375,25 @@ fn token_aad(plant: Uuid, owner: Uuid, waba: &str, phone: &str) -> String {
 }
 
 fn seal_token(key: &[u8; 32], aad: &str, token: &str) -> Result<Vec<u8>, AppError> {
-    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| configuration_error())?);
+    let key =
+        LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| configuration_error())?);
     let mut nonce = [0u8; 12];
     OsRng.fill_bytes(&mut nonce);
     let mut ciphertext = token.as_bytes().to_vec();
-    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad.as_bytes()), &mut ciphertext)
-        .map_err(|_| configuration_error())?;
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(aad.as_bytes()),
+        &mut ciphertext,
+    )
+    .map_err(|_| configuration_error())?;
     let mut result = nonce.to_vec();
     result.extend(ciphertext);
     Ok(result)
 }
 
-async fn provider_json(response: Result<reqwest::Response, reqwest::Error>) -> Result<Value, AppError> {
+async fn provider_json(
+    response: Result<reqwest::Response, reqwest::Error>,
+) -> Result<Value, AppError> {
     let response = response.map_err(|_| invalid_provider())?;
     if !response.status().is_success() {
         return Err(invalid_provider());
@@ -379,13 +403,19 @@ async fn provider_json(response: Result<reqwest::Response, reqwest::Error>) -> R
 
 fn verified_permissions(data: &Value, waba: &str) -> bool {
     let has_scope = |name: &str| {
-        data["scopes"].as_array().is_some_and(|scopes| scopes.iter().any(|s| s.as_str() == Some(name)))
+        data["scopes"]
+            .as_array()
+            .is_some_and(|scopes| scopes.iter().any(|s| s.as_str() == Some(name)))
     };
     let includes_waba = |name: &str| {
-        data["granular_scopes"].as_array().is_some_and(|scopes| scopes.iter().any(|scope| {
-            scope["scope"].as_str() == Some(name)
-                && scope["target_ids"].as_array().is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(waba)))
-        }))
+        data["granular_scopes"].as_array().is_some_and(|scopes| {
+            scopes.iter().any(|scope| {
+                scope["scope"].as_str() == Some(name)
+                    && scope["target_ids"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(waba)))
+            })
+        })
     };
     data["is_valid"].as_bool() == Some(true)
         && data["app_id"].as_str() == Some(APP_ID)
@@ -395,21 +425,37 @@ fn verified_permissions(data: &Value, waba: &str) -> bool {
         && includes_waba("whatsapp_business_messaging")
 }
 
-async fn exchange(cfg: &ConnectConfig, body: &Complete) -> Result<(String, Option<DateTime<Utc>>), AppError> {
+async fn exchange(
+    cfg: &ConnectConfig,
+    body: &Complete,
+) -> Result<(String, Option<DateTime<Utc>>), AppError> {
     let client = ConnectConfig::client()?;
     // Facebook Login for Business SDK returns a one-time code. No client secret in UI.
     let value = provider_json(
-        client.get(cfg.url("oauth/access_token"))
-            .query(&[("client_id", APP_ID), ("client_secret", cfg.secret.as_str()), ("code", body.code.as_str())])
-            .send().await,
-    ).await?;
-    let token = value["access_token"].as_str().filter(|v| !v.is_empty() && v.len() <= 8192).ok_or_else(invalid_provider)?;
+        client
+            .get(cfg.url("oauth/access_token"))
+            .query(&[
+                ("client_id", APP_ID),
+                ("client_secret", cfg.secret.as_str()),
+                ("code", body.code.as_str()),
+            ])
+            .send()
+            .await,
+    )
+    .await?;
+    let token = value["access_token"]
+        .as_str()
+        .filter(|v| !v.is_empty() && v.len() <= 8192)
+        .ok_or_else(invalid_provider)?;
     let debug = provider_json(
-        client.get(cfg.url("debug_token"))
+        client
+            .get(cfg.url("debug_token"))
             .bearer_auth(format!("{APP_ID}|{}", cfg.secret))
             .query(&[("input_token", token)])
-            .send().await,
-    ).await?;
+            .send()
+            .await,
+    )
+    .await?;
     let data = &debug["data"];
     if !verified_permissions(data, &body.waba_id) {
         return Err(invalid_provider());
@@ -418,23 +464,38 @@ async fn exchange(cfg: &ConnectConfig, body: &Complete) -> Result<(String, Optio
     let expires = if expiry == 0 {
         None
     } else {
-        Some(DateTime::<Utc>::from_timestamp(expiry, 0).filter(|v| *v > Utc::now()).ok_or_else(invalid_provider)?)
+        Some(
+            DateTime::<Utc>::from_timestamp(expiry, 0)
+                .filter(|v| *v > Utc::now())
+                .ok_or_else(invalid_provider)?,
+        )
     };
     if let Some(access_expiry) = data["data_access_expires_at"].as_i64() {
         if access_expiry != 0 && access_expiry <= Utc::now().timestamp() {
             return Err(invalid_provider());
         }
     }
-    let mut proof = <Hmac<Sha256> as Mac>::new_from_slice(cfg.secret.as_bytes()).map_err(|_| configuration_error())?;
+    let mut proof = <Hmac<Sha256> as Mac>::new_from_slice(cfg.secret.as_bytes())
+        .map_err(|_| configuration_error())?;
     proof.update(token.as_bytes());
     let proof = hex::encode(proof.finalize().into_bytes());
     let phones = provider_json(
-        client.get(cfg.url(&format!("{}/phone_numbers", body.waba_id)))
+        client
+            .get(cfg.url(&format!("{}/phone_numbers", body.waba_id)))
             .bearer_auth(token)
-            .query(&[("fields","id"),("limit","100"),("appsecret_proof",proof.as_str())])
-            .send().await,
-    ).await?;
-    if !phones["data"].as_array().is_some_and(|rows| rows.iter().any(|phone| phone["id"].as_str() == Some(body.phone_number_id.as_str()))) {
+            .query(&[
+                ("fields", "id"),
+                ("limit", "100"),
+                ("appsecret_proof", proof.as_str()),
+            ])
+            .send()
+            .await,
+    )
+    .await?;
+    if !phones["data"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|phone| phone["id"].as_str() == Some(body.phone_number_id.as_str()))
+    }) {
         return Err(invalid_provider());
     }
     Ok((token.to_owned(), expires))
@@ -448,8 +509,11 @@ pub async fn complete(
 ) -> Reply {
     let cfg = ConnectConfig::load()?;
     check_role(&owner, &["owner", "plant_owner"])?;
-    if !valid_id(&body.waba_id) || !valid_id(&body.phone_number_id)
-        || body.state.len() != 43 || body.code.is_empty() || body.code.len() > 4096
+    if !valid_id(&body.waba_id)
+        || !valid_id(&body.phone_number_id)
+        || body.state.len() != 43
+        || body.code.is_empty()
+        || body.code.len() > 4096
     {
         return Err(AppError::BadRequest("Invalid signup response".into()));
     }
@@ -491,7 +555,10 @@ pub async fn complete(
     .execute(&mut *tx)
     .await
     .map_err(|err| {
-        if err.as_database_error().is_some_and(|db| db.is_unique_violation()) {
+        if err
+            .as_database_error()
+            .is_some_and(|db| db.is_unique_violation())
+        {
             AppError::Conflict("Meta account or number already belongs to a connected plant".into())
         } else {
             // Never propagate SQL error details from a credential write.
@@ -499,11 +566,22 @@ pub async fn complete(
         }
     })?;
     if result.rows_affected() != 1 {
-        return Err(AppError::Conflict("Pilot changed during signup. Start again.".into()));
+        return Err(AppError::Conflict(
+            "Pilot changed during signup. Start again.".into(),
+        ));
     }
-    audit(&mut tx, owner.user_id, plant, "meta_connect.connected", json!({"app_id":APP_ID,"revision":revision+1})).await?;
+    audit(
+        &mut tx,
+        owner.user_id,
+        plant,
+        "meta_connect.connected",
+        json!({"app_id":APP_ID,"revision":revision+1}),
+    )
+    .await?;
     tx.commit().await?;
-    Ok(Json(json!({"status":"CONNECTED","messaging_enabled":false})))
+    Ok(Json(
+        json!({"status":"CONNECTED","messaging_enabled":false}),
+    ))
 }
 
 #[cfg(test)]
@@ -545,8 +623,12 @@ mod tests {
             let nonce: [u8; 12] = data[..12].try_into().unwrap();
             let mut bytes = data[12..].to_vec();
             let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).unwrap());
-            key.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(associated.as_bytes()), &mut bytes)
-                .map(|plain| plain.to_vec())
+            key.open_in_place(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(associated.as_bytes()),
+                &mut bytes,
+            )
+            .map(|plain| plain.to_vec())
         };
         assert_eq!(decrypt(a.clone(), &aad).unwrap(), b"sample-token");
         assert!(decrypt(a, "different-tenant").is_err());

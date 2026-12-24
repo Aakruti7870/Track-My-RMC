@@ -39,6 +39,7 @@ pub mod loads_routes;
 pub mod maps_routes;
 pub mod master_data_routes;
 pub mod meta_connect;
+pub mod meta_connect_review;
 pub mod native_automation_routes;
 pub mod notifications;
 pub mod order_payment;
@@ -81,6 +82,14 @@ use axum::{
 
 pub fn build_app_router(state: AppState) -> Router {
     Router::new()
+        .route(
+            "/api/meta/connect/admin/review-test",
+            get(meta_connect_review::status),
+        )
+        .route(
+            "/api/meta/connect/admin/review-test/execute",
+            post(meta_connect_review::execute).layer(DefaultBodyLimit::max(1024)),
+        )
         .route(
             "/api/meta/connect/plants/:plant",
             get(meta_connect::owner_status),

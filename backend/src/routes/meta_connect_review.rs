@@ -1,0 +1,317 @@
+//! Isolated Meta App Review test console; never routes customer messages.
+use super::control_center_routes::require_recent_step_up_using;
+use crate::{auth::control_center::WebAdmin, error::AppError, state::AppState};
+use axum::{extract::State, http::HeaderMap, Json};
+use hmac::{Hmac, Mac};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::Sha256;
+
+const APP_ID: &str = "1706556151136865";
+const TEST_DISPLAY_NUMBER: &str = "15556473430";
+const TEST_TEMPLATE: &str = "trackmyrmc_connect_review_order";
+type Reply = Result<Json<Value>, AppError>;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewAction {
+    SendTest,
+    CreateTemplate,
+}
+
+impl ReviewAction {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::SendTest => "send_test",
+            Self::CreateTemplate => "create_template",
+        }
+    }
+
+    fn payload(&self, recipient: &str) -> Value {
+        match self {
+            Self::SendTest => json!({
+                "messaging_product": "whatsapp",
+                "to": recipient,
+                "type": "template",
+                "template": {"name":"hello_world","language":{"code":"en_US"}}
+            }),
+            Self::CreateTemplate => json!({
+                "name": TEST_TEMPLATE,
+                "language": "en_US",
+                "category": "UTILITY",
+                "components": [{
+                    "type": "BODY",
+                    "text": "Your concrete order {{1}} has been confirmed. We will notify you once dispatched.",
+                    "example": {"body_text": [["DEMO-001"]]}
+                }]
+            }),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ReviewRequest {
+    action: ReviewAction,
+    confirmed: bool,
+}
+
+fn valid_digits(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 32 && value.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn digits_only(value: &str) -> String {
+    value.chars().filter(char::is_ascii_digit).collect()
+}
+
+fn unavailable() -> AppError {
+    AppError::Forbidden("Meta App Review test console is not configured or enabled".into())
+}
+
+fn provider_error() -> AppError {
+    AppError::BadRequest(
+        "Meta test request could not be verified or accepted. Check test credentials and the Meta dashboard; do not retry blindly.".into(),
+    )
+}
+
+struct Settings {
+    token: String,
+    secret: String,
+    version: String,
+    waba: String,
+    phone: String,
+    recipient: String,
+}
+
+impl Settings {
+    fn load() -> Result<Self, AppError> {
+        if std::env::var("META_CONNECT_REVIEW_ENABLED").as_deref() != Ok("true") {
+            return Err(unavailable());
+        }
+        let get = |name| std::env::var(name).map_err(|_| unavailable());
+        let token = get("META_CONNECT_REVIEW_TOKEN")?;
+        let secret = get("META_CONNECT_APP_SECRET")?;
+        let version = get("META_CONNECT_GRAPH_VERSION")?;
+        let waba = get("META_CONNECT_REVIEW_WABA_ID")?;
+        let phone = get("META_CONNECT_REVIEW_PHONE_ID")?;
+        let recipient = get("META_CONNECT_REVIEW_RECIPIENT")?;
+        let valid_version = version
+            .strip_prefix('v')
+            .and_then(|v| v.split_once('.'))
+            .is_some_and(|(a, b)| valid_digits(a) && valid_digits(b));
+        if token.len() < 16
+            || secret.len() < 16
+            || !valid_version
+            || !valid_digits(&waba)
+            || !valid_digits(&phone)
+            || !valid_digits(&recipient)
+            || !(8..=15).contains(&recipient.len())
+        {
+            return Err(unavailable());
+        }
+        Ok(Self {
+            token,
+            secret,
+            version,
+            waba,
+            phone,
+            recipient,
+        })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("https://graph.facebook.com/{}/{}", self.version, path)
+    }
+
+    fn proof(&self) -> Result<String, AppError> {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.secret.as_bytes())
+            .map_err(|_| unavailable())?;
+        mac.update(self.token.as_bytes());
+        Ok(hex::encode(mac.finalize().into_bytes()))
+    }
+}
+
+async fn graph_json(request: reqwest::RequestBuilder) -> Result<Value, AppError> {
+    let response = request.send().await.map_err(|_| provider_error())?;
+    if !response.status().is_success() {
+        return Err(provider_error());
+    }
+    response.json().await.map_err(|_| provider_error())
+}
+
+fn test_phone_matches(value: &Value, phone: &str) -> bool {
+    value["data"].as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            row["id"].as_str() == Some(phone)
+                && row["display_phone_number"]
+                    .as_str()
+                    .is_some_and(|n| digits_only(n) == TEST_DISPLAY_NUMBER)
+        })
+    })
+}
+
+fn valid_grant(data: &Value, waba: &str) -> bool {
+    data["is_valid"].as_bool() == Some(true)
+        && data["app_id"].as_str() == Some(APP_ID)
+        && [
+            "whatsapp_business_management",
+            "whatsapp_business_messaging",
+        ]
+        .iter()
+        .all(|required| {
+            data["scopes"].as_array().is_some_and(|scopes| {
+                scopes.iter().any(|scope| scope.as_str() == Some(*required))
+            })
+        })
+        && data["granular_scopes"].as_array().is_some_and(|scopes| {
+            scopes.iter().any(|scope| {
+                scope["scope"].as_str() == Some("whatsapp_business_management")
+                    && scope["target_ids"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(waba)))
+            })
+        })
+}
+
+fn authorize(admin: &WebAdmin) -> Result<(), AppError> {
+    admin.require("plant.view")?;
+    admin.require("automation.manage")
+}
+
+pub async fn status(admin: WebAdmin) -> Reply {
+    authorize(&admin)?;
+    Ok(Json(json!({"enabled": Settings::load().is_ok()})))
+}
+
+pub async fn execute(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
+    Json(body): Json<ReviewRequest>,
+) -> Reply {
+    authorize(&admin)?;
+    let config = Settings::load()?;
+    if !body.confirmed {
+        return Err(AppError::BadRequest(
+            "Explicit test action confirmation required".into(),
+        ));
+    }
+    let action = body.action.label();
+    let mut tx = state.db.begin().await?;
+    require_recent_step_up_using(&mut *tx, &admin, &headers).await?;
+    // A global persistent cooldown persists across sessions and server replicas.
+    let claimed: Option<String> = sqlx::query_scalar(
+        "INSERT INTO meta_connect_review_attempts(action,last_attempt_at)
+         VALUES($1,clock_timestamp()) ON CONFLICT(action) DO UPDATE
+         SET last_attempt_at=EXCLUDED.last_attempt_at
+         WHERE meta_connect_review_attempts.last_attempt_at < clock_timestamp()-interval '60 seconds'
+         RETURNING action",
+    )
+    .bind(action)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if claimed.is_none() {
+        return Err(AppError::RateLimited(
+            "Wait at least 60 seconds before retrying a test action".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,metadata)
+         VALUES($1,'meta_connect.review_attempt','meta_connect_test',$2)",
+    )
+    .bind(admin.user_id)
+    .bind(json!({"action":action,"app_id":APP_ID}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| unavailable())?;
+    let token_info = graph_json(
+        client
+            .get(config.url("debug_token"))
+            .bearer_auth(format!("{APP_ID}|{}", config.secret))
+            .query(&[("input_token", config.token.as_str())]),
+    )
+    .await?;
+    if !valid_grant(&token_info["data"], &config.waba) {
+        return Err(provider_error());
+    }
+    let proof = config.proof()?;
+    let phones = graph_json(
+        client
+            .get(config.url(&format!("{}/phone_numbers", config.waba)))
+            .bearer_auth(&config.token)
+            .query(&[
+                ("fields", "id,display_phone_number"),
+                ("limit", "100"),
+                ("appsecret_proof", proof.as_str()),
+            ]),
+    )
+    .await?;
+    // A production phone cannot be used even if configured by mistake.
+    if !test_phone_matches(&phones, &config.phone) {
+        return Err(provider_error());
+    }
+    let path = match body.action {
+        ReviewAction::SendTest => format!("{}/messages", config.phone),
+        ReviewAction::CreateTemplate => format!("{}/message_templates", config.waba),
+    };
+    let result = graph_json(
+        client
+            .post(config.url(&path))
+            .bearer_auth(&config.token)
+            .query(&[("appsecret_proof", proof.as_str())])
+            .json(&body.action.payload(&config.recipient)),
+    )
+    .await?;
+    let safe_result = match body.action {
+        ReviewAction::SendTest => {
+            let id = result["messages"][0]["id"]
+                .as_str()
+                .ok_or_else(provider_error)?;
+            json!({"action":action,"message_id":id,"status":"accepted_by_meta"})
+        }
+        ReviewAction::CreateTemplate => {
+            let id = result["id"].as_str().ok_or_else(provider_error)?;
+            let status = result["status"].as_str().unwrap_or("UNKNOWN");
+            json!({"action":action,"template_id":id,"template_name":TEST_TEMPLATE,"status":status})
+        }
+    };
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,metadata)
+         VALUES($1,'meta_connect.review_accepted','meta_connect_test',$2)",
+    )
+    .bind(admin.user_id)
+    .bind(&safe_result)
+    .execute(&state.db)
+    .await
+    .map_err(|_| AppError::InternalError("Meta accepted the test action but audit recording failed; consult Meta before retrying".into()))?;
+    Ok(Json(safe_result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_non_test_phone_and_unmatched_id() {
+        let test = json!({"data":[{"id":"123","display_phone_number":"+1 (555) 647-3430"}]});
+        assert!(test_phone_matches(&test, "123"));
+        assert!(!test_phone_matches(&test, "456"));
+        let production = json!({"data":[{"id":"123","display_phone_number":"+91 9000000000"}]});
+        assert!(!test_phone_matches(&production, "123"));
+    }
+
+    #[test]
+    fn payload_has_no_user_provided_content() {
+        let payload = ReviewAction::SendTest.payload("15550001111");
+        assert_eq!(payload["template"]["name"], "hello_world");
+        assert_eq!(payload["to"], "15550001111");
+        let template = ReviewAction::CreateTemplate.payload("15550001111");
+        assert_eq!(template["name"], TEST_TEMPLATE);
+        assert!(template.get("to").is_none());
+    }
+}
