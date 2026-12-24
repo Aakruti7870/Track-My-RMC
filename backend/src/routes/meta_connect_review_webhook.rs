@@ -1,4 +1,4 @@
-//! Dedicated App Review test receipts. No client inbound messages or production OTP.
+//! Dedicated Connect webhook. Test receipts and unassigned hosted signup events only.
 use super::meta_connect_review::{digits_only, Settings, TEST_DISPLAY_NUMBER};
 use crate::{error::AppError, state::AppState};
 use axum::{
@@ -14,6 +14,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 const MAX_RECEIPTS: usize = 1000;
+const MAX_HOSTED_EVENTS: usize = 1000;
 
 #[derive(Deserialize)]
 pub struct Verification {
@@ -26,26 +27,50 @@ pub struct Verification {
 }
 
 fn not_enabled() -> AppError {
-    AppError::Forbidden("Meta Connect test webhook is disabled or unconfigured".into())
+    AppError::Forbidden("Meta Connect webhook is disabled or unconfigured".into())
 }
 
-fn settings() -> Result<(Settings, String), AppError> {
-    if std::env::var("META_CONNECT_REVIEW_WEBHOOK_ENABLED").as_deref() != Ok("true") {
+struct WebhookSettings {
+    secret: String,
+    verify: String,
+    review: Option<Settings>,
+    hosted: bool,
+}
+
+fn settings() -> Result<WebhookSettings, AppError> {
+    let review_enabled =
+        std::env::var("META_CONNECT_REVIEW_WEBHOOK_ENABLED").as_deref() == Ok("true");
+    let hosted = std::env::var("META_CONNECT_HOSTED_WEBHOOK_ENABLED").as_deref() == Ok("true")
+        && std::env::var("META_CONNECT_PILOT_ENABLED").as_deref() == Ok("true");
+    if !review_enabled && !hosted {
         return Err(not_enabled());
     }
-    let cfg = Settings::load()?;
+    let review = if review_enabled {
+        Some(Settings::load()?)
+    } else {
+        None
+    };
+    let secret = std::env::var("META_CONNECT_APP_SECRET").map_err(|_| not_enabled())?;
     let verify =
         std::env::var("META_CONNECT_REVIEW_WEBHOOK_VERIFY_TOKEN").map_err(|_| not_enabled())?;
-    if !(32..=256).contains(&verify.len()) || !verify.bytes().all(|b| b.is_ascii_graphic()) {
+    if secret.len() < 16
+        || !(32..=256).contains(&verify.len())
+        || !verify.bytes().all(|b| b.is_ascii_graphic())
+    {
         return Err(not_enabled());
     }
-    Ok((cfg, verify))
+    Ok(WebhookSettings {
+        secret,
+        verify,
+        review,
+        hosted,
+    })
 }
 
 pub async fn verify(Query(query): Query<Verification>) -> Result<String, AppError> {
-    let (_, expected) = settings()?;
+    let cfg = settings()?;
     if query.mode != "subscribe"
-        || !bool::from(expected.as_bytes().ct_eq(query.token.as_bytes()))
+        || !bool::from(cfg.verify.as_bytes().ct_eq(query.token.as_bytes()))
         || query.challenge.is_empty()
         || query.challenge.len() > 128
         || !query.challenge.bytes().all(|b| b.is_ascii_digit())
@@ -161,7 +186,7 @@ pub async fn receive(
     headers: HeaderMap,
     raw: Bytes,
 ) -> Result<StatusCode, AppError> {
-    let (cfg, _) = settings()?;
+    let cfg = settings()?;
     let all_signatures = headers.get_all("x-hub-signature-256");
     let mut signatures = all_signatures.iter();
     let signature = signatures.next().and_then(|value| value.to_str().ok());
@@ -174,12 +199,19 @@ pub async fn receive(
     }
     let payload: Value = serde_json::from_slice(&raw)
         .map_err(|_| AppError::BadRequest("Invalid Meta webhook JSON".into()))?;
-    let receipts = extract_receipts(&payload, &cfg.waba, &cfg.phone, &cfg.recipient);
-    if receipts.is_empty() {
-        // Deliberately discard unknown WABAs, inbound content and non-test events.
-        return Ok(StatusCode::OK);
+    if let Some(review) = cfg.review {
+        let receipts = extract_receipts(&payload, &review.waba, &review.phone, &review.recipient);
+        if !receipts.is_empty() {
+            persist_receipts(&state.db, &review.waba, &review.phone, receipts).await?;
+        }
     }
-    persist_receipts(&state.db, &cfg.waba, &cfg.phone, receipts).await?;
+    if cfg.hosted {
+        let events = extract_hosted_events(&payload);
+        if !events.is_empty() {
+            persist_hosted_events(&state.db, events).await?;
+        }
+    }
+    // No inbound customer conversation data or automatic tenant binding.
     Ok(StatusCode::OK)
 }
 
@@ -211,6 +243,98 @@ async fn persist_receipts(
         .bind(receipt.provider_timestamp)
         .bind(waba)
         .bind(phone)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+// Meta Hosted ES returns PARTNER_ADDED through account_update, not an SDK code.
+// No authenticated plant/session identifier is included in the documented event.
+#[derive(Debug, PartialEq, Eq)]
+struct HostedEvent {
+    waba: String,
+    portfolio: String,
+    provider_timestamp: i64,
+}
+
+fn valid_asset_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 32 && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn extract_hosted_events(payload: &Value) -> Vec<HostedEvent> {
+    let mut result = Vec::new();
+    if payload["object"].as_str() != Some("whatsapp_business_account") {
+        return result;
+    }
+    let Some(entries) = payload["entry"].as_array() else {
+        return result;
+    };
+    for entry in entries {
+        let (Some(entry_waba), Some(timestamp), Some(changes)) = (
+            entry["id"].as_str(),
+            entry["time"].as_i64(),
+            entry["changes"].as_array(),
+        ) else {
+            continue;
+        };
+        if !valid_asset_id(entry_waba) || timestamp <= 0 {
+            continue;
+        }
+        for change in changes {
+            let value = &change["value"];
+            if change["field"].as_str() != Some("account_update")
+                || value["event"].as_str() != Some("PARTNER_ADDED")
+            {
+                continue;
+            }
+            let (Some(waba), Some(portfolio)) = (
+                value["waba_info"]["waba_id"].as_str(),
+                value["waba_info"]["owner_business_id"].as_str(),
+            ) else {
+                continue;
+            };
+            if waba != entry_waba || !valid_asset_id(portfolio) {
+                continue;
+            }
+            if result.len() == MAX_HOSTED_EVENTS {
+                return result;
+            }
+            result.push(HostedEvent {
+                waba: waba.to_owned(),
+                portfolio: portfolio.to_owned(),
+                provider_timestamp: timestamp,
+            });
+        }
+    }
+    result
+}
+
+async fn persist_hosted_events(
+    db: &sqlx::PgPool,
+    events: Vec<HostedEvent>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    // The inbox is deliberately unassigned. Capturing an event is not proof
+    // of the TrackMyRMC plant owner's identity. Never fetch tokens here.
+    sqlx::query(
+        "DELETE FROM meta_connect_hosted_events WHERE received_at<now()-interval '7 days'
+         OR provider_timestamp<extract(epoch FROM now()-interval '7 days')::bigint",
+    )
+    .execute(&mut *tx)
+    .await?;
+    for event in events {
+        sqlx::query(
+            "INSERT INTO meta_connect_hosted_events(waba_id,owner_business_id,provider_timestamp)
+             SELECT $1,$2,$3
+             WHERE $3>=extract(epoch FROM now()-interval '7 days')::bigint
+               AND $3<=extract(epoch FROM now())::bigint+300
+             ON CONFLICT (waba_id,owner_business_id,provider_timestamp) DO NOTHING",
+        )
+        .bind(event.waba)
+        .bind(event.portfolio)
+        .bind(event.provider_timestamp)
         .execute(&mut *tx)
         .await?;
     }
@@ -271,6 +395,63 @@ mod tests {
         let mut payload = fixture();
         payload["entry"][0]["changes"][0]["value"]["statuses"][0]["status"] = json!("unknown");
         assert!(extract_receipts(&payload, "123", "456", "15550001111").is_empty());
+    }
+
+    fn hosted_fixture(timestamp: i64) -> Value {
+        json!({
+            "object":"whatsapp_business_account",
+            "entry":[{"id":"123","time":timestamp,"changes":[{"field":"account_update","value":{
+                "event":"PARTNER_ADDED","waba_info":{"waba_id":"123","owner_business_id":"789"}
+            }}]}]
+        })
+    }
+
+    #[test]
+    fn hosted_events_require_documented_event_and_matching_asset_ids() {
+        let payload = hosted_fixture(1760000000);
+        assert_eq!(
+            extract_hosted_events(&payload),
+            vec![HostedEvent {
+                waba: "123".into(),
+                portfolio: "789".into(),
+                provider_timestamp: 1760000000,
+            }]
+        );
+        let mut wrong = payload.clone();
+        wrong["entry"][0]["changes"][0]["value"]["waba_info"]["waba_id"] = json!("456");
+        assert!(extract_hosted_events(&wrong).is_empty());
+        let mut wrong = payload.clone();
+        wrong["entry"][0]["changes"][0]["value"]["waba_info"]["owner_business_id"] =
+            json!("789/other");
+        assert!(extract_hosted_events(&wrong).is_empty());
+        let mut wrong = payload;
+        wrong["entry"][0]["changes"][0]["value"]["event"] = json!("PARTNER_REMOVED");
+        assert!(extract_hosted_events(&wrong).is_empty());
+        assert!(extract_hosted_events(&hosted_fixture(-1)).is_empty());
+        assert!(extract_hosted_events(&fixture()).is_empty());
+    }
+
+    #[sqlx::test]
+    async fn hosted_inbox_is_unassigned_recent_and_deduplicated(db: sqlx::PgPool) {
+        let now: i64 = sqlx::query_scalar("SELECT extract(epoch FROM now())::bigint")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        for timestamp in [now, now, now - 8 * 86400, now + 600] {
+            persist_hosted_events(&db, extract_hosted_events(&hosted_fixture(timestamp)))
+                .await
+                .unwrap();
+        }
+        let events: i64 = sqlx::query_scalar("SELECT count(*) FROM meta_connect_hosted_events")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(events, 1);
+        let pilots: i64 = sqlx::query_scalar("SELECT count(*) FROM meta_connect_pilots")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(pilots, 0);
     }
 
     #[sqlx::test]
