@@ -7,7 +7,7 @@ import { AppText } from "@/src/components/ui/AppText";
 import { useGet } from "@/src/hooks/useApi";
 import { OwnerGlass, useOwnerPalette } from "./OwnerUI";
 
-type Status = "NOT_REQUESTED" | "REQUESTED" | "APPROVED" | "CONNECTED" | "SUSPENDED" | "WITHDRAWN";
+type Status = "NOT_REQUESTED" | "REQUESTED" | "APPROVED" | "CONNECTED" | "SUSPENDED" | "WITHDRAWN" | "REAUTH_REQUIRED";
 type Overview = {
   pilot_enabled: boolean;
   authorization_enabled: boolean;
@@ -21,6 +21,7 @@ const labels: Record<Status, string> = {
   CONNECTED: "Meta account authorized · messaging not active",
   SUSPENDED: "Suspended",
   WITHDRAWN: "Withdrawn",
+  REAUTH_REQUIRED: "Authorization expired · request new pilot access",
 };
 
 export function WhatsAppConnect({ plantId }: { plantId: string }) {
@@ -56,7 +57,7 @@ export function WhatsAppConnect({ plantId }: { plantId: string }) {
   }
 
   const status = data?.connection.status;
-  const requestable = data?.pilot_enabled && (status === "NOT_REQUESTED" || status === "WITHDRAWN");
+  const requestable = data?.pilot_enabled && (status === "NOT_REQUESTED" || status === "WITHDRAWN" || status === "REAUTH_REQUIRED");
   const withdrawable = status && status !== "NOT_REQUESTED" && status !== "WITHDRAWN";
   return <OwnerGlass style={{ padding: 12, gap: 10 }}>
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
@@ -74,7 +75,7 @@ export function WhatsAppConnect({ plantId }: { plantId: string }) {
       {!error && data && <>
         <AppText style={{ fontWeight: "700" }}>{labels[data.connection.status]}</AppText>
         {data.connection.token_expires_at && Date.parse(data.connection.token_expires_at) <= Date.now() &&
-          <AppText accessibilityRole="alert">Meta authorization expired; contact support before reconnecting.</AppText>}
+          <AppText accessibilityRole="alert">Meta authorization expired; request fresh pilot approval before reconnecting.</AppText>}
         {!data.pilot_enabled && <AppText variant="caption">Pilot onboarding is not open yet.</AppText>}
         {data.pilot_enabled && status === "APPROVED" &&
           <AppText variant="caption">The Meta signup interface is pending rollout. No credentials are needed here.</AppText>}

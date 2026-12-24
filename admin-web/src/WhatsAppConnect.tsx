@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import apiClient from './api';
 import { MetaConnectReviewTest } from './MetaConnectReviewTest';
 
-type Status = 'NOT_REQUESTED' | 'REQUESTED' | 'APPROVED' | 'CONNECTED' | 'SUSPENDED' | 'WITHDRAWN';
+type Status = 'NOT_REQUESTED' | 'REQUESTED' | 'APPROVED' | 'CONNECTED' | 'SUSPENDED' | 'WITHDRAWN' | 'REAUTH_REQUIRED';
 type Overview = {
   pilot_enabled: boolean;
   authorization_enabled: boolean;
@@ -22,6 +22,7 @@ const labels: Record<Status, string> = {
   CONNECTED: 'Authorized (messaging disabled)',
   SUSPENDED: 'Suspended',
   WITHDRAWN: 'Withdrawn',
+  REAUTH_REQUIRED: 'Authorization expired — new owner request required',
 };
 
 export function WhatsAppConnect({ plantId }: { plantId: string }) {

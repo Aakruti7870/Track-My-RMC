@@ -142,9 +142,12 @@ async fn audit(
 
 async fn overview(state: &AppState, plant: Uuid, owner: Option<Uuid>) -> Reply {
     let data: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object('status',coalesce(c.status,'NOT_REQUESTED'),
+        "SELECT jsonb_build_object('status',CASE WHEN c.status='CONNECTED' AND
+                c.token_expires_at<=now() THEN 'REAUTH_REQUIRED'
+                ELSE coalesce(c.status,'NOT_REQUESTED') END,
             'revision',c.revision,'updated_at',c.updated_at,
-            'waba_id',c.waba_id,'phone_number_id',c.phone_number_id,
+            'waba_id',CASE WHEN c.token_expires_at<=now() THEN NULL ELSE c.waba_id END,
+            'phone_number_id',CASE WHEN c.token_expires_at<=now() THEN NULL ELSE c.phone_number_id END,
             'token_expires_at',c.token_expires_at)
          FROM rmc_plants p LEFT JOIN meta_connect_pilots c
            ON c.plant_id=p.id AND c.owner_id=p.owner_id
@@ -201,6 +204,10 @@ pub async fn request(
     }
     let mut tx = state.db.begin().await?;
     lock_owner(&mut tx, plant, Some(owner.user_id)).await?;
+    sqlx::query("SELECT meta_connect_expire_for_plant($1)")
+        .bind(plant)
+        .execute(&mut *tx)
+        .await?;
     let revision: i32 = sqlx::query_scalar(
         "INSERT INTO meta_connect_pilots(plant_id,owner_id,status)
          VALUES($1,$2,'REQUESTED')
@@ -208,7 +215,7 @@ pub async fn request(
            revision=meta_connect_pilots.revision+1,consent_at=now(),updated_at=now(),
            state_digest=NULL,state_expires_at=NULL,waba_id=NULL,phone_number_id=NULL,
            token_ciphertext=NULL,token_expires_at=NULL
-         WHERE meta_connect_pilots.owner_id<>EXCLUDED.owner_id OR meta_connect_pilots.status='WITHDRAWN'
+         WHERE meta_connect_pilots.owner_id<>EXCLUDED.owner_id OR meta_connect_pilots.status IN ('WITHDRAWN','REAUTH_REQUIRED')
          RETURNING revision",
     )
     .bind(plant)
@@ -425,6 +432,26 @@ fn verified_permissions(data: &Value, waba: &str) -> bool {
         && includes_waba("whatsapp_business_messaging")
 }
 
+// Keep the earliest documented access deadline, not just the token deadline.
+fn effective_expiry(data: &Value, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, AppError> {
+    let deadline = |value: &Value| {
+        let seconds = value.as_i64().ok_or_else(invalid_provider)?;
+        if seconds == 0 {
+            return Ok(None);
+        }
+        DateTime::<Utc>::from_timestamp(seconds, 0)
+            .filter(|time| *time > now)
+            .map(Some)
+            .ok_or_else(invalid_provider)
+    };
+    let token = deadline(&data["expires_at"])?;
+    let access = match data.get("data_access_expires_at") {
+        Some(value) => deadline(value)?,
+        None => None,
+    };
+    Ok(token.into_iter().chain(access).min())
+}
+
 async fn exchange(
     cfg: &ConnectConfig,
     body: &Complete,
@@ -460,21 +487,7 @@ async fn exchange(
     if !verified_permissions(data, &body.waba_id) {
         return Err(invalid_provider());
     }
-    let expiry = data["expires_at"].as_i64().ok_or_else(invalid_provider)?;
-    let expires = if expiry == 0 {
-        None
-    } else {
-        Some(
-            DateTime::<Utc>::from_timestamp(expiry, 0)
-                .filter(|v| *v > Utc::now())
-                .ok_or_else(invalid_provider)?,
-        )
-    };
-    if let Some(access_expiry) = data["data_access_expires_at"].as_i64() {
-        if access_expiry != 0 && access_expiry <= Utc::now().timestamp() {
-            return Err(invalid_provider());
-        }
-    }
+    let expires = effective_expiry(data, Utc::now())?;
     let mut proof = <Hmac<Sha256> as Mac>::new_from_slice(cfg.secret.as_bytes())
         .map_err(|_| configuration_error())?;
     proof.update(token.as_bytes());
@@ -543,7 +556,8 @@ pub async fn complete(
     let result = sqlx::query(
         "UPDATE meta_connect_pilots SET status='CONNECTED',revision=revision+1,updated_at=now(),
            waba_id=$4,phone_number_id=$5,token_ciphertext=$6,token_expires_at=$7
-         WHERE plant_id=$1 AND owner_id=$2 AND revision=$3 AND status='APPROVED'",
+         WHERE plant_id=$1 AND owner_id=$2 AND revision=$3 AND status='APPROVED'
+           AND ($7::timestamptz IS NULL OR $7>clock_timestamp())",
     )
     .bind(plant)
     .bind(owner.user_id)
@@ -632,6 +646,165 @@ mod tests {
         };
         assert_eq!(decrypt(a.clone(), &aad).unwrap(), b"sample-token");
         assert!(decrypt(a, "different-tenant").is_err());
+    }
+
+    #[test]
+    fn effective_expiry_uses_earliest_valid_deadline() {
+        let now = DateTime::<Utc>::from_timestamp(1000, 0).unwrap();
+        let later = DateTime::<Utc>::from_timestamp(2000, 0).unwrap();
+        let sooner = DateTime::<Utc>::from_timestamp(1500, 0).unwrap();
+        assert_eq!(
+            effective_expiry(&json!({"expires_at":2000,"data_access_expires_at":1500}), now)
+                .unwrap(),
+            Some(sooner)
+        );
+        assert_eq!(
+            effective_expiry(&json!({"expires_at":0,"data_access_expires_at":2000}), now).unwrap(),
+            Some(later)
+        );
+        assert_eq!(
+            effective_expiry(&json!({"expires_at":2000}), now).unwrap(),
+            Some(later)
+        );
+        assert_eq!(
+            effective_expiry(&json!({"expires_at":0,"data_access_expires_at":0}), now).unwrap(),
+            None
+        );
+        for bad in [
+            json!({"expires_at":1000}),
+            json!({"expires_at":2000,"data_access_expires_at":999}),
+            json!({"expires_at":2000,"data_access_expires_at":"unknown"}),
+            json!({"expires_at":-1}),
+            json!({}),
+        ] {
+            assert!(effective_expiry(&bad, now).is_err());
+        }
+    }
+
+    #[sqlx::test]
+    async fn local_lifecycle_invalidates_only_affected_plants(db: sqlx::PgPool) {
+        let mut owners = Vec::new();
+        for name in ["Connect owner", "Other owner"] {
+            let owner: Uuid = sqlx::query_scalar(
+                "INSERT INTO users(phone,hashed_password,full_name,role)
+                 VALUES($1,'unused',$2,'owner') RETURNING id",
+            )
+            .bind(Uuid::new_v4().simple().to_string()[..18].to_owned())
+            .bind(name)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            owners.push(owner);
+        }
+        let mut plants = Vec::new();
+        for code in ["CT1", "CT2", "CT3"] {
+            let plant: Uuid = sqlx::query_scalar(
+                "INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,
+                    state,pincode,contact_phone,is_active)
+                 VALUES($1,'Synthetic Connect plant',$2,19,73,'Test','Test','Test','0','0',true)
+                 RETURNING id",
+            )
+            .bind(owners[0])
+            .bind(code)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            plants.push(plant);
+        }
+        for (idx, plant) in plants.iter().enumerate().take(2) {
+            sqlx::query(
+                "INSERT INTO meta_connect_pilots(plant_id,owner_id,status,waba_id,phone_number_id,
+                    token_ciphertext,token_expires_at)
+                 VALUES($1,$2,'CONNECTED',$3,$4,decode('0102','hex'),
+                    now()+interval '1 hour')",
+            )
+            .bind(plant)
+            .bind(owners[0])
+            .bind(format!("10{idx}"))
+            .bind(format!("20{idx}"))
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO meta_connect_pilots(plant_id,owner_id,status,state_digest,state_expires_at)
+             VALUES($1,$2,'APPROVED',decode(repeat('ab',32),'hex'),now()+interval '1 hour')",
+        )
+        .bind(plants[2])
+        .bind(owners[0])
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE rmc_plants SET owner_id=$2 WHERE id=$1")
+            .bind(plants[0])
+            .bind(owners[1])
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE rmc_plants SET is_active=false WHERE id=$1")
+            .bind(plants[2])
+            .execute(&db)
+            .await
+            .unwrap();
+        for plant in [plants[0], plants[2]] {
+            let cleared: bool = sqlx::query_scalar(
+                "SELECT status='WITHDRAWN' AND revision=2 AND token_ciphertext IS NULL
+                    AND waba_id IS NULL AND phone_number_id IS NULL AND token_expires_at IS NULL
+                    AND state_digest IS NULL AND state_expires_at IS NULL
+                 FROM meta_connect_pilots WHERE plant_id=$1",
+            )
+            .bind(plant)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert!(cleared);
+        }
+
+        // An unexpired connection belonging to a different plant cannot be cleared.
+        sqlx::query("SELECT meta_connect_expire_for_plant($1)")
+            .bind(plants[1])
+            .execute(&db)
+            .await
+            .unwrap();
+        let intact: bool = sqlx::query_scalar(
+            "SELECT status='CONNECTED' AND revision=1 AND token_ciphertext IS NOT NULL
+             FROM meta_connect_pilots WHERE plant_id=$1",
+        )
+        .bind(plants[1])
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(intact);
+        sqlx::query(
+            "UPDATE meta_connect_pilots SET token_expires_at=now()-interval '1 second'
+             WHERE plant_id=$1",
+        )
+        .bind(plants[1])
+        .execute(&db)
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            sqlx::query("SELECT meta_connect_expire_for_plant($1)")
+                .bind(plants[1])
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let expired: bool = sqlx::query_scalar(
+            "SELECT status='REAUTH_REQUIRED' AND revision=2 AND token_ciphertext IS NULL
+                AND waba_id IS NULL AND phone_number_id IS NULL AND token_expires_at IS NULL
+             FROM meta_connect_pilots WHERE plant_id=$1",
+        )
+        .bind(plants[1])
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(expired);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM meta_connect_lifecycle_events")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(count, 3);
     }
 
     #[test]

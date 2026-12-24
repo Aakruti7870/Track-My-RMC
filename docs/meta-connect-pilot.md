@@ -80,3 +80,28 @@ Test console sends only the hello_world template to the configured recipient, or
 - Reference: [Meta Webhooks getting started / signature validation](https://developers.facebook.com/docs/graph-api/webhooks/getting-started) and [WhatsApp message status webhook reference](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/status). Verify actual signed status shape and correlation against the dedicated test app before claiming any live proof.
 
 The test-only webhook does not attest client signup, consent, access grants, template approval, or advanced-access permission approval. The Meta-hosted signup callback remains unimplemented pending verified endpoint and authorization semantics. Do not merge, deploy, publish, send live test messages, or alter Meta/AWS settings without explicit approval.
+
+## Local token lifecycle hardening (draft)
+
+- Effective authorization expiry is the earliest nonzero deadline from the verified Graph `debug_token` response: `expires_at` or `data_access_expires_at` when present. Reject expired, malformed, or missing token-expiry values, and reject an already expired grant at the final credential write. Zero denotes no provider deadline; this is not a promise that the grant is irrevocable. Reference: [Meta Debug Token](https://developers.facebook.com/docs/graph-api/reference/debug_token).
+- An expired grant is presented as REAUTH_REQUIRED; account and phone IDs are not exposed in the status response. A fresh, explicitly consented owner request first clears that expired local grant and records the automated transition, then starts a new admin review. It does not refresh or silently reuse the old token. Initial migration also removes already expired grants.
+- A transactionally coupled database trigger invalidates existing consent, pending signup state and encrypted credentials if plant ownership changes or the plant is deactivated. Restoring a previous owner/active status never restores the old authorization. An append-only local event records the plant, revision and reason without pretending that a user performed the automated transition.
+- There is still no tenant messaging path and no automated rotation, scheduled expiration/pruning process, remote revocation, or client grant subscription. Expired material that is not revisited must be cleaned by a separately authorized scheduled maintenance job before activation. A future token consumer must lock/recheck current tenant ownership, state, effective expiry, and grant validity before every use. Never infer an active grant from local ciphertext alone.
+- Owner consent and separate Meta authorization are required again after invalidation. The pilot and all outbound activity remain disabled.
+- Meta's [account_update webhook reference](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update) documents WABA/portfolio identifiers and app-specific partner uninstall events. It does not establish the actual Meta-hosted callback/redirect contract for configuration 1190062010617701. Do not implement automatic tenant linking from an unmatched webhook, a pasted WABA ID, or signup timing. Validate the authoritative hosted flow and app-specific payload first.
+
+## App Review evidence checklist — isolated environment only
+
+Reference: [Meta App Review sample submission for solution providers](https://developers.facebook.com/docs/whatsapp/solution-providers/app-review/sample-submission).
+
+| Evidence | Required verification | Current status |
+| --- | --- | --- |
+| Isolated review environment | Exact app 1706556151136865, separate secrets and test WABA/phone, HTTPS, flags enabled only with approval; no production OTP configuration, no customer data | Not deployed |
+| Messaging recording | With an authorized reviewer/admin, show the business-facing Connect test console, send the fixed test template to the opted-in test recipient, show actual WhatsApp arrival, refresh signed correlated delivery receipt | Not performed; dashboard-only test acknowledged |
+| Management recording | Show the same business-facing test console creation of the fixed synthetic utility template; confirm the new template ID/name and observed status in the dedicated test WABA | Not performed |
+| Signup and tenancy | Verify authoritative hosted signup mechanism, current owner/plant consent, exact verified app and scoped grant, cross-tenant deny tests, expiry and revocation handling | Partially implemented; actual hosted enrollment not verified |
+| Webhook | Verify signature challenge and receipt using new app only; wrong signature, WABA, phone, recipient and replay tests; confirm ingress and retention; no production webhook changes | Synthetic tests only |
+| Review submission | Separate honest recordings with synthetic data, reviewer instructions, current privacy policy and data deletion process; request the two required permissions. Confirm actual advanced-access approval and applicable Tech Provider verification in Meta | Not submitted/verified by this work |
+| Publish | All evidence, access approvals, limit and billing prerequisites verified; change control explicitly approved | Not ready |
+
+The test console is intentionally global and only targets a dedicated test identity. Recordings must never expose secrets, access tokens, recipient PII, credentials or real plant data. Do not use an actual client number, send messages, create actual templates, deploy, publish, or change Meta or AWS settings until the specific action is authorized. 
