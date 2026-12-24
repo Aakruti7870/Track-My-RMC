@@ -6,8 +6,15 @@ type Result = {
   action: Action;
   status: string;
   message_id?: string;
+  attempt_id?: string;
   template_id?: string;
   template_name?: string;
+};
+type Receipt = {
+  attempt_id: string;
+  message_id: string;
+  signed_statuses: string[];
+  delivery_verified: boolean;
 };
 const base = '/api/meta/connect/admin/review-test';
 
@@ -17,6 +24,8 @@ export function MetaConnectReviewTest() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [receiptBusy, setReceiptBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -35,7 +44,7 @@ export function MetaConnectReviewTest() {
   useEffect(() => { void refresh(); }, [refresh]);
 
   async function execute(action: Action) {
-    if (!enabled || busy || loading) return;
+    if (!enabled || busy || loading || receiptBusy) return;
     const question = action === 'send_test'
       ? 'Send one hello_world message to the preconfigured, opted-in test recipient?'
       : 'Submit the fixed demo order-confirmation template to the dedicated Meta test account?';
@@ -43,6 +52,7 @@ export function MetaConnectReviewTest() {
     setBusy(true);
     setError('');
     setResult(null);
+    setReceipt(null);
     try {
       const { data } = await apiClient.post<Result>(base + '/execute', { action, confirmed: true });
       setResult(data);
@@ -53,17 +63,42 @@ export function MetaConnectReviewTest() {
     }
   }
 
+  async function refreshReceipt() {
+    const attempt = result?.attempt_id;
+    if (!enabled || !attempt || receiptBusy || busy || loading) return;
+    setReceiptBusy(true);
+    setError('');
+    try {
+      const { data } = await apiClient.get<Receipt>(base + '/receipt/' + encodeURIComponent(attempt));
+      if (data.attempt_id !== attempt || data.message_id !== result?.message_id) {
+        throw new Error('Mismatched receipt');
+      }
+      setReceipt(data);
+    } catch {
+      setReceipt(null);
+      setError('Could not verify the signed test-message receipt.');
+    } finally {
+      setReceiptBusy(false);
+    }
+  }
+
   return <section aria-label="Meta App Review test console">
     <h4>App Review test account (global)</h4>
     <p>This is the dedicated TrackMyRMC Connect test account, not the selected plant or the existing OTP account.</p>
     <p>Test sending is {loading ? 'checking…' : enabled ? 'configured' : 'disabled'}. Client messaging remains disabled.</p>
-    <button type="button" disabled={loading || busy} onClick={() => void refresh()}>Refresh test status</button>
-    <button type="button" disabled={!enabled || loading || busy} onClick={() => void execute('send_test')}>Send test WhatsApp message</button>
-    <button type="button" disabled={!enabled || loading || busy} onClick={() => void execute('create_template')}>Create demo order template</button>
+    <button type="button" disabled={loading || busy || receiptBusy} onClick={() => void refresh()}>Refresh test status</button>
+    <button type="button" disabled={!enabled || loading || busy || receiptBusy} onClick={() => void execute('send_test')}>Send test WhatsApp message</button>
+    <button type="button" disabled={!enabled || loading || busy || receiptBusy} onClick={() => void execute('create_template')}>Create demo order template</button>
     {error && <p role="alert">{error}</p>}
     {result && <div role="status">
       <p>Meta status: {result.status}</p>
       {result.message_id && <p>Message ID: {result.message_id}. Confirm arrival on the test device; API acceptance is not proof of delivery.</p>}
+      {result.attempt_id && <button type="button" disabled={!enabled || loading || busy || receiptBusy} onClick={() => void refreshReceipt()}>
+        {receiptBusy ? 'Checking receipt…' : 'Check signed delivery receipt'}
+      </button>}
+      {receipt && <p>Signed Meta receipt: {receipt.signed_statuses.length ? receipt.signed_statuses.join(', ') : 'none yet'}.
+        {receipt.delivery_verified ? ' Delivery confirmed by a signed status for this test message.' : ' Delivery not verified.'}
+      </p>}
       {result.template_id && <p>Template: {result.template_name} · ID {result.template_id}. Submission is not approval.</p>}
     </div>}
   </section>;

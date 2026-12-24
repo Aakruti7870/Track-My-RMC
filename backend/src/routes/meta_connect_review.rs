@@ -1,14 +1,19 @@
 //! Isolated Meta App Review test console; never routes customer messages.
 use super::control_center_routes::require_recent_step_up_using;
 use crate::{auth::control_center::WebAdmin, error::AppError, state::AppState};
-use axum::{extract::State, http::HeaderMap, Json};
+use axum::{
+    extract::{Path, State},
+    http::HeaderMap,
+    Json,
+};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Sha256;
+use uuid::Uuid;
 
 const APP_ID: &str = "1706556151136865";
-const TEST_DISPLAY_NUMBER: &str = "15556473430";
+pub(super) const TEST_DISPLAY_NUMBER: &str = "15556473430";
 const TEST_TEMPLATE: &str = "trackmyrmc_connect_review_order";
 type Reply = Result<Json<Value>, AppError>;
 
@@ -59,7 +64,7 @@ fn valid_digits(value: &str) -> bool {
     !value.is_empty() && value.len() <= 32 && value.bytes().all(|c| c.is_ascii_digit())
 }
 
-fn digits_only(value: &str) -> String {
+pub(super) fn digits_only(value: &str) -> String {
     value.chars().filter(char::is_ascii_digit).collect()
 }
 
@@ -73,17 +78,17 @@ fn provider_error() -> AppError {
     )
 }
 
-struct Settings {
+pub(super) struct Settings {
     token: String,
-    secret: String,
+    pub(super) secret: String,
     version: String,
-    waba: String,
-    phone: String,
-    recipient: String,
+    pub(super) waba: String,
+    pub(super) phone: String,
+    pub(super) recipient: String,
 }
 
 impl Settings {
-    fn load() -> Result<Self, AppError> {
+    pub(super) fn load() -> Result<Self, AppError> {
         if std::env::var("META_CONNECT_REVIEW_ENABLED").as_deref() != Ok("true") {
             return Err(unavailable());
         }
@@ -158,9 +163,9 @@ fn valid_grant(data: &Value, waba: &str) -> bool {
         ]
         .iter()
         .all(|required| {
-            data["scopes"].as_array().is_some_and(|scopes| {
-                scopes.iter().any(|scope| scope.as_str() == Some(*required))
-            })
+            data["scopes"]
+                .as_array()
+                .is_some_and(|scopes| scopes.iter().any(|scope| scope.as_str() == Some(*required)))
         })
         && data["granular_scopes"].as_array().is_some_and(|scopes| {
             scopes.iter().any(|scope| {
@@ -259,12 +264,35 @@ pub async fn execute(
         ReviewAction::SendTest => format!("{}/messages", config.phone),
         ReviewAction::CreateTemplate => format!("{}/message_templates", config.waba),
     };
+    let mut payload = body.action.payload(&config.recipient);
+    let attempt_id = if matches!(body.action, ReviewAction::SendTest) {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "DELETE FROM meta_connect_review_sends WHERE created_at<now()-interval '7 days'",
+        )
+        .execute(&state.db)
+        .await?;
+        // The attempt exists before the provider call to handle an immediate receipt.
+        sqlx::query(
+            "INSERT INTO meta_connect_review_sends(attempt_id,waba_id,phone_number_id)
+             VALUES($1,$2,$3)",
+        )
+        .bind(id)
+        .bind(&config.waba)
+        .bind(&config.phone)
+        .execute(&state.db)
+        .await?;
+        payload["biz_opaque_callback_data"] = json!(id.to_string());
+        Some(id)
+    } else {
+        None
+    };
     let result = graph_json(
         client
             .post(config.url(&path))
             .bearer_auth(&config.token)
             .query(&[("appsecret_proof", proof.as_str())])
-            .json(&body.action.payload(&config.recipient)),
+            .json(&payload),
     )
     .await?;
     let safe_result = match body.action {
@@ -272,7 +300,12 @@ pub async fn execute(
             let id = result["messages"][0]["id"]
                 .as_str()
                 .ok_or_else(provider_error)?;
-            json!({"action":action,"message_id":id,"status":"accepted_by_meta"})
+            if !super::meta_connect_review_webhook::valid_message_id(id) {
+                return Err(provider_error());
+            }
+            json!({
+                "action":action,"message_id":id,"attempt_id":attempt_id,"status":"accepted_by_meta"
+            })
         }
         ReviewAction::CreateTemplate => {
             let id = result["id"].as_str().ok_or_else(provider_error)?;
@@ -280,16 +313,73 @@ pub async fn execute(
             json!({"action":action,"template_id":id,"template_name":TEST_TEMPLATE,"status":status})
         }
     };
+    let persist_error = |_| {
+        AppError::InternalError(
+            "Meta accepted the test action but recording failed; consult Meta before retrying".into(),
+        )
+    };
+    let mut tx = state.db.begin().await.map_err(persist_error)?;
+    if let Some(id) = attempt_id {
+        let message = safe_result["message_id"].as_str().ok_or_else(provider_error)?;
+        let updated = sqlx::query(
+            "UPDATE meta_connect_review_sends SET message_id=$2
+             WHERE attempt_id=$1 AND message_id IS NULL",
+        )
+        .bind(id)
+        .bind(message)
+        .execute(&mut *tx)
+        .await
+        .map_err(persist_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(AppError::InternalError(
+                "Meta accepted the message but correlation failed; do not retry blindly".into(),
+            ));
+        }
+    }
     sqlx::query(
         "INSERT INTO audit_logs(user_id,action,resource_type,metadata)
          VALUES($1,'meta_connect.review_accepted','meta_connect_test',$2)",
     )
     .bind(admin.user_id)
     .bind(&safe_result)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await
-    .map_err(|_| AppError::InternalError("Meta accepted the test action but audit recording failed; consult Meta before retrying".into()))?;
+    .map_err(persist_error)?;
+    tx.commit().await.map_err(persist_error)?;
     Ok(Json(safe_result))
+}
+
+pub async fn receipt(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    Path(attempt): Path<Uuid>,
+) -> Reply {
+    authorize(&admin)?;
+    let cfg = Settings::load()?;
+    let message = sqlx::query_scalar::<_, String>(
+        "SELECT message_id FROM meta_connect_review_sends WHERE attempt_id=$1
+         AND waba_id=$2 AND phone_number_id=$3 AND message_id IS NOT NULL
+         AND created_at>now()-interval '7 days'",
+    )
+    .bind(attempt)
+    .bind(&cfg.waba)
+    .bind(&cfg.phone)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("No matching accepted test message".into()))?;
+    let statuses: Vec<String> = sqlx::query_scalar(
+        "SELECT status FROM meta_connect_review_receipts
+         WHERE attempt_id=$1 AND message_id=$2 ORDER BY provider_timestamp,status",
+    )
+    .bind(attempt)
+    .bind(&message)
+    .fetch_all(&state.db)
+    .await?;
+    let delivered = statuses.iter().any(|s| s == "delivered" || s == "read");
+    Ok(Json(json!({
+        "attempt_id":attempt,"message_id":message,"signed_statuses":statuses,
+        "delivery_verified":delivered
+    })))
 }
 
 #[cfg(test)]
