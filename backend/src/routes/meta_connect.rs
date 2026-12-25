@@ -32,7 +32,7 @@ fn pilot_enabled() -> bool {
     std::env::var("META_CONNECT_PILOT_ENABLED").as_deref() == Ok("true")
 }
 
-// Use the same plant-first lock order as owner authorization and withdrawal.
+// Lock the plant before the pilot row, matching authorization and invalidation.
 async fn expire_grants_batch(db: &sqlx::PgPool) -> Result<usize, sqlx::Error> {
     let mut tx = db.begin().await?;
     let plants: Vec<Uuid> = sqlx::query_scalar(
@@ -160,15 +160,34 @@ async fn lock_owner(
     plant: Uuid,
     owner: Option<Uuid>,
 ) -> Result<Uuid, AppError> {
+    let forbidden = || AppError::Forbidden("Active plant ownership required".into());
+    let expected_owner = match owner {
+        Some(owner) => owner,
+        None => sqlx::query_scalar::<_, Uuid>(
+            "SELECT owner_id FROM rmc_plants
+             WHERE id=$1 AND is_active AND owner_id IS NOT NULL",
+        )
+        .bind(plant)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(forbidden)?,
+    };
+    // Serialize authorization with owner-account deactivation. Lock the user
+    // first, then the plant, then the pilot row, matching the invalidation trigger.
+    // An admin-selected owner must still own the plant after the locks are taken.
+    sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE id=$1 AND is_active FOR SHARE")
+        .bind(expected_owner)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(forbidden)?;
     sqlx::query_scalar::<_, Uuid>(
-        "SELECT owner_id FROM rmc_plants WHERE id=$1 AND is_active AND owner_id IS NOT NULL
-         AND ($2::uuid IS NULL OR owner_id=$2) FOR UPDATE",
+        "SELECT owner_id FROM rmc_plants WHERE id=$1 AND is_active AND owner_id=$2 FOR UPDATE",
     )
     .bind(plant)
-    .bind(owner)
+    .bind(expected_owner)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or_else(|| AppError::Forbidden("Active plant ownership required".into()))
+    .ok_or_else(forbidden)
 }
 
 async fn audit(
@@ -962,6 +981,182 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 4);
+    }
+
+    #[sqlx::test]
+    async fn inactive_owner_clears_only_its_own_pending_and_connected_grants(db: sqlx::PgPool) {
+        let mut owners = Vec::new();
+        for name in ["Disabled Connect owner", "Unrelated Connect owner"] {
+            let owner: Uuid = sqlx::query_scalar(
+                "INSERT INTO users(phone,hashed_password,full_name,role)
+                 VALUES($1,'unused',$2,'owner') RETURNING id",
+            )
+            .bind(Uuid::new_v4().simple().to_string()[..18].to_owned())
+            .bind(name)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            owners.push(owner);
+        }
+
+        let mut plants = Vec::new();
+        for (index, code) in ["DC1", "DC2", "DC3", "DC4"].iter().enumerate() {
+            let owner = if index == 3 { owners[1] } else { owners[0] };
+            let plant: Uuid = sqlx::query_scalar(
+                "INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,
+                    state,pincode,contact_phone,is_active)
+                 VALUES($1,'Synthetic Connect plant',$2,19,73,'Test','Test','Test','0','0',true)
+                 RETURNING id",
+            )
+            .bind(owner)
+            .bind(*code)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            plants.push(plant);
+        }
+        for (index, owner) in [(0, owners[0]), (3, owners[1])] {
+            sqlx::query(
+                "INSERT INTO meta_connect_pilots(plant_id,owner_id,status,waba_id,phone_number_id,
+                    token_ciphertext,token_expires_at)
+                 VALUES($1,$2,'CONNECTED',$3,$4,decode('0102','hex'),
+                    now()+interval '1 hour')",
+            )
+            .bind(plants[index])
+            .bind(owner)
+            .bind(format!("810{index}"))
+            .bind(format!("820{index}"))
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO meta_connect_pilots(plant_id,owner_id,status,state_digest,state_expires_at)
+             VALUES($1,$2,'APPROVED',decode(repeat('ab',32),'hex'),now()+interval '1 hour')",
+        )
+        .bind(plants[1])
+        .bind(owners[0])
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO meta_connect_pilots(plant_id,owner_id,status) VALUES($1,$2,'REQUESTED')",
+        )
+        .bind(plants[2])
+        .bind(owners[0])
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // Deactivation must wait for an in-progress Connect authorization that
+        // has locked the current active owner. The timeout avoids a hanging test.
+        let mut authorizing = db.begin().await.unwrap();
+        assert_eq!(
+            lock_owner(&mut authorizing, plants[0], Some(owners[0]))
+                .await
+                .unwrap(),
+            owners[0]
+        );
+        let mut disabling = db.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout = '200ms'")
+            .execute(&mut *disabling)
+            .await
+            .unwrap();
+        let err = sqlx::query("UPDATE users SET is_active=false WHERE id=$1")
+            .bind(owners[0])
+            .execute(&mut *disabling)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("55P03")
+        );
+        disabling.rollback().await.unwrap();
+        authorizing.rollback().await.unwrap();
+
+        // Rollback preserves the prior authorization and emits no durable event.
+        let mut rollback = db.begin().await.unwrap();
+        sqlx::query("UPDATE users SET is_active=false WHERE id=$1")
+            .bind(owners[0])
+            .execute(&mut *rollback)
+            .await
+            .unwrap();
+        rollback.rollback().await.unwrap();
+        let before: i64 = sqlx::query_scalar("SELECT count(*) FROM meta_connect_lifecycle_events")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(before, 0);
+
+        for _ in 0..2 {
+            sqlx::query("UPDATE users SET is_active=false WHERE id=$1")
+                .bind(owners[0])
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        for plant in &plants[..3] {
+            let cleared: bool = sqlx::query_scalar(
+                "SELECT status='WITHDRAWN' AND revision=2 AND token_ciphertext IS NULL
+                    AND waba_id IS NULL AND phone_number_id IS NULL AND token_expires_at IS NULL
+                    AND state_digest IS NULL AND state_expires_at IS NULL
+                 FROM meta_connect_pilots WHERE plant_id=$1",
+            )
+            .bind(plant)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert!(cleared);
+        }
+        let unaffected: bool = sqlx::query_scalar(
+            "SELECT status='CONNECTED' AND revision=1 AND token_ciphertext IS NOT NULL
+             FROM meta_connect_pilots WHERE plant_id=$1",
+        )
+        .bind(plants[3])
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(unaffected);
+
+        // Owner and admin paths both reject an inactive plant owner.
+        for expected in [Some(owners[0]), None] {
+            let mut tx = db.begin().await.unwrap();
+            assert!(matches!(
+                lock_owner(&mut tx, plants[0], expected).await,
+                Err(AppError::Forbidden(_))
+            ));
+            tx.rollback().await.unwrap();
+        }
+        sqlx::query("UPDATE users SET is_active=true WHERE id=$1")
+            .bind(owners[0])
+            .execute(&db)
+            .await
+            .unwrap();
+        // Reactivation authorizes a fresh request only; no old grant or signup state returns.
+        let mut active = db.begin().await.unwrap();
+        assert_eq!(
+            lock_owner(&mut active, plants[0], Some(owners[0]))
+                .await
+                .unwrap(),
+            owners[0]
+        );
+        let still_withdrawn: bool = sqlx::query_scalar(
+            "SELECT status='WITHDRAWN' AND revision=2 AND token_ciphertext IS NULL
+             FROM meta_connect_pilots WHERE plant_id=$1",
+        )
+        .bind(plants[0])
+        .fetch_one(&mut *active)
+        .await
+        .unwrap();
+        assert!(still_withdrawn);
+        active.rollback().await.unwrap();
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM meta_connect_lifecycle_events WHERE reason='owner_account_deactivated'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(events, 3);
     }
 
     #[test]
