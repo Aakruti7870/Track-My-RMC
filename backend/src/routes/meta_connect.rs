@@ -459,28 +459,49 @@ async fn provider_json(
     response.json().await.map_err(|_| invalid_provider())
 }
 
-fn verified_permissions(data: &Value, waba: &str) -> bool {
+// Meta debug_token may omit targets when a scope is unrestricted, and its
+// documented target_ids field permits integer IDs. Accept only explicit IDs
+// for this one WABA, with no conflicting duplicate scope entry.
+fn single_waba_scope(data: &Value, name: &str, waba: &str) -> bool {
+    let Some(scopes) = data["granular_scopes"].as_array() else {
+        return false;
+    };
+    let mut entries = scopes
+        .iter()
+        .filter(|scope| scope["scope"].as_str() == Some(name));
+    let Some(entry) = entries.next() else {
+        return false;
+    };
+    let numeric_waba = if waba.starts_with('0') {
+        None
+    } else {
+        waba.parse::<u64>().ok()
+    };
+    entries.next().is_none()
+        && entry["target_ids"].as_array().is_some_and(|ids| {
+            !ids.is_empty()
+                && ids.iter().all(|id| {
+                    id.as_str() == Some(waba)
+                        || id.as_u64().is_some_and(|n| numeric_waba == Some(n))
+                })
+        })
+}
+
+pub(super) fn verified_permissions(data: &Value, waba: &str) -> bool {
     let has_scope = |name: &str| {
         data["scopes"]
             .as_array()
             .is_some_and(|scopes| scopes.iter().any(|s| s.as_str() == Some(name)))
     };
-    let includes_waba = |name: &str| {
-        data["granular_scopes"].as_array().is_some_and(|scopes| {
-            scopes.iter().any(|scope| {
-                scope["scope"].as_str() == Some(name)
-                    && scope["target_ids"]
-                        .as_array()
-                        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(waba)))
-            })
-        })
-    };
-    data["is_valid"].as_bool() == Some(true)
+    valid_id(waba)
+        && data["is_valid"].as_bool() == Some(true)
         && data["app_id"].as_str() == Some(APP_ID)
-        && has_scope("whatsapp_business_management")
-        && has_scope("whatsapp_business_messaging")
-        && includes_waba("whatsapp_business_management")
-        && includes_waba("whatsapp_business_messaging")
+        && [
+            "whatsapp_business_management",
+            "whatsapp_business_messaging",
+        ]
+        .iter()
+        .all(|name| has_scope(name) && single_waba_scope(data, name, waba))
 }
 
 // Keep the earliest documented access deadline, not just the token deadline.
@@ -674,6 +695,39 @@ mod tests {
         let mut wrong_scope = token.clone();
         wrong_scope["granular_scopes"][1]["target_ids"] = json!(["456"]);
         assert!(!verified_permissions(&wrong_scope, "123"));
+        let mut numeric = token.clone();
+        numeric["granular_scopes"][0]["target_ids"] = json!([123]);
+        numeric["granular_scopes"][1]["target_ids"] = json!([123]);
+        assert!(verified_permissions(&numeric, "123"));
+        for scope in 0..2 {
+            for targets in [
+                json!(null),
+                json!([]),
+                json!(["123", "456"]),
+                json!([123, 456]),
+                json!(["123", null]),
+                json!([123.5]),
+                json!(["0123"]),
+                json!([true]),
+            ] {
+                let mut invalid = token.clone();
+                invalid["granular_scopes"][scope]["target_ids"] = targets;
+                assert!(!verified_permissions(&invalid, "123"));
+            }
+            let mut missing = token.clone();
+            missing["granular_scopes"][scope]
+                .as_object_mut()
+                .unwrap()
+                .remove("target_ids");
+            assert!(!verified_permissions(&missing, "123"));
+            let mut duplicate = token.clone();
+            let entry = duplicate["granular_scopes"][scope].clone();
+            duplicate["granular_scopes"]
+                .as_array_mut()
+                .unwrap()
+                .push(entry);
+            assert!(!verified_permissions(&duplicate, "123"));
+        }
         let mut expired = token;
         expired["is_valid"] = json!(false);
         assert!(!verified_permissions(&expired, "123"));

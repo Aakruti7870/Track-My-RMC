@@ -72,6 +72,7 @@ fn valid_test_identity(waba: &str, phone: &str, recipient: &str) -> bool {
     waba == TEST_WABA_ID
         && phone == TEST_PHONE_ID
         && valid_digits(recipient)
+        && !recipient.starts_with('0')
         && (8..=15).contains(&recipient.len())
         && recipient != TEST_DISPLAY_NUMBER
 }
@@ -166,26 +167,7 @@ fn test_phone_matches(value: &Value, phone: &str) -> bool {
 fn valid_grant(data: &Value, waba: &str, now: DateTime<Utc>) -> bool {
     waba == TEST_WABA_ID
         && super::meta_connect::effective_expiry(data, now).is_ok()
-        && data["is_valid"].as_bool() == Some(true)
-        && data["app_id"].as_str() == Some(APP_ID)
-        && [
-            "whatsapp_business_management",
-            "whatsapp_business_messaging",
-        ]
-        .iter()
-        .all(|required| {
-            data["scopes"]
-                .as_array()
-                .is_some_and(|scopes| scopes.iter().any(|scope| scope.as_str() == Some(*required)))
-        })
-        && data["granular_scopes"].as_array().is_some_and(|scopes| {
-            scopes.iter().any(|scope| {
-                scope["scope"].as_str() == Some("whatsapp_business_management")
-                    && scope["target_ids"]
-                        .as_array()
-                        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(waba)))
-            })
-        })
+        && super::meta_connect::verified_permissions(data, waba)
 }
 
 fn authorize(admin: &WebAdmin) -> Result<(), AppError> {
@@ -416,6 +398,11 @@ mod tests {
             TEST_PHONE_ID,
             "15550001111"
         ));
+        assert!(!valid_test_identity(
+            TEST_WABA_ID,
+            TEST_PHONE_ID,
+            "015550001111"
+        ));
         assert!(!valid_test_identity("123", TEST_PHONE_ID, "15550001111"));
         assert!(!valid_test_identity(TEST_WABA_ID, "456", "15550001111"));
         assert!(!valid_test_identity(
@@ -437,8 +424,10 @@ mod tests {
             "is_valid": true, "app_id": APP_ID,
             "expires_at": 1800000600, "data_access_expires_at": 1800000300,
             "scopes": ["whatsapp_business_management", "whatsapp_business_messaging"],
-            "granular_scopes": [{"scope": "whatsapp_business_management",
-                                "target_ids": [TEST_WABA_ID]}]
+            "granular_scopes": [
+                {"scope": "whatsapp_business_management", "target_ids": [TEST_WABA_ID]},
+                {"scope": "whatsapp_business_messaging", "target_ids": [TEST_WABA_ID]}
+            ]
         });
         assert!(valid_grant(&base, TEST_WABA_ID, now));
         assert!(!valid_grant(&base, "123", now));
@@ -459,6 +448,25 @@ mod tests {
             invalid[field] = value;
             assert!(!valid_grant(&invalid, TEST_WABA_ID, now));
         }
+        // A real dashboard preflight returned both general scopes but no target
+        // IDs for either. This is not evidence of an isolated grant.
+        let mut unscoped = base.clone();
+        unscoped["granular_scopes"] = json!([
+            {"scope": "whatsapp_business_management"},
+            {"scope": "whatsapp_business_messaging"}
+        ]);
+        assert!(!valid_grant(&unscoped, TEST_WABA_ID, now));
+        let mut messaging_unscoped = base.clone();
+        messaging_unscoped["granular_scopes"][1] = json!({"scope": "whatsapp_business_messaging"});
+        assert!(!valid_grant(&messaging_unscoped, TEST_WABA_ID, now));
+        let mut mixed = base.clone();
+        mixed["granular_scopes"][0]["target_ids"] = json!([TEST_WABA_ID, "123"]);
+        assert!(!valid_grant(&mixed, TEST_WABA_ID, now));
+        let mut numeric = base.clone();
+        let id: u64 = TEST_WABA_ID.parse().unwrap();
+        numeric["granular_scopes"][0]["target_ids"] = json!([id]);
+        numeric["granular_scopes"][1]["target_ids"] = json!([id]);
+        assert!(valid_grant(&numeric, TEST_WABA_ID, now));
         let mut missing = base.clone();
         missing.as_object_mut().unwrap().remove("expires_at");
         assert!(!valid_grant(&missing, TEST_WABA_ID, now));
