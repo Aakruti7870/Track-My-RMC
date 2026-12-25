@@ -303,14 +303,14 @@ fn extract_hosted_events(payload: &Value) -> Vec<HostedEvent> {
         return result;
     };
     for entry in entries {
-        let (Some(entry_waba), Some(timestamp), Some(changes)) = (
+        let (Some(entry_id), Some(timestamp), Some(changes)) = (
             entry["id"].as_str(),
             entry["time"].as_i64(),
             entry["changes"].as_array(),
         ) else {
             continue;
         };
-        if !valid_asset_id(entry_waba) || timestamp <= 0 {
+        if !valid_asset_id(entry_id) || timestamp <= 0 {
             continue;
         }
         for change in changes {
@@ -326,7 +326,10 @@ fn extract_hosted_events(payload: &Value) -> Vec<HostedEvent> {
             ) else {
                 continue;
             };
-            if waba != entry_waba || !valid_asset_id(portfolio) {
+            // Hosted ES explicitly identifies the customer WABA in waba_info.
+            // Meta's PARTNER_ADDED example can have a different outer entry ID.
+            // This unassigned event is never treated as a verified tenant binding.
+            if !valid_asset_id(waba) || !valid_asset_id(portfolio) {
                 continue;
             }
             if result.len() == MAX_HOSTED_EVENTS {
@@ -426,14 +429,14 @@ mod tests {
     fn hosted_fixture(timestamp: i64) -> Value {
         json!({
             "object":"whatsapp_business_account",
-            "entry":[{"id":"123","time":timestamp,"changes":[{"field":"account_update","value":{
+            "entry":[{"id":"456","time":timestamp,"changes":[{"field":"account_update","value":{
                 "event":"PARTNER_ADDED","waba_info":{"waba_id":"123","owner_business_id":"789"}
             }}]}]
         })
     }
 
     #[test]
-    fn hosted_events_require_documented_event_and_matching_asset_ids() {
+    fn hosted_events_use_documented_customer_asset_ids_not_outer_entry() {
         let payload = hosted_fixture(1760000000);
         assert_eq!(
             extract_hosted_events(&payload),
@@ -443,8 +446,27 @@ mod tests {
                 provider_timestamp: 1760000000,
             }]
         );
+        // Both equal and distinct outer IDs are supported; the captured ID
+        // always comes from waba_info, not the outer delivery envelope.
+        let mut matching = payload.clone();
+        matching["entry"][0]["id"] = json!("123");
+        assert_eq!(
+            extract_hosted_events(&matching),
+            extract_hosted_events(&payload)
+        );
+        let mut solution = payload.clone();
+        solution["entry"][0]["changes"][0]["value"]["waba_info"]["solution_id"] = json!("987");
+        solution["entry"][0]["changes"][0]["value"]["waba_info"]["solution_partner_business_ids"] =
+            json!(["456", "987"]);
+        assert_eq!(
+            extract_hosted_events(&solution),
+            extract_hosted_events(&payload)
+        );
         let mut wrong = payload.clone();
-        wrong["entry"][0]["changes"][0]["value"]["waba_info"]["waba_id"] = json!("456");
+        wrong["entry"][0]["changes"][0]["value"]["waba_info"]["waba_id"] = json!("123/other");
+        assert!(extract_hosted_events(&wrong).is_empty());
+        let mut wrong = payload.clone();
+        wrong["entry"][0]["id"] = json!("invalid");
         assert!(extract_hosted_events(&wrong).is_empty());
         let mut wrong = payload.clone();
         wrong["entry"][0]["changes"][0]["value"]["waba_info"]["owner_business_id"] =
@@ -473,6 +495,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(events, 1);
+        let captured: (String, String) =
+            sqlx::query_as("SELECT waba_id,owner_business_id FROM meta_connect_hosted_events")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(captured, ("123".to_owned(), "789".to_owned()));
         let pilots: i64 = sqlx::query_scalar("SELECT count(*) FROM meta_connect_pilots")
             .fetch_one(&db)
             .await
