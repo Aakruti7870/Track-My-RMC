@@ -154,14 +154,23 @@ async fn graph_json(request: reqwest::RequestBuilder) -> Result<Value, AppError>
 }
 
 fn test_phone_matches(value: &Value, phone: &str) -> bool {
-    value["data"].as_array().is_some_and(|rows| {
-        rows.iter().any(|row| {
-            row["id"].as_str() == Some(phone)
-                && row["display_phone_number"]
-                    .as_str()
-                    .is_some_and(|n| digits_only(n) == TEST_DISPLAY_NUMBER)
-        })
-    })
+    // The test account must expose only the configured test number. Template
+    // creation is account-wide, so membership alone is not enough. Graph
+    // documents absence of paging links as the end of the result set.
+    let complete_page = match value.get("paging") {
+        None => true,
+        Some(paging) => paging
+            .as_object()
+            .is_some_and(|object| !object.contains_key("next") && !object.contains_key("previous")),
+    };
+    let Some([row]) = value["data"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    complete_page
+        && row["id"].as_str() == Some(phone)
+        && row["display_phone_number"]
+            .as_str()
+            .is_some_and(|n| digits_only(n) == TEST_DISPLAY_NUMBER)
 }
 
 fn valid_grant(data: &Value, waba: &str, now: DateTime<Utc>) -> bool {
@@ -249,7 +258,7 @@ pub async fn execute(
             ]),
     )
     .await?;
-    // A production phone cannot be used even if configured by mistake.
+    // Refuse extra or paginated numbers, not just a mismatched test number.
     if !test_phone_matches(&phones, &config.phone) {
         return Err(provider_error());
     }
@@ -389,6 +398,36 @@ mod tests {
         assert!(!test_phone_matches(&test, "456"));
         let production = json!({"data":[{"id":"123","display_phone_number":"+91 9000000000"}]});
         assert!(!test_phone_matches(&production, "123"));
+    }
+
+    #[test]
+    fn test_phone_requires_one_complete_unambiguous_result_page() {
+        let test = json!({"data":[{"id":"123","display_phone_number":"+1 (555) 647-3430"}]});
+        let mut cursors_only = test.clone();
+        cursors_only["paging"] = json!({"cursors":{"before":"opaque","after":"opaque"}});
+        assert!(test_phone_matches(&cursors_only, "123"));
+
+        for paging in [
+            json!({"next":"https://example.invalid/next"}),
+            json!({"previous":"https://example.invalid/previous"}),
+            json!({"next":null}),
+            json!("malformed"),
+            Value::Null,
+        ] {
+            let mut incomplete = test.clone();
+            incomplete["paging"] = paging;
+            assert!(!test_phone_matches(&incomplete, "123"));
+        }
+        let mut mixed = test.clone();
+        mixed["data"] = json!([
+            {"id":"123","display_phone_number":"+1 (555) 647-3430"},
+            {"id":"789","display_phone_number":"15550001111"}
+        ]);
+        assert!(!test_phone_matches(&mixed, "123"));
+        mixed["data"] = json!([test["data"][0].clone(), test["data"][0].clone()]);
+        assert!(!test_phone_matches(&mixed, "123"));
+        assert!(!test_phone_matches(&json!({"data":[]}), "123"));
+        assert!(!test_phone_matches(&json!({"data":{}}), "123"));
     }
 
     #[test]
