@@ -26,6 +26,7 @@ use uuid::Uuid;
 type Reply = Result<Json<Value>, AppError>;
 const APP_ID: &str = "1706556151136865";
 const CONSENT_VERSION: &str = "meta-connect-pilot-v1";
+const HOSTED_CONFIG_ID: &str = "1190062010617701";
 
 fn pilot_enabled() -> bool {
     std::env::var("META_CONNECT_PILOT_ENABLED").as_deref() == Ok("true")
@@ -88,6 +89,20 @@ fn configuration_error() -> AppError {
     AppError::InternalError("WhatsApp Connect configuration unavailable".into())
 }
 
+// The confirmed configuration is Meta-hosted: it has no SDK code response.
+// Keep this guard even if the separate exchange flag is enabled accidentally.
+fn require_sdk_configuration(config_id: &str) -> Result<(), AppError> {
+    if config_id == HOSTED_CONFIG_ID {
+        return Err(AppError::Forbidden(
+            "Meta-hosted signup cannot use the SDK exchange route".into(),
+        ));
+    }
+    if !valid_id(config_id) {
+        return Err(configuration_error());
+    }
+    Ok(())
+}
+
 struct ConnectConfig {
     secret: String,
     config_id: String,
@@ -106,12 +121,12 @@ impl ConnectConfig {
         let read = |name| std::env::var(name).map_err(|_| configuration_error());
         let secret = read("META_CONNECT_APP_SECRET")?;
         let config_id = read("META_CONNECT_CONFIG_ID")?;
+        require_sdk_configuration(&config_id)?;
         let graph_version = read("META_CONNECT_GRAPH_VERSION")?;
         let version = graph_version
             .strip_prefix('v')
             .and_then(|v| v.split_once('.'));
         if secret.len() < 16
-            || !valid_id(&config_id)
             || !version.is_some_and(|(major, minor)| valid_id(major) && valid_id(minor))
         {
             return Err(configuration_error());
@@ -469,7 +484,10 @@ fn verified_permissions(data: &Value, waba: &str) -> bool {
 }
 
 // Keep the earliest documented access deadline, not just the token deadline.
-fn effective_expiry(data: &Value, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, AppError> {
+pub(super) fn effective_expiry(
+    data: &Value,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, AppError> {
     let deadline = |value: &Value| {
         let seconds = value.as_i64().ok_or_else(invalid_provider)?;
         if seconds == 0 {
@@ -890,6 +908,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 4);
+    }
+
+    #[test]
+    fn hosted_configuration_refuses_sdk_exchange() {
+        assert!(matches!(
+            require_sdk_configuration(HOSTED_CONFIG_ID),
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(require_sdk_configuration("invalid").is_err());
     }
 
     #[test]

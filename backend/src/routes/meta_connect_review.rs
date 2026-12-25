@@ -6,6 +6,7 @@ use axum::{
     http::HeaderMap,
     Json,
 };
+use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -14,6 +15,8 @@ use uuid::Uuid;
 
 const APP_ID: &str = "1706556151136865";
 pub(super) const TEST_DISPLAY_NUMBER: &str = "15556473430";
+const TEST_WABA_ID: &str = "1696717072249614";
+const TEST_PHONE_ID: &str = "1573030635885938";
 const TEST_TEMPLATE: &str = "trackmyrmc_connect_review_order";
 type Reply = Result<Json<Value>, AppError>;
 
@@ -64,6 +67,15 @@ fn valid_digits(value: &str) -> bool {
     !value.is_empty() && value.len() <= 32 && value.bytes().all(|c| c.is_ascii_digit())
 }
 
+// Dashboard-provided IDs are a local allowlist, not proof of provider ownership.
+fn valid_test_identity(waba: &str, phone: &str, recipient: &str) -> bool {
+    waba == TEST_WABA_ID
+        && phone == TEST_PHONE_ID
+        && valid_digits(recipient)
+        && (8..=15).contains(&recipient.len())
+        && recipient != TEST_DISPLAY_NUMBER
+}
+
 pub(super) fn digits_only(value: &str) -> String {
     value.chars().filter(char::is_ascii_digit).collect()
 }
@@ -106,10 +118,7 @@ impl Settings {
         if token.len() < 16
             || secret.len() < 16
             || !valid_version
-            || !valid_digits(&waba)
-            || !valid_digits(&phone)
-            || !valid_digits(&recipient)
-            || !(8..=15).contains(&recipient.len())
+            || !valid_test_identity(&waba, &phone, &recipient)
         {
             return Err(unavailable());
         }
@@ -154,8 +163,10 @@ fn test_phone_matches(value: &Value, phone: &str) -> bool {
     })
 }
 
-fn valid_grant(data: &Value, waba: &str) -> bool {
-    data["is_valid"].as_bool() == Some(true)
+fn valid_grant(data: &Value, waba: &str, now: DateTime<Utc>) -> bool {
+    waba == TEST_WABA_ID
+        && super::meta_connect::effective_expiry(data, now).is_ok()
+        && data["is_valid"].as_bool() == Some(true)
         && data["app_id"].as_str() == Some(APP_ID)
         && [
             "whatsapp_business_management",
@@ -241,7 +252,7 @@ pub async fn execute(
             .query(&[("input_token", config.token.as_str())]),
     )
     .await?;
-    if !valid_grant(&token_info["data"], &config.waba) {
+    if !valid_grant(&token_info["data"], &config.waba, Utc::now()) {
         return Err(provider_error());
     }
     let proof = config.proof()?;
@@ -396,6 +407,61 @@ mod tests {
         assert!(!test_phone_matches(&test, "456"));
         let production = json!({"data":[{"id":"123","display_phone_number":"+91 9000000000"}]});
         assert!(!test_phone_matches(&production, "123"));
+    }
+
+    #[test]
+    fn exact_review_identity_and_separate_recipient_required() {
+        assert!(valid_test_identity(
+            TEST_WABA_ID,
+            TEST_PHONE_ID,
+            "15550001111"
+        ));
+        assert!(!valid_test_identity("123", TEST_PHONE_ID, "15550001111"));
+        assert!(!valid_test_identity(TEST_WABA_ID, "456", "15550001111"));
+        assert!(!valid_test_identity(
+            TEST_WABA_ID,
+            TEST_PHONE_ID,
+            TEST_DISPLAY_NUMBER
+        ));
+        assert!(!valid_test_identity(
+            TEST_WABA_ID,
+            TEST_PHONE_ID,
+            "+1 555 000 1111"
+        ));
+    }
+
+    #[test]
+    fn grant_requires_unexpired_access_and_exact_test_waba() {
+        let now = DateTime::<Utc>::from_timestamp(1800000000, 0).unwrap();
+        let base = json!({
+            "is_valid": true, "app_id": APP_ID,
+            "expires_at": 1800000600, "data_access_expires_at": 1800000300,
+            "scopes": ["whatsapp_business_management", "whatsapp_business_messaging"],
+            "granular_scopes": [{"scope": "whatsapp_business_management",
+                                "target_ids": [TEST_WABA_ID]}]
+        });
+        assert!(valid_grant(&base, TEST_WABA_ID, now));
+        assert!(!valid_grant(&base, "123", now));
+        for (field, value) in [
+            ("expires_at", json!(1799999999)),
+            ("data_access_expires_at", json!(1800000000)),
+            ("expires_at", json!("1800000600")),
+            ("is_valid", json!(false)),
+            ("app_id", json!("123")),
+            ("scopes", json!(["whatsapp_business_management"])),
+            (
+                "granular_scopes",
+                json!([{"scope": "whatsapp_business_management",
+                "target_ids": ["123"]}]),
+            ),
+        ] {
+            let mut invalid = base.clone();
+            invalid[field] = value;
+            assert!(!valid_grant(&invalid, TEST_WABA_ID, now));
+        }
+        let mut missing = base.clone();
+        missing.as_object_mut().unwrap().remove("expires_at");
+        assert!(!valid_grant(&missing, TEST_WABA_ID, now));
     }
 
     #[test]
