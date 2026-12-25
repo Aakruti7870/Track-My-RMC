@@ -97,6 +97,8 @@ The test-only webhook does not attest client signup, consent, access grants, tem
 
 ## App Review evidence checklist — isolated environment only
 
+See the [draft privacy and deletion review worksheet](meta-connect-review-privacy-gap.md) for the current source-based inventory and still-unverified public policy, deletion completion and remote revocation acceptance checks. It does not change the existing policy or account deletion workflow.
+
 Reference: [Meta App Review sample submission for solution providers](https://developers.facebook.com/docs/whatsapp/solution-providers/app-review/sample-submission).
 
 | Evidence | Required verification | Current status |
