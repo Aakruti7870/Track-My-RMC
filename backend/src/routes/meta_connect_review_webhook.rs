@@ -247,36 +247,80 @@ pub async fn receive(
     Ok(StatusCode::OK)
 }
 
+// Accept the provider response and reconcile early signed receipts in the
+// same transaction as the caller's acceptance audit. A receipt cannot bind
+// an attempt to a message ID on its own.
+pub(super) async fn bind_accepted_message(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    attempt: Uuid,
+    message: &str,
+) -> Result<bool, sqlx::Error> {
+    let updated = sqlx::query(
+        "UPDATE meta_connect_review_sends SET message_id=$2
+         WHERE attempt_id=$1 AND message_id IS NULL",
+    )
+    .bind(attempt)
+    .bind(message)
+    .execute(&mut **tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "DELETE FROM meta_connect_review_receipts
+         WHERE attempt_id=$1 AND message_id<>$2",
+    )
+    .bind(attempt)
+    .bind(message)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
+}
+
+async fn persist_receipt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    waba: &str,
+    phone: &str,
+    receipt: Receipt,
+) -> Result<(), sqlx::Error> {
+    // Lock the locally initiated attempt and recheck its message ID. Without
+    // the row lock, a concurrent provider acceptance could bind another ID
+    // while this INSERT uses a snapshot of the still-unbound attempt.
+    // Integer epoch comparisons avoid timestamp overflow on malformed events.
+    sqlx::query(
+        "INSERT INTO meta_connect_review_receipts
+             (attempt_id,message_id,status,provider_timestamp)
+         SELECT s.attempt_id,$2,$3,$4 FROM meta_connect_review_sends s
+         WHERE s.attempt_id=$1 AND s.waba_id=$5 AND s.phone_number_id=$6
+           AND (s.message_id IS NULL OR s.message_id=$2)
+           AND s.created_at>now()-interval '7 days'
+           AND $4>=extract(epoch FROM s.created_at)::bigint-300
+           AND $4<=extract(epoch FROM now())::bigint+300
+         FOR UPDATE OF s
+         ON CONFLICT (attempt_id,message_id,status) DO NOTHING",
+    )
+    .bind(receipt.attempt)
+    .bind(receipt.message_id)
+    .bind(receipt.status)
+    .bind(receipt.provider_timestamp)
+    .bind(waba)
+    .bind(phone)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn persist_receipts(
     db: &sqlx::PgPool,
     waba: &str,
     phone: &str,
-    receipts: Vec<Receipt>,
+    mut receipts: Vec<Receipt>,
 ) -> Result<(), sqlx::Error> {
     let mut tx = db.begin().await?;
+    // Overlapping webhook batches must acquire attempt locks in one order.
+    receipts.sort_by_key(|receipt| receipt.attempt);
     for receipt in receipts {
-        // Only a locally initiated test attempt can be recorded. An accepted
-        // provider message ID, when known, must also agree. Deduplicate retries.
-        // Integer epoch comparisons avoid timestamp overflow on malformed events.
-        sqlx::query(
-            "INSERT INTO meta_connect_review_receipts
-                 (attempt_id,message_id,status,provider_timestamp)
-             SELECT attempt_id,$2,$3,$4 FROM meta_connect_review_sends
-             WHERE attempt_id=$1 AND waba_id=$5 AND phone_number_id=$6
-               AND (message_id IS NULL OR message_id=$2)
-               AND created_at>now()-interval '7 days'
-               AND $4>=extract(epoch FROM created_at)::bigint-300
-               AND $4<=extract(epoch FROM now())::bigint+300
-             ON CONFLICT (attempt_id,message_id,status) DO NOTHING",
-        )
-        .bind(receipt.attempt)
-        .bind(receipt.message_id)
-        .bind(receipt.status)
-        .bind(receipt.provider_timestamp)
-        .bind(waba)
-        .bind(phone)
-        .execute(&mut *tx)
-        .await?;
+        persist_receipt(&mut tx, waba, phone, receipt).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -690,6 +734,7 @@ mod tests {
             vec![
                 receipt(attempt, "wamid.demo", "delivered", timestamp),
                 receipt(attempt, "wamid.demo", "delivered", timestamp),
+                receipt(attempt, "wamid.other", "delivered", timestamp),
                 receipt(Uuid::new_v4(), "wamid.other", "delivered", timestamp),
                 receipt(attempt, "wamid.demo", "sent", timestamp - 600),
             ],
@@ -704,13 +749,63 @@ mod tests {
         )
         .await
         .unwrap();
-        sqlx::query(
-            "UPDATE meta_connect_review_sends SET message_id='wamid.demo' WHERE attempt_id=$1",
+        let mut accepting = db.begin().await.unwrap();
+        assert!(bind_accepted_message(&mut accepting, attempt, "wamid.demo")
+            .await
+            .unwrap());
+
+        // A second transaction sees the formerly unbound attempt, but must
+        // wait for the accepting transaction's row lock before inserting.
+        // This verifies the actual INSERT path, not just a separate SELECT.
+        let mut concurrent_receipt = db.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout='200ms'")
+            .execute(&mut *concurrent_receipt)
+            .await
+            .unwrap();
+        let err = persist_receipt(
+            &mut concurrent_receipt,
+            "123",
+            "456",
+            receipt(attempt, "wamid.racing", "read", timestamp),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("55P03")
+        );
+        concurrent_receipt.rollback().await.unwrap();
+
+        // An acceptance that fails before audit commit must not erase
+        // evidence or persist the message binding.
+        accepting.rollback().await.unwrap();
+        let early: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM meta_connect_review_receipts WHERE attempt_id=$1",
         )
         .bind(attempt)
-        .execute(&db)
+        .fetch_one(&db)
         .await
         .unwrap();
+        assert_eq!(early, 2);
+        let unbound: bool = sqlx::query_scalar(
+            "SELECT message_id IS NULL FROM meta_connect_review_sends WHERE attempt_id=$1",
+        )
+        .bind(attempt)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(unbound);
+
+        let mut accepting = db.begin().await.unwrap();
+        assert!(bind_accepted_message(&mut accepting, attempt, "wamid.demo")
+            .await
+            .unwrap());
+        assert!(
+            !bind_accepted_message(&mut accepting, attempt, "wamid.other")
+                .await
+                .unwrap()
+        );
+        accepting.commit().await.unwrap();
         persist_receipts(
             &db,
             "123",

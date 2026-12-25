@@ -326,16 +326,10 @@ pub async fn execute(
         let message = safe_result["message_id"]
             .as_str()
             .ok_or_else(provider_error)?;
-        let updated = sqlx::query(
-            "UPDATE meta_connect_review_sends SET message_id=$2
-             WHERE attempt_id=$1 AND message_id IS NULL",
-        )
-        .bind(id)
-        .bind(message)
-        .execute(&mut *tx)
-        .await
-        .map_err(persist_error)?;
-        if updated.rows_affected() != 1 {
+        let bound = super::meta_connect_review_webhook::bind_accepted_message(&mut tx, id, message)
+            .await
+            .map_err(persist_error)?;
+        if !bound {
             return Err(AppError::InternalError(
                 "Meta accepted the message but correlation failed; do not retry blindly".into(),
             ));
