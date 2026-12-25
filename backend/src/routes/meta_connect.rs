@@ -24,7 +24,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 type Reply = Result<Json<Value>, AppError>;
-const APP_ID: &str = "1706556151136865";
+pub(super) const APP_ID: &str = "1706556151136865";
 const CONSENT_VERSION: &str = "meta-connect-pilot-v1";
 const HOSTED_CONFIG_ID: &str = "1190062010617701";
 

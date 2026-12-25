@@ -1,4 +1,5 @@
-//! Dedicated Connect webhook. Test receipts and unassigned hosted signup events only.
+//! Dedicated Connect webhook. Test receipts and unassigned hosted account events only.
+use super::meta_connect::APP_ID;
 use super::meta_connect_review::{digits_only, Settings, TEST_DISPLAY_NUMBER};
 use crate::{error::AppError, state::AppState};
 use axum::{
@@ -282,9 +283,12 @@ async fn persist_receipts(
 }
 
 // Meta Hosted ES returns PARTNER_ADDED through account_update, not an SDK code.
-// No authenticated plant/session identifier is included in the documented event.
+// Removal/uninstall notifications are retained as separate evidence, never as
+// tenant bindings or authorization decisions. No authenticated plant/session
+// identifier is included in the documented events.
 #[derive(Debug, PartialEq, Eq)]
 struct HostedEvent {
+    kind: &'static str,
     waba: String,
     portfolio: String,
     provider_timestamp: i64,
@@ -315,11 +319,22 @@ fn extract_hosted_events(payload: &Value) -> Vec<HostedEvent> {
         }
         for change in changes {
             let value = &change["value"];
-            if change["field"].as_str() != Some("account_update")
-                || value["event"].as_str() != Some("PARTNER_ADDED")
-            {
+            if change["field"].as_str() != Some("account_update") {
                 continue;
             }
+            // The app-specific event must explicitly identify this Connect app.
+            // A portfolio-level removal is evidence of an unshare, not proof
+            // that a particular verified tenant grant has been revoked.
+            let kind = match value["event"].as_str() {
+                Some("PARTNER_ADDED") => "PARTNER_ADDED",
+                Some("PARTNER_REMOVED") => "PARTNER_REMOVED",
+                Some("PARTNER_APP_UNINSTALLED")
+                    if value["waba_info"]["partner_app_id"].as_str() == Some(APP_ID) =>
+                {
+                    "PARTNER_APP_UNINSTALLED"
+                }
+                _ => continue,
+            };
             let (Some(waba), Some(portfolio)) = (
                 value["waba_info"]["waba_id"].as_str(),
                 value["waba_info"]["owner_business_id"].as_str(),
@@ -336,6 +351,7 @@ fn extract_hosted_events(payload: &Value) -> Vec<HostedEvent> {
                 return result;
             }
             result.push(HostedEvent {
+                kind,
                 waba: waba.to_owned(),
                 portfolio: portfolio.to_owned(),
                 provider_timestamp: timestamp,
@@ -355,15 +371,17 @@ async fn persist_hosted_events(
     sqlx::query(PRUNE_HOSTED_EVENTS).execute(&mut *tx).await?;
     for event in events {
         sqlx::query(
-            "INSERT INTO meta_connect_hosted_events(waba_id,owner_business_id,provider_timestamp)
-             SELECT $1,$2,$3
+            "INSERT INTO meta_connect_hosted_events
+                 (waba_id,owner_business_id,provider_timestamp,event_kind)
+             SELECT $1,$2,$3,$4
              WHERE $3>=extract(epoch FROM now()-interval '7 days')::bigint
                AND $3<=extract(epoch FROM now())::bigint+300
-             ON CONFLICT (waba_id,owner_business_id,provider_timestamp) DO NOTHING",
+             ON CONFLICT (waba_id,owner_business_id,provider_timestamp,event_kind) DO NOTHING",
         )
         .bind(event.waba)
         .bind(event.portfolio)
         .bind(event.provider_timestamp)
+        .bind(event.kind)
         .execute(&mut *tx)
         .await?;
     }
@@ -441,6 +459,7 @@ mod tests {
         assert_eq!(
             extract_hosted_events(&payload),
             vec![HostedEvent {
+                kind: "PARTNER_ADDED",
                 waba: "123".into(),
                 portfolio: "789".into(),
                 provider_timestamp: 1760000000,
@@ -473,10 +492,91 @@ mod tests {
             json!("789/other");
         assert!(extract_hosted_events(&wrong).is_empty());
         let mut wrong = payload;
-        wrong["entry"][0]["changes"][0]["value"]["event"] = json!("PARTNER_REMOVED");
+        wrong["entry"][0]["changes"][0]["value"]["event"] = json!("PARTNER_APP_INSTALLED");
         assert!(extract_hosted_events(&wrong).is_empty());
         assert!(extract_hosted_events(&hosted_fixture(-1)).is_empty());
         assert!(extract_hosted_events(&fixture()).is_empty());
+    }
+
+    #[test]
+    fn captures_removal_and_only_this_apps_uninstall_as_unassigned_evidence() {
+        let mut payload = hosted_fixture(1760000000);
+        payload["entry"][0]["changes"][0]["value"]["event"] = json!("PARTNER_REMOVED");
+        assert_eq!(
+            extract_hosted_events(&payload),
+            vec![HostedEvent {
+                kind: "PARTNER_REMOVED",
+                waba: "123".into(),
+                portfolio: "789".into(),
+                provider_timestamp: 1760000000,
+            }]
+        );
+        let value = &mut payload["entry"][0]["changes"][0]["value"];
+        value["event"] = json!("PARTNER_APP_UNINSTALLED");
+        assert!(extract_hosted_events(&payload).is_empty());
+        payload["entry"][0]["changes"][0]["value"]["waba_info"]["partner_app_id"] = json!("987");
+        assert!(extract_hosted_events(&payload).is_empty());
+        payload["entry"][0]["changes"][0]["value"]["waba_info"]["partner_app_id"] = json!(APP_ID);
+        assert_eq!(
+            extract_hosted_events(&payload),
+            vec![HostedEvent {
+                kind: "PARTNER_APP_UNINSTALLED",
+                waba: "123".into(),
+                portfolio: "789".into(),
+                provider_timestamp: 1760000000,
+            }]
+        );
+        payload["entry"][0]["changes"][0]["value"]["waba_info"]["owner_business_id"] = Value::Null;
+        assert!(extract_hosted_events(&payload).is_empty());
+    }
+
+    #[sqlx::test]
+    async fn hosted_inbox_preserves_conflicting_transitions_without_creating_a_grant(
+        db: sqlx::PgPool,
+    ) {
+        let now: i64 = sqlx::query_scalar("SELECT extract(epoch FROM now())::bigint")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        // Same-second events and out-of-order arrival must not overwrite a
+        // removal or uninstall. Retries of the same kind remain idempotent.
+        for kind in [
+            "PARTNER_REMOVED",
+            "PARTNER_ADDED",
+            "PARTNER_APP_UNINSTALLED",
+            "PARTNER_REMOVED",
+            "PARTNER_APP_UNINSTALLED",
+        ] {
+            let mut payload = hosted_fixture(now);
+            let value = &mut payload["entry"][0]["changes"][0]["value"];
+            value["event"] = json!(kind);
+            if kind == "PARTNER_APP_UNINSTALLED" {
+                value["waba_info"]["partner_app_id"] = json!(APP_ID);
+            }
+            persist_hosted_events(&db, extract_hosted_events(&payload))
+                .await
+                .unwrap();
+        }
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT event_kind FROM meta_connect_hosted_events
+             WHERE waba_id='123' AND owner_business_id='789' ORDER BY event_kind",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            kinds,
+            vec![
+                "PARTNER_ADDED".to_owned(),
+                "PARTNER_APP_UNINSTALLED".to_owned(),
+                "PARTNER_REMOVED".to_owned(),
+            ]
+        );
+        let pilots: i64 = sqlx::query_scalar("SELECT count(*) FROM meta_connect_pilots")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(pilots, 0);
     }
 
     #[sqlx::test]
