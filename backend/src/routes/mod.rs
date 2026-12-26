@@ -20,6 +20,7 @@ pub mod customer_order_drafts;
 pub mod customer_routes;
 pub mod customer_services;
 pub mod digilocker_kyc;
+mod direct_plans;
 pub mod discovery;
 pub mod dispatch_whatsapp;
 pub mod dispatcher_routes;
@@ -1376,6 +1377,10 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/payments/cashfree/commercial-live/orders/:id/invoice",
             get(commercial_cashfree_live::invoice),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/direct-plan",
+            post(direct_plans::update),
         )
         .route(
             "/api/control-center/plants/:plant_id/commercial-payments",

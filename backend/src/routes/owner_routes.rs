@@ -344,29 +344,6 @@ pub async fn list_owner_orders(
     ))
 }
 
-#[cfg(test)]
-mod owner_dashboard_tests {
-    use super::owner_order_states;
-
-    #[test]
-    fn processing_excludes_pending_and_terminal_states() {
-        let states = owner_order_states("processing").unwrap();
-        for status in [
-            "confirmed",
-            "in_production",
-            "produced",
-            "in_transit",
-            "pouring",
-        ] {
-            assert!(states.iter().any(|state| state == status));
-        }
-        for status in ["pending", "completed", "delivered", "cancelled", "rejected"] {
-            assert!(!states.iter().any(|state| state == status));
-        }
-        assert!(owner_order_states("unknown").is_err());
-    }
-}
-
 pub async fn approve_order(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -925,4 +902,27 @@ pub async fn create_order_invoice(
     Ok(Json(
         crate::services::billing_service::create_invoice(&state, &user, order).await?,
     ))
+}
+
+#[cfg(test)]
+mod owner_dashboard_tests {
+    use super::owner_order_states;
+
+    #[test]
+    fn processing_excludes_pending_and_terminal_states() {
+        let states = owner_order_states("processing").unwrap();
+        for status in [
+            "confirmed",
+            "in_production",
+            "produced",
+            "in_transit",
+            "pouring",
+        ] {
+            assert!(states.iter().any(|state| state == status));
+        }
+        for status in ["pending", "completed", "delivered", "cancelled", "rejected"] {
+            assert!(!states.iter().any(|state| state == status));
+        }
+        assert!(owner_order_states("unknown").is_err());
+    }
 }

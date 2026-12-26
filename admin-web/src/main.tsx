@@ -819,7 +819,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       if(!data.plant_id)throw new Error('Registration response did not include a plant record.');
       setSelectedGooglePlant(null);setGooglePlaces([]);setOnboardForm(emptyOnboard);
       await openPlantMaster(data.plant_id);
-      setMapFeedback('Plant registered. Owner can use existing email OTP and MFA. Add staff on the selected record.');
+      setMapFeedback('Plant approved. The owner can sign in with email OTP and MFA without submitting an onboarding request. To activate access on credit, open Plans & Payments → Select plan → Direct Add Plan.');
       setNotice('Plant and owner registration completed. TMRMC verification remains a separate review.');
     }catch(e){setOnboardError(errorMessage(e));}
     finally{setOnboardBusy(false);}
