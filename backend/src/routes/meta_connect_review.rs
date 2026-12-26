@@ -18,6 +18,8 @@ pub(super) const TEST_DISPLAY_NUMBER: &str = "15556473430";
 const TEST_WABA_ID: &str = "1696717072249614";
 const TEST_PHONE_ID: &str = "1573030635885938";
 const TEST_TEMPLATE: &str = "trackmyrmc_connect_review_order";
+const TEST_TEMPLATE_BODY: &str =
+    "Your concrete order {{1}} has been confirmed. We will notify you once dispatched.";
 type Reply = Result<Json<Value>, AppError>;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -49,7 +51,7 @@ impl ReviewAction {
                 "category": "UTILITY",
                 "components": [{
                     "type": "BODY",
-                    "text": "Your concrete order {{1}} has been confirmed. We will notify you once dispatched.",
+                    "text": TEST_TEMPLATE_BODY,
                     "example": {"body_text": [["DEMO-001"]]}
                 }]
             }),
@@ -153,24 +155,70 @@ async fn graph_json(request: reqwest::RequestBuilder) -> Result<Value, AppError>
     response.json().await.map_err(|_| provider_error())
 }
 
-fn test_phone_matches(value: &Value, phone: &str) -> bool {
-    // The test account must expose only the configured test number. Template
-    // creation is account-wide, so membership alone is not enough. Graph
-    // documents absence of paging links as the end of the result set.
+// A partial/paginated provider result cannot establish an exact match.
+fn single_complete_row(value: &Value) -> Option<&Value> {
     let complete_page = match value.get("paging") {
         None => true,
         Some(paging) => paging
             .as_object()
             .is_some_and(|object| !object.contains_key("next") && !object.contains_key("previous")),
     };
-    let Some([row]) = value["data"].as_array().map(Vec::as_slice) else {
-        return false;
+    let [row] = value["data"].as_array()?.as_slice() else {
+        return None;
     };
-    complete_page
-        && row["id"].as_str() == Some(phone)
-        && row["display_phone_number"]
-            .as_str()
-            .is_some_and(|n| digits_only(n) == TEST_DISPLAY_NUMBER)
+    complete_page.then_some(row)
+}
+
+fn test_phone_matches(value: &Value, phone: &str) -> bool {
+    // Template creation is account-wide, so membership alone is not enough.
+    single_complete_row(value).is_some_and(|row| {
+        row["id"].as_str() == Some(phone)
+            && row["display_phone_number"]
+                .as_str()
+                .is_some_and(|n| digits_only(n) == TEST_DISPLAY_NUMBER)
+    })
+}
+
+fn known_template_status(value: &Value) -> Option<&str> {
+    value.as_str().filter(|status| {
+        matches!(
+            *status,
+            "APPROVED"
+                | "IN_APPEAL"
+                | "PENDING"
+                | "REJECTED"
+                | "PENDING_DELETION"
+                | "DELETED"
+                | "DISABLED"
+                | "PAUSED"
+                | "LIMIT_EXCEEDED"
+                | "ARCHIVED"
+        )
+    })
+}
+
+// Meta documents the WABA message_templates collection and name filter.
+// Only the exact locally submitted ID, name, language, category and fixed
+// body can constitute read-back evidence. Never treat a status as approval
+// of our application permissions.
+fn matching_template_status<'a>(value: &'a Value, id: &str) -> Option<&'a str> {
+    if !valid_digits(id) {
+        return None;
+    }
+    let row = single_complete_row(value)?;
+    let [component] = row["components"].as_array()?.as_slice() else {
+        return None;
+    };
+    if row["id"].as_str() != Some(id)
+        || row["name"].as_str() != Some(TEST_TEMPLATE)
+        || row["language"].as_str() != Some("en_US")
+        || row["category"].as_str() != Some("UTILITY")
+        || component["type"].as_str() != Some("BODY")
+        || component["text"].as_str() != Some(TEST_TEMPLATE_BODY)
+    {
+        return None;
+    }
+    known_template_status(&row["status"])
 }
 
 fn valid_grant(data: &Value, waba: &str, now: DateTime<Utc>) -> bool {
@@ -310,9 +358,36 @@ pub async fn execute(
             })
         }
         ReviewAction::CreateTemplate => {
-            let id = result["id"].as_str().ok_or_else(provider_error)?;
-            let status = result["status"].as_str().unwrap_or("UNKNOWN");
-            json!({"action":action,"template_id":id,"template_name":TEST_TEMPLATE,"status":status})
+            let id = result["id"]
+                .as_str()
+                .filter(|id| valid_digits(id))
+                .ok_or_else(provider_error)?;
+            let status = known_template_status(&result["status"]).unwrap_or("UNKNOWN");
+            // This is a best-effort read from the same preflight-verified test
+            // WABA, not another submission. A missing/mismatched read-back
+            // must not turn an accepted creation into a retryable failure.
+            let readback = graph_json(
+                client
+                    .get(config.url(&path))
+                    .bearer_auth(&config.token)
+                    .query(&[
+                        ("name", TEST_TEMPLATE),
+                        ("fields", "id,name,language,category,status,components"),
+                        ("limit", "100"),
+                        ("appsecret_proof", proof.as_str()),
+                    ])
+                    .timeout(std::time::Duration::from_secs(3)),
+            )
+            .await
+            .ok();
+            let observed = readback
+                .as_ref()
+                .and_then(|value| matching_template_status(value, id));
+            json!({
+                "action":action,"template_id":id,"template_name":TEST_TEMPLATE,
+                "status":status,"template_readback_verified":observed.is_some(),
+                "template_readback_status":observed
+            })
         }
     };
     let persist_error = |_| {
@@ -503,6 +578,66 @@ mod tests {
         let mut missing = base.clone();
         missing.as_object_mut().unwrap().remove("expires_at");
         assert!(!valid_grant(&missing, TEST_WABA_ID, now));
+    }
+
+    #[test]
+    fn template_readback_requires_exact_submitted_id_and_content() {
+        let template = json!({
+            "id":"100123",
+            "name":TEST_TEMPLATE,
+            "language":"en_US",
+            "category":"UTILITY",
+            "status":"PENDING",
+            "components":[{"type":"BODY","text":TEST_TEMPLATE_BODY}]
+        });
+        let fixture = json!({"data":[template.clone()],"paging":{"cursors":{"after":"cursor"}}});
+        assert_eq!(
+            matching_template_status(&fixture, "100123"),
+            Some("PENDING")
+        );
+        assert_eq!(matching_template_status(&fixture, "100124"), None);
+        assert_eq!(matching_template_status(&fixture, "100123/other"), None);
+        for (field, invalid) in [
+            ("id", json!(100123)),
+            ("name", json!("different_template")),
+            ("language", json!("en_GB")),
+            ("category", json!("MARKETING")),
+            ("status", json!("UNRECOGNIZED")),
+            (
+                "components",
+                json!([{"type":"BODY","text":"other content"}]),
+            ),
+            (
+                "components",
+                json!([
+                    {"type":"BODY","text":TEST_TEMPLATE_BODY},
+                    {"type":"FOOTER","text":"unexpected"}
+                ]),
+            ),
+        ] {
+            let mut different = template.clone();
+            different[field] = invalid;
+            assert_eq!(
+                matching_template_status(&json!({"data":[different]}), "100123"),
+                None
+            );
+        }
+        for malformed in [
+            json!({"data":[]}),
+            json!({"data":[template.clone(),template.clone()]}),
+            json!({"data":[template.clone()],"paging":{"next":"opaque"}}),
+            json!({"data":[template.clone()],"paging":{"previous":"opaque"}}),
+            json!({"data":[template.clone()],"paging":null}),
+        ] {
+            assert_eq!(matching_template_status(&malformed, "100123"), None);
+        }
+        let mut rejected = template;
+        rejected["status"] = json!("REJECTED");
+        // Verified existence is not an approved template or approved app.
+        assert_eq!(
+            matching_template_status(&json!({"data":[rejected]}), "100123"),
+            Some("REJECTED")
+        );
     }
 
     #[test]

@@ -9,6 +9,8 @@ type Result = {
   attempt_id?: string;
   template_id?: string;
   template_name?: string;
+  template_readback_verified?: boolean;
+  template_readback_status?: string | null;
 };
 type Receipt = {
   attempt_id: string;
@@ -99,7 +101,12 @@ export function MetaConnectReviewTest() {
       {receipt && <p>Signed Meta receipt: {receipt.signed_statuses.length ? receipt.signed_statuses.join(', ') : 'none yet'}.
         {receipt.delivery_verified ? ' Delivery confirmed by a signed status for this test message.' : ' Delivery not verified.'}
       </p>}
-      {result.template_id && <p>Template: {result.template_name} · ID {result.template_id}. Submission is not approval.</p>}
+      {result.template_id && <div>
+        <p>Template: {result.template_name} · ID {result.template_id}. Submission is not approval.</p>
+        {result.template_readback_verified
+          ? <p>Exact template found in the dedicated test account. Observed template status: {result.template_readback_status}. This does not verify App Review approval.</p>
+          : <p>Template read-back unverified. Check the dedicated Meta dashboard before retrying creation.</p>}
+      </div>}
     </div>}
   </section>;
 }
