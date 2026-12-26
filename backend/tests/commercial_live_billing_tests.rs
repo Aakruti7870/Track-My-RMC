@@ -720,3 +720,50 @@ async fn full_unfulfilled_refund_releases_only_the_original_purchase_slot(db: Pg
             .is_ok()
     );
 }
+
+#[sqlx::test]
+async fn direct_annual_grant_is_unpaid_and_cannot_stack(db: PgPool) {
+    let (owner, plant) = fixture(&db, "DIRECT-A").await;
+    let admin: Uuid = sqlx::query_scalar(
+        "INSERT INTO users(phone,email,full_name,role,hashed_password,is_active)
+         VALUES('919876543201','credit@example.invalid','Test Admin','central_admin','test-only',TRUE)
+         RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let grant = |actor: Uuid, version: i64| {
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT grant_direct_plan($1,$2,$3,'ENTERPRISE_12M',$4,'Approved credit terms')",
+        )
+        .bind(plant)
+        .bind(owner)
+        .bind(actor)
+        .bind(version)
+        .fetch_one(&db)
+    };
+    assert!(grant(owner, 1).await.unwrap().is_none());
+    assert!(grant(admin, 0).await.unwrap().is_none());
+    let sub = grant(admin, 1).await.unwrap().unwrap();
+    assert!(grant(admin, 1).await.unwrap().is_none());
+    assert!(annual(&db, plant).await);
+    let due: bool = sqlx::query_scalar(
+        "SELECT d.amount_minor=7999900 AND d.collected_at IS NULL
+           AND (s.current_period_start AT TIME ZONE 'Asia/Kolkata')+interval '12 months'
+             = (s.current_period_end AT TIME ZONE 'Asia/Kolkata')
+           AND NOT EXISTS(SELECT 1 FROM plant_plan_payments WHERE plant_id=d.plant_id)
+         FROM admin_direct_plans d JOIN plant_plan_subscriptions s ON s.id=d.subscription_id
+         WHERE d.subscription_id=$1",
+    )
+    .bind(sub)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(due);
+    sqlx::query("UPDATE plant_plan_subscriptions SET status='CANCELLED' WHERE id=$1")
+        .bind(sub)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(!annual(&db, plant).await);
+}
