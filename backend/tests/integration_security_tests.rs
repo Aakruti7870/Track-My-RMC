@@ -69,6 +69,31 @@ fn app(state: AppState) -> Router {
 }
 
 #[sqlx::test]
+async fn connect_review_preflight_denies_unauthenticated_and_unprivileged_requests(db: PgPool) {
+    let state = state(db.clone());
+    let router = trackmyrmc_backend::routes::build_app_router(state.clone());
+    let path = "/api/meta/connect/admin/review-test/preflight";
+    let (status, _) = request(&router, path, None, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (mobile, _, _) = identity(&db, "admin", true, vec!["plant.view"]).await;
+    let mobile_token =
+        generate_token(mobile, "admin", "", None, &state.config.jwt_secret, 1).unwrap();
+    let (status, _) = request(&router, path, Some(&mobile_token), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, email, secret) = identity(&db, "central_admin", true, vec!["plant.view"]).await;
+    let login =
+        login_before_step_up(&router, "/api/admin/auth/verify-totp", &db, &email, &secret).await;
+    let token = login["token"].as_str().unwrap();
+    let (status, _) = request(&router, path, Some(token), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM meta_connect_review_attempts")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0);
+}
+
+#[sqlx::test]
 async fn only_step_up_control_center_can_issue_and_revoke_plant_owner_access(db: PgPool) {
     use trackmyrmc_backend::{auth::refresh, routes::build_app_router};
     let state = state(db.clone());

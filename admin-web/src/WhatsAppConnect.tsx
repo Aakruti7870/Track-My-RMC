@@ -71,11 +71,11 @@ export function WhatsAppConnect({ plantId }: { plantId: string }) {
   const approve = data?.pilot_enabled && status === 'REQUESTED';
   const suspend = status === 'REQUESTED' || status === 'APPROVED' || status === 'CONNECTED';
   return <section aria-label="WhatsApp Connect">
-    <button type="button" aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}>WhatsApp Connect</button>
-    {open && <div>
+    <button className="tm-workspace-button" type="button" aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}>WhatsApp Connect</button>
+    {open && <div className="tm-clean-action-panel">
       <h4>Independent Tech Provider pilot</h4>
       <p>Plant-owned account · separate from platform OTP. Messaging is disabled.</p>
-      <button type="button" disabled={busy || loading} onClick={() => void load()}>Refresh</button>
+      <button className="tm-workspace-button" type="button" disabled={busy || loading} onClick={() => void load()}>Refresh</button>
       {loading && <p role="status">Loading connection…</p>}
       {error && <p role="alert">{error}</p>}
       <MetaConnectReviewTest key={plantId} />
@@ -88,9 +88,9 @@ export function WhatsAppConnect({ plantId }: { plantId: string }) {
         {(approve || suspend) && <label>Review reason
           <input value={reason} maxLength={500} disabled={busy} onChange={e => setReason(e.target.value)} />
         </label>}
-        {approve && <button type="button" disabled={busy || loading || reason.trim().length < 10}
+        {approve && <button className="tm-workspace-button" type="button" disabled={busy || loading || reason.trim().length < 10}
           onClick={() => void review('approve')}>Approve pilot access</button>}
-        {suspend && <button type="button" disabled={busy || loading || reason.trim().length < 10}
+        {suspend && <button className="tm-workspace-button" type="button" disabled={busy || loading || reason.trim().length < 10}
           onClick={() => void review('suspend')}>Suspend pilot</button>}
       </>}
     </div>}

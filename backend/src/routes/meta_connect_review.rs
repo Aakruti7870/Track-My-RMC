@@ -107,6 +107,15 @@ impl Settings {
         if std::env::var("META_CONNECT_REVIEW_ENABLED").as_deref() != Ok("true") {
             return Err(unavailable());
         }
+        Self::load_config()
+    }
+
+    fn diagnostics_enabled() -> bool {
+        std::env::var("META_CONNECT_REVIEW_PREFLIGHT_ENABLED").as_deref() == Ok("true")
+            || std::env::var("META_CONNECT_REVIEW_ENABLED").as_deref() == Ok("true")
+    }
+
+    fn load_config() -> Result<Self, AppError> {
         let get = |name| std::env::var(name).map_err(|_| unavailable());
         let token = get("META_CONNECT_REVIEW_TOKEN")?;
         let secret = get("META_CONNECT_APP_SECRET")?;
@@ -227,6 +236,89 @@ fn valid_grant(data: &Value, waba: &str, now: DateTime<Utc>) -> bool {
         && super::meta_connect::verified_permissions(data, waba)
 }
 
+// Only sanitized, fixed reason codes can reach the administrator. Never expose
+// a credential, provider error body, raw grant, account list or recipient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreflightStatus {
+    ProviderUnavailable,
+    TokenUnverified,
+    GrantUnverified,
+    PhoneUnverified,
+    Verified,
+}
+
+impl PreflightStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::ProviderUnavailable => "provider_unavailable",
+            Self::TokenUnverified => "token_unverified",
+            Self::GrantUnverified => "grant_unverified",
+            Self::PhoneUnverified => "phone_unverified",
+            Self::Verified => "verified",
+        }
+    }
+}
+
+fn token_status(data: &Value, waba: &str, now: DateTime<Utc>) -> PreflightStatus {
+    if data["is_valid"].as_bool() != Some(true)
+        || data["app_id"].as_str() != Some(APP_ID)
+        || super::meta_connect::effective_expiry(data, now).is_err()
+    {
+        PreflightStatus::TokenUnverified
+    } else if !valid_grant(data, waba, now) {
+        PreflightStatus::GrantUnverified
+    } else {
+        PreflightStatus::Verified
+    }
+}
+
+fn review_client() -> Result<reqwest::Client, AppError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| unavailable())
+}
+
+// Shared by read-only diagnostics and all provider mutations. The latter
+// always rerun these checks, regardless of any earlier diagnostic result.
+async fn verify_provider(
+    config: &Settings,
+    client: &reqwest::Client,
+) -> Result<(), PreflightStatus> {
+    let token_info = graph_json(
+        client
+            .get(config.url("debug_token"))
+            .bearer_auth(format!("{APP_ID}|{}", config.secret))
+            .query(&[("input_token", config.token.as_str())]),
+    )
+    .await
+    .map_err(|_| PreflightStatus::ProviderUnavailable)?;
+    let status = token_status(&token_info["data"], &config.waba, Utc::now());
+    if status != PreflightStatus::Verified {
+        return Err(status);
+    }
+    let proof = config
+        .proof()
+        .map_err(|_| PreflightStatus::ProviderUnavailable)?;
+    let phones = graph_json(
+        client
+            .get(config.url(&format!("{}/phone_numbers", config.waba)))
+            .bearer_auth(&config.token)
+            .query(&[
+                ("fields", "id,display_phone_number"),
+                ("limit", "100"),
+                ("appsecret_proof", proof.as_str()),
+            ]),
+    )
+    .await
+    .map_err(|_| PreflightStatus::ProviderUnavailable)?;
+    if !test_phone_matches(&phones, &config.phone) {
+        return Err(PreflightStatus::PhoneUnverified);
+    }
+    Ok(())
+}
+
 fn authorize(admin: &WebAdmin) -> Result<(), AppError> {
     admin.require("plant.view")?;
     admin.require("automation.manage")
@@ -234,7 +326,65 @@ fn authorize(admin: &WebAdmin) -> Result<(), AppError> {
 
 pub async fn status(admin: WebAdmin) -> Reply {
     authorize(&admin)?;
-    Ok(Json(json!({"enabled": Settings::load().is_ok()})))
+    let configured = Settings::load_config().is_ok();
+    Ok(Json(json!({
+        "enabled": Settings::load().is_ok(),
+        "diagnostics_enabled": Settings::diagnostics_enabled() && configured,
+        "configured": configured,
+    })))
+}
+
+// Read-only check, independently gated; no send, template or client action.
+pub async fn preflight(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
+) -> Reply {
+    authorize(&admin)?;
+    if !Settings::diagnostics_enabled() {
+        return Err(unavailable());
+    }
+    let config = Settings::load_config()?;
+    let mut tx = state.db.begin().await?;
+    require_recent_step_up_using(&mut *tx, &admin, &headers).await?;
+    let claimed: Option<String> = sqlx::query_scalar(
+        "INSERT INTO meta_connect_review_attempts(action,last_attempt_at)
+         VALUES('preflight',clock_timestamp()) ON CONFLICT(action) DO UPDATE
+         SET last_attempt_at=EXCLUDED.last_attempt_at
+         WHERE meta_connect_review_attempts.last_attempt_at < clock_timestamp()-interval '60 seconds'
+         RETURNING action",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if claimed.is_none() {
+        return Err(AppError::RateLimited(
+            "Wait at least 60 seconds before checking Meta authorization again".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,metadata)
+         VALUES($1,'meta_connect.review_attempt','meta_connect_test',$2)",
+    )
+    .bind(admin.user_id)
+    .bind(json!({"action":"preflight","app_id":APP_ID}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let client = review_client()?;
+    let status = match verify_provider(&config, &client).await {
+        Ok(()) => PreflightStatus::Verified,
+        Err(status) => status,
+    };
+    sqlx::query(
+        "INSERT INTO audit_logs(user_id,action,resource_type,metadata)
+         VALUES($1,'meta_connect.review_preflight','meta_connect_test',$2)",
+    )
+    .bind(admin.user_id)
+    .bind(json!({"status":status.label(),"app_id":APP_ID}))
+    .execute(&state.db)
+    .await?;
+    Ok(Json(json!({"status": status.label()})))
 }
 
 pub async fn execute(
@@ -279,37 +429,11 @@ pub async fn execute(
     .await?;
     tx.commit().await?;
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|_| unavailable())?;
-    let token_info = graph_json(
-        client
-            .get(config.url("debug_token"))
-            .bearer_auth(format!("{APP_ID}|{}", config.secret))
-            .query(&[("input_token", config.token.as_str())]),
-    )
-    .await?;
-    if !valid_grant(&token_info["data"], &config.waba, Utc::now()) {
-        return Err(provider_error());
-    }
+    let client = review_client()?;
+    verify_provider(&config, &client)
+        .await
+        .map_err(|_| provider_error())?;
     let proof = config.proof()?;
-    let phones = graph_json(
-        client
-            .get(config.url(&format!("{}/phone_numbers", config.waba)))
-            .bearer_auth(&config.token)
-            .query(&[
-                ("fields", "id,display_phone_number"),
-                ("limit", "100"),
-                ("appsecret_proof", proof.as_str()),
-            ]),
-    )
-    .await?;
-    // Refuse extra or paginated numbers, not just a mismatched test number.
-    if !test_phone_matches(&phones, &config.phone) {
-        return Err(provider_error());
-    }
     let path = match body.action {
         ReviewAction::SendTest => format!("{}/messages", config.phone),
         ReviewAction::CreateTemplate => format!("{}/message_templates", config.waba),
@@ -564,6 +688,20 @@ mod tests {
             {"scope": "whatsapp_business_messaging"}
         ]);
         assert!(!valid_grant(&unscoped, TEST_WABA_ID, now));
+        assert_eq!(
+            token_status(&unscoped, TEST_WABA_ID, now),
+            PreflightStatus::GrantUnverified
+        );
+        assert_eq!(
+            token_status(&base, TEST_WABA_ID, now),
+            PreflightStatus::Verified
+        );
+        let mut wrong_app = base.clone();
+        wrong_app["app_id"] = json!("123");
+        assert_eq!(
+            token_status(&wrong_app, TEST_WABA_ID, now),
+            PreflightStatus::TokenUnverified
+        );
         let mut messaging_unscoped = base.clone();
         messaging_unscoped["granular_scopes"][1] = json!({"scope": "whatsapp_business_messaging"});
         assert!(!valid_grant(&messaging_unscoped, TEST_WABA_ID, now));

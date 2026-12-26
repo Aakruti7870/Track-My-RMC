@@ -99,6 +99,10 @@ pub fn build_app_router(state: AppState) -> Router {
             get(meta_connect_review::status),
         )
         .route(
+            "/api/meta/connect/admin/review-test/preflight",
+            post(meta_connect_review::preflight).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
             "/api/meta/connect/admin/review-test/execute",
             post(meta_connect_review::execute).layer(DefaultBodyLimit::max(1024)),
         )
