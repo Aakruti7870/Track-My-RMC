@@ -37,8 +37,10 @@ async fn expire_grants_batch(db: &sqlx::PgPool) -> Result<usize, sqlx::Error> {
     let mut tx = db.begin().await?;
     let plants: Vec<Uuid> = sqlx::query_scalar(
         "SELECT p.id FROM rmc_plants p JOIN meta_connect_pilots c ON c.plant_id=p.id
-         WHERE c.status='CONNECTED' AND c.token_expires_at<=clock_timestamp()
-         ORDER BY c.token_expires_at, p.id LIMIT 100 FOR UPDATE OF p SKIP LOCKED",
+         WHERE (c.status='CONNECTED' AND c.token_expires_at<=clock_timestamp())
+            OR (c.status='APPROVED' AND c.state_expires_at<=clock_timestamp())
+         ORDER BY coalesce(c.token_expires_at,c.state_expires_at), p.id
+         LIMIT 100 FOR UPDATE OF p SKIP LOCKED",
     )
     .fetch_all(&mut *tx)
     .await?;
@@ -420,8 +422,8 @@ pub async fn start(
     let mut tx = state.db.begin().await?;
     lock_owner(&mut tx, plant, Some(owner.user_id)).await?;
     let revision: i32 = sqlx::query_scalar(
-        "UPDATE meta_connect_pilots SET state_digest=$3,state_expires_at=now()+interval '10 minutes',
-           revision=revision+1,updated_at=now()
+        "UPDATE meta_connect_pilots SET state_digest=$3,state_expires_at=clock_timestamp()+interval '10 minutes',
+           revision=revision+1,updated_at=clock_timestamp()
          WHERE plant_id=$1 AND owner_id=$2 AND status='APPROVED'
          RETURNING revision",
     )
@@ -608,6 +610,29 @@ async fn exchange(
     Ok((token.to_owned(), expires))
 }
 
+// Caller holds the owner and plant locks. Use the actual wall clock, not the
+// transaction's start time: a lock wait must not extend a signup deadline.
+async fn consume_signup_state(
+    tx: &mut Transaction<'_, Postgres>,
+    plant: Uuid,
+    owner: Uuid,
+    state: &str,
+) -> Result<i32, AppError> {
+    sqlx::query_scalar(
+        "UPDATE meta_connect_pilots SET state_digest=NULL,state_expires_at=NULL,
+           revision=revision+1,updated_at=clock_timestamp()
+         WHERE plant_id=$1 AND owner_id=$2 AND status='APPROVED'
+           AND state_digest=$3 AND state_expires_at>clock_timestamp()
+         RETURNING revision",
+    )
+    .bind(plant)
+    .bind(owner)
+    .bind(state_digest(state))
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| AppError::Conflict("Signup expired or was already used. Start again.".into()))
+}
+
 pub async fn complete(
     State(state): State<AppState>,
     owner: AuthUser,
@@ -627,19 +652,7 @@ pub async fn complete(
     // Consume the nonce BEFORE external calls; replay and parallel completions cannot win.
     let mut tx = state.db.begin().await?;
     lock_owner(&mut tx, plant, Some(owner.user_id)).await?;
-    let revision: i32 = sqlx::query_scalar(
-        "UPDATE meta_connect_pilots SET state_digest=NULL,state_expires_at=NULL,
-           revision=revision+1,updated_at=now()
-         WHERE plant_id=$1 AND owner_id=$2 AND status='APPROVED'
-           AND state_digest=$3 AND state_expires_at>now()
-         RETURNING revision",
-    )
-    .bind(plant)
-    .bind(owner.user_id)
-    .bind(state_digest(&body.state))
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::Conflict("Signup expired or was already used. Start again.".into()))?;
+    let revision = consume_signup_state(&mut tx, plant, owner.user_id, &body.state).await?;
     tx.commit().await?;
     let (token, expires) = exchange(&cfg, &body).await?;
     let aad = token_aad(plant, owner.user_id, &body.waba_id, &body.phone_number_id);
@@ -1157,6 +1170,153 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(events, 3);
+    }
+
+    #[sqlx::test]
+    async fn signup_state_deadline_uses_wall_clock_and_cleanup_is_tenant_scoped(db: sqlx::PgPool) {
+        let mut owners = Vec::new();
+        for name in ["Expired signup owner", "Other signup owner"] {
+            let owner: Uuid = sqlx::query_scalar(
+                "INSERT INTO users(phone,hashed_password,full_name,role)
+                 VALUES($1,'unused',$2,'owner') RETURNING id",
+            )
+            .bind(Uuid::new_v4().simple().to_string()[..18].to_owned())
+            .bind(name)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            owners.push(owner);
+        }
+        let mut plants = Vec::new();
+        let nonce = "synthetic-expired-state";
+        for (index, code) in ["ST1", "ST2", "ST3"].iter().enumerate() {
+            let owner = if index == 0 { owners[0] } else { owners[1] };
+            let plant: Uuid = sqlx::query_scalar(
+                "INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,
+                    state,pincode,contact_phone,is_active)
+                 VALUES($1,'Synthetic Connect plant',$2,19,73,'Test','Test','Test','0','0',true)
+                 RETURNING id",
+            )
+            .bind(owner)
+            .bind(*code)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            plants.push(plant);
+            sqlx::query(
+                "INSERT INTO meta_connect_pilots(plant_id,owner_id,status,state_digest,state_expires_at)
+                 VALUES($1,$2,'APPROVED',$3,CASE WHEN $3::bytea IS NULL THEN NULL
+                      ELSE clock_timestamp()+interval '1 hour' END)",
+            )
+            .bind(plant)
+            .bind(owner)
+            .bind(if index == 2 { None } else { Some(state_digest(nonce)) })
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        // A transaction that began before the deadline cannot consume state
+        // after a lock wait (or other delay) has crossed the deadline.
+        let mut stale_tx = db.begin().await.unwrap();
+        lock_owner(&mut stale_tx, plants[0], Some(owners[0]))
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE meta_connect_pilots SET state_expires_at=now()+interval '50 milliseconds'
+             WHERE plant_id=$1",
+        )
+        .bind(plants[0])
+        .execute(&mut *stale_tx)
+        .await
+        .unwrap();
+        sqlx::query("SELECT pg_sleep(0.1)")
+            .execute(&mut *stale_tx)
+            .await
+            .unwrap();
+        let crossed: bool = sqlx::query_scalar(
+            "SELECT now()<state_expires_at AND clock_timestamp()>=state_expires_at
+             FROM meta_connect_pilots WHERE plant_id=$1",
+        )
+        .bind(plants[0])
+        .fetch_one(&mut *stale_tx)
+        .await
+        .unwrap();
+        assert!(crossed);
+        assert!(matches!(
+            consume_signup_state(&mut stale_tx, plants[0], owners[0], nonce).await,
+            Err(AppError::Conflict(_))
+        ));
+        stale_tx.commit().await.unwrap();
+
+        let mut locked = db.begin().await.unwrap();
+        lock_owner(&mut locked, plants[0], Some(owners[0]))
+            .await
+            .unwrap();
+        assert_eq!(expire_grants_batch(&db).await.unwrap(), 0);
+        locked.rollback().await.unwrap();
+
+        assert_eq!(expire_grants_batch(&db).await.unwrap(), 1);
+        assert_eq!(expire_grants_batch(&db).await.unwrap(), 0);
+        let cleared: bool = sqlx::query_scalar(
+            "SELECT status='APPROVED' AND revision=2 AND state_digest IS NULL
+                    AND state_expires_at IS NULL AND token_ciphertext IS NULL
+             FROM meta_connect_pilots WHERE plant_id=$1",
+        )
+        .bind(plants[0])
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(cleared);
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM meta_connect_lifecycle_events
+             WHERE reason='signup_state_expired' AND plant_id=$1 AND revision=2",
+        )
+        .bind(plants[0])
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+
+        let mut fresh_tx = db.begin().await.unwrap();
+        lock_owner(&mut fresh_tx, plants[1], Some(owners[1]))
+            .await
+            .unwrap();
+        assert!(matches!(
+            consume_signup_state(&mut fresh_tx, plants[1], owners[0], nonce).await,
+            Err(AppError::Conflict(_))
+        ));
+        assert!(matches!(
+            consume_signup_state(&mut fresh_tx, plants[1], owners[1], "wrong-state").await,
+            Err(AppError::Conflict(_))
+        ));
+        assert_eq!(
+            consume_signup_state(&mut fresh_tx, plants[1], owners[1], nonce)
+                .await
+                .unwrap(),
+            2
+        );
+        assert!(matches!(
+            consume_signup_state(&mut fresh_tx, plants[1], owners[1], nonce).await,
+            Err(AppError::Conflict(_))
+        ));
+        fresh_tx.commit().await.unwrap();
+
+        let untouched: bool = sqlx::query_scalar(
+            "SELECT status='APPROVED' AND revision=1 AND state_digest IS NULL
+                    AND state_expires_at IS NULL
+             FROM meta_connect_pilots WHERE plant_id=$1",
+        )
+        .bind(plants[2])
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(untouched);
+        let total: i64 = sqlx::query_scalar("SELECT count(*) FROM meta_connect_lifecycle_events")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(total, 1);
     }
 
     #[test]
