@@ -29,15 +29,11 @@ pub async fn enqueue_reminders_db(db: &sqlx::PgPool) -> Result<(), AppError> {
     // The unique event key makes owner email and all in-app notices atomic
     // and idempotent across replicas. A renewal changes the expiration key.
     sqlx::query(
-        "WITH current_terms AS (
-            SELECT e.plant_id,MAX(s.current_period_end) AS expiry
-            FROM commercial_live_entitlements e JOIN plant_plan_subscriptions s ON s.id=e.subscription_id
-            WHERE NOT e.refund_review AND s.status='ACTIVE' GROUP BY e.plant_id
-        ), due AS (
+        "WITH due AS (
             SELECT p.id AS plant_id,p.name,p.owner_id,u.email,u.work_email_verified_at,t.expiry,
                 CASE WHEN t.expiry<=NOW() THEN 0 WHEN t.expiry<=NOW()+INTERVAL '1 day' THEN 1
                     WHEN t.expiry<=NOW()+INTERVAL '3 days' THEN 3 ELSE 7 END AS threshold
-            FROM current_terms t JOIN rmc_plants p ON p.id=t.plant_id JOIN users u ON u.id=p.owner_id
+            FROM commercial_renewal_expiries t JOIN rmc_plants p ON p.id=t.plant_id JOIN users u ON u.id=p.owner_id
             WHERE p.is_active AND u.is_active AND t.expiry<=NOW()+INTERVAL '7 days'
               AND t.expiry>NOW()-INTERVAL '1 day'
               AND NOT EXISTS(SELECT 1 FROM play_review_fixtures f WHERE f.plant_id=p.id OR f.user_id=u.id)
@@ -85,9 +81,7 @@ pub async fn tick_email(state: &AppState) -> Result<(), AppError> {
             SELECT 1 FROM rmc_plants p JOIN users u ON u.id=p.owner_id
             WHERE p.id=q.plant_id AND p.is_active AND u.is_active AND u.id=q.recipient_user
             AND u.email=q.recipient AND u.work_email_verified_at IS NOT NULL
-            AND q.reminder_end=(SELECT MAX(s.current_period_end) FROM commercial_live_entitlements e
-                JOIN plant_plan_subscriptions s ON s.id=e.subscription_id WHERE e.plant_id=p.id
-                AND NOT e.refund_review AND s.status='ACTIVE'))",
+            AND q.reminder_end=(SELECT expiry FROM commercial_renewal_expiries WHERE plant_id=p.id))",
     )
     .execute(&state.db)
     .await?;
