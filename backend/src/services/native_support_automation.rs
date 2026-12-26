@@ -192,7 +192,9 @@ pub async fn tick(db: &PgPool) -> Result<usize, sqlx::Error> {
              JOIN control_center_access a ON a.user_id=u.id
              JOIN user_totp_credentials t ON t.user_id=u.id AND t.is_enabled
              WHERE u.is_active AND u.role IN ('central_admin','authority')
-               AND u.hashed_password LIKE '$argon2id$%'
+               AND (u.hashed_password LIKE '$argon2id$%'
+                 OR (u.role='central_admin' AND u.is_verified AND u.email IS NOT NULL
+                     AND u.hashed_password='!web-only-no-password!'))
                AND a.approved
                AND 'support.view'=ANY(a.permissions)
                AND 'support.reply'=ANY(a.permissions)
@@ -410,6 +412,15 @@ mod tests {
              WHERE case_id=$1",
         )
         .bind(case_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        // Enrolled Central Admin uses email OTP and TOTP instead of a password.
+        sqlx::query(
+            "UPDATE users SET hashed_password='!web-only-no-password!',
+             is_verified=TRUE,email='operator@example.invalid' WHERE id=$1",
+        )
+        .bind(privileged)
         .execute(&db)
         .await
         .unwrap();

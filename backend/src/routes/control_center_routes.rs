@@ -845,6 +845,13 @@ pub async fn list_plant_master(
             'grades',ARRAY(SELECT DISTINCT grade FROM plant_rate_cards r WHERE r.plant_id=p.id AND r.active AND r.effective_from<=CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to>=CURRENT_DATE) ORDER BY grade),
             'owner_active',COALESCE(u.is_active,FALSE),
             'server_now', CASE WHEN $12::boolean THEN NOW() END,
+            'direct_plan', CASE WHEN $12::boolean THEN (
+                SELECT jsonb_build_object('id',d.subscription_id,'amount_minor',d.amount_minor,
+                    'name',plan.name,'collected_at',d.collected_at,'owner_id',d.owner_id)
+                FROM admin_direct_plans d JOIN plant_plan_subscriptions sub ON sub.id=d.subscription_id
+                JOIN plant_subscription_plans plan ON plan.id=sub.plan_id
+                WHERE d.plant_id=p.id ORDER BY d.collected_at DESC NULLS FIRST,d.granted_at DESC LIMIT 1
+            ) END,
             'subscription', CASE WHEN $12::boolean THEN (
                 SELECT jsonb_build_object('plan_code',plan.plan_code,'name',plan.name,
                     'starts_at',s.current_period_start,'ends_at',s.current_period_end,

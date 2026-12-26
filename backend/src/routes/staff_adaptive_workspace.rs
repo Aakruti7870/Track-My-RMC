@@ -138,8 +138,7 @@ macro_rules! approved_membership {
       AND ps.is_active AND ps.removed_at IS NULL AND ps.employment_status='ACTIVE'
       AND p.is_active AND owner.is_active AND owner.role IN ('owner','plant_owner')
       AND commercial_annual_allowed(w.plant_id)
-      AND (NOT EXISTS(SELECT 1 FROM commercial_live_entitlements ce
-                    WHERE ce.plant_id=w.plant_id AND ce.subscription_id IS NOT NULL)
+      AND (NOT commercial_managed(w.plant_id)
            OR (SELECT count(*) FROM plant_staff_adaptive_workspaces cw
                     WHERE cw.plant_id=w.plant_id)<=3)
       AND EXISTS(SELECT 1 FROM plant_listing_requests r
@@ -571,13 +570,10 @@ pub async fn owner_decision(
             .bind(plant)
             .fetch_one(&mut *tx)
             .await?;
-        let managed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM commercial_live_entitlements
-             WHERE plant_id=$1 AND subscription_id IS NOT NULL)",
-        )
-        .bind(plant)
-        .fetch_one(&mut *tx)
-        .await?;
+        let managed: bool = sqlx::query_scalar("SELECT commercial_managed($1)")
+            .bind(plant)
+            .fetch_one(&mut *tx)
+            .await?;
         if !annual_allowed || (managed && assignments.len() > 3) {
             return Err(AppError::Forbidden(
                 "An active annual commercial subscription supports up to three approved multi-role staff accounts".into(),
@@ -687,13 +683,10 @@ pub async fn set_activation(
             .bind(plant)
             .fetch_one(&mut *tx)
             .await?;
-        let managed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM commercial_live_entitlements
-             WHERE plant_id=$1 AND subscription_id IS NOT NULL)",
-        )
-        .bind(plant)
-        .fetch_one(&mut *tx)
-        .await?;
+        let managed: bool = sqlx::query_scalar("SELECT commercial_managed($1)")
+            .bind(plant)
+            .fetch_one(&mut *tx)
+            .await?;
         if !annual_allowed || (managed && assignments.len() > 3) {
             return Err(AppError::Forbidden(
                 "An active annual commercial subscription supports up to three approved multi-role staff accounts".into(),

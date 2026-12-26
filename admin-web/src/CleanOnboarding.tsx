@@ -90,10 +90,45 @@ function ExpiryCountdown({endsAt,serverNow,anchor}:{endsAt:string;serverNow:stri
   const remaining=Math.max(0,Math.floor((end-server-Math.max(0,now-anchor))/1000));
   return <span>{remaining===0?'Period ended — refresh status':Math.floor(remaining/86400)+'d '+Math.floor(remaining%86400/3600)+'h '+Math.floor(remaining%3600/60)+'m remaining'}</span>;
 }
-type PaymentPlant={id:string;name:string;city:string;owner_name:string|null;owner_email:string|null;owner_active?:boolean;onboarding_approved:boolean;server_now?:string|null;subscription?:{name:string;status:string;ends_at:string;starts_at:string}|null;promotion?:{status:string;radius_km:number;ends_at:string|null}|null};
+type PaymentPlant={id:string;owner_id:string;direct_plan?:{id:string;name:string;amount_minor:number;owner_id:string;collected_at:string|null}|null;name:string;city:string;owner_name:string|null;owner_email:string|null;owner_active?:boolean;onboarding_approved:boolean;server_now?:string|null;subscription?:{name:string;status:string;ends_at:string;starts_at:string}|null;promotion?:{status:string;radius_km:number;ends_at:string|null}|null};
 const PLAN_LABELS:Record<string,string>={ESSENTIAL_1M:'Monthly',PROFESSIONAL_3M:'Professional Quarterly',BUSINESS_6M:'Business Plus · 6 months',ENTERPRISE_12M:'Enterprise 360 Annual'};
 type PublishedPlan={sku:string;amount_minor:number};
-function SelectPlantPlan({plant}:{plant:PaymentPlant}){
+const rupees=(minor:number)=>'₹'+(minor/100).toLocaleString('en-IN',{maximumFractionDigits:2});
+
+function DirectPlanAction({plant,choice,version,refresh}:{plant:PaymentPlant;choice?:PublishedPlan;version?:number|null;refresh:()=>void}){
+  const [note,setNote]=useState(''),[saving,setSaving]=useState(false),[error,setError]=useState('');
+  const due=plant.direct_plan&&!plant.direct_plan.collected_at?plant.direct_plan:null;
+  const value=note.trim();
+  if(!due&&(!choice||!version||!plant.owner_id||!plant.owner_email))return null;
+  if(!due&&['ACTIVE','SCHEDULED'].includes(plant.subscription?.status||''))return <p>An active or scheduled package already exists.</p>;
+  async function submit(){
+    if(saving)return;
+    const summary=due
+      ?'Confirm full payment received outside TrackMyRMC for '+due.name+' · '+rupees(due.amount_minor)+' · receipt '+value+'. No funds will be transferred.'
+      :'Activate '+PLAN_LABELS[choice!.sku]+' immediately for '+plant.owner_email+'? '+rupees(choice!.amount_minor)+' will remain due. No payment will be taken.';
+    if(!window.confirm(plant.name+' · '+plant.city+'\n'+summary))return;
+    setSaving(true);setError('');
+    try{
+      await apiClient.post('/api/control-center/plants/'+encodeURIComponent(plant.id)+'/direct-plan',
+        due?{action:'collect',subscription_id:due.id,receipt:value}:
+          {action:'grant',owner_id:plant.owner_id,sku:choice!.sku,catalog_version:version,reason:value});
+      refresh();
+    }catch{
+      setError('Could not confirm the change. Refresh and check pricing, existing subscriptions, receipt and payment records.');
+      setSaving(false);
+    }
+  }
+  return <div style={{display:'grid',gap:8}}>
+    <p>{due?'Record only after receiving the full balance outside the app. This does not renew the plan.':'Start now and collect later. The full catalog price will remain due.'}</p>
+    <label>{due?'Receipt reference':'Reason for granting credit'}
+      <input value={note} disabled={saving} maxLength={due?100:500} placeholder={due?'At least 6 characters':'At least 10 characters'} onChange={event=>setNote(event.target.value)}/>
+    </label>
+    <button type="button" disabled={saving||value.length<(due?6:10)} onClick={()=>void submit()}>{saving?'Saving…':due?'Record full collection':'Direct Add Plan'}</button>
+    {error&&<p role="alert">{error}</p>}
+  </div>;
+}
+
+function SelectPlantPlan({plant,refresh}:{plant:PaymentPlant;refresh:()=>void}){
   const [plans,setPlans]=useState<PublishedPlan[]>([]),[version,setVersion]=useState<number|null>(null),[selected,setSelected]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
   const [attempt,setAttempt]=useState(0),[open,setOpen]=useState(false);
   useEffect(()=>{
@@ -115,12 +150,12 @@ function SelectPlantPlan({plant}:{plant:PaymentPlant}){
     try{await navigator.clipboard.writeText(text);setMessage('Plan information copied. No payment link or payment order was created.');}catch{setMessage('Clipboard unavailable. Copy the selected plan details manually.');}
   }
   return <details className="tm-clean-panel" onToggle={event=>setOpen(event.currentTarget.open)}><summary>Select plan</summary>
-    <p>Published package prices for this plant. Selecting a plan is informational only; it does not create a charge or grant access.</p>
+    <p>Choose a plan to copy its price or activate it with payment due later.</p>
     {busy&&<p role="status">Loading pricing…</p>}{error&&<p role="alert">{error}</p>}
     <div className="tm-app-module-grid" role="group" aria-label="Published subscription plans">{plans.map(plan=><button type="button" key={plan.sku} aria-pressed={selected===plan.sku} className="tm-app-module" onClick={()=>{setSelected(plan.sku);setMessage('');}}><span>{PLAN_LABELS[plan.sku]}</span><strong>{price(plan.amount_minor)}</strong></button>)}</div>
     <button type="button" onClick={()=>setAttempt(n=>n+1)} disabled={busy}>Refresh published plans</button>
     <button type="button" disabled={!choice||busy} onClick={()=>void copyPlan()}>Copy selected plan information</button>
-    <p className="tm-app-location-hint">Admin-generated provider payment links are not supported by the current checkout API. No payment URL can be generated here yet.</p>
+    {choice&&!busy&&<DirectPlanAction key={choice.sku} plant={plant} choice={choice} version={version} refresh={refresh}/>}
     {message&&<p role="status">{message}</p>}
   </details>;
 }
@@ -137,11 +172,14 @@ export function PlantPaymentsWorkspace({canReconcile,initialPlantId}:{canReconci
   }
   useEffect(()=>{void load();return()=>{generation.current++;};},[]);
   return <section aria-label="Plans and payments" className="tm-clean-panel">
-    <h3>Plans &amp; Payments</h3><p>Existing verified payment records, reconciliation and refund controls. Published plan selection and read-only subscription/promotion expiry. No manual entitlement or expiry changes.</p>
+    <h3>Plans &amp; Payments</h3><p>Select a plan to grant immediate access on credit. Record later collections separately from provider payments.</p>
     {selected?<><button type="button" onClick={()=>setSelected(null)}>Back to payment plants</button><CommercialPayments key={selected} plantId={selected} canReconcile={canReconcile}/></>:<>
       <form className="tm-clean-search" onSubmit={event=>{event.preventDefault();void load();}}><label>Search onboarded plants<input value={q} maxLength={100} onChange={e=>setQ(e.target.value)}/></label><button type="submit" disabled={busy}>Find payment records</button></form>
       {error&&<p role="alert">{error}</p>}{busy&&<p role="status">Loading…</p>}
-      {rows.map(plant=><article className="tm-clean-plant-card" key={plant.id}><div className="tm-clean-plant-heading"><Factory size={24}/><div><strong>{plant.name}</strong><p>{plant.city} · {plant.owner_name||'Owner not assigned'}</p><small>{plant.owner_email||'No owner email'}</small></div></div><p>{plant.subscription?plant.subscription.name+' · '+plant.subscription.status:plant.subscription===null?'No subscription recorded':'Subscription status unavailable'}</p>{plant.subscription?.status==='ACTIVE'&&plant.server_now&&<p><ExpiryCountdown endsAt={plant.subscription.ends_at} serverNow={plant.server_now} anchor={directoryAnchor}/></p>}{plant.promotion&&<p>Promotion: {plant.promotion.status} · {plant.promotion.radius_km} km {plant.promotion.status==='ACTIVE'&&plant.promotion.ends_at&&plant.server_now&&<ExpiryCountdown endsAt={plant.promotion.ends_at} serverNow={plant.server_now} anchor={directoryAnchor}/>}</p>}{canReconcile&&plant.owner_active!==false&&<SelectPlantPlan key={plant.id} plant={plant}/>}<button type="button" onClick={()=>setSelected(plant.id)}>View plant payments</button></article>)}
+      {rows.map(plant=><article className="tm-clean-plant-card" key={plant.id}><div className="tm-clean-plant-heading"><Factory size={24}/><div><strong>{plant.name}</strong><p>{plant.city} · {plant.owner_name||'Owner not assigned'}</p><small>{plant.owner_email||'No owner email'}</small></div></div><p>{plant.subscription?plant.subscription.name+' · '+plant.subscription.status:plant.subscription===null?'No subscription recorded':'Subscription status unavailable'}</p>{plant.subscription?.status==='ACTIVE'&&plant.server_now&&<p><ExpiryCountdown endsAt={plant.subscription.ends_at} serverNow={plant.server_now} anchor={directoryAnchor}/></p>}{plant.promotion&&<p>Promotion: {plant.promotion.status} · {plant.promotion.radius_km} km {plant.promotion.status==='ACTIVE'&&plant.promotion.ends_at&&plant.server_now&&<ExpiryCountdown endsAt={plant.promotion.ends_at} serverNow={plant.server_now} anchor={directoryAnchor}/>}</p>}{plant.direct_plan&&<p><strong>{plant.direct_plan.name} · {rupees(plant.direct_plan.amount_minor)}</strong> · {plant.direct_plan.collected_at?'Collected offline on '+new Date(plant.direct_plan.collected_at).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'}):'Payment due'}</p>}
+        {canReconcile&&(plant.direct_plan&&!plant.direct_plan.collected_at
+          ?<DirectPlanAction plant={plant} refresh={()=>void load(offset)}/>
+          :plant.owner_active!==false&&<SelectPlantPlan key={plant.id} plant={plant} refresh={()=>void load(offset)}/>)} <button type="button" onClick={()=>setSelected(plant.id)}>View plant payments</button></article>)}
       {!busy&&!error&&!rows.length&&<p>No approved plants with assigned owners match this search.</p>}
       <div><button type="button" disabled={busy||offset===0} onClick={()=>void load(Math.max(0,offset-20))}>Previous payment page</button> <button type="button" disabled={busy||offset+20>=total} onClick={()=>void load(offset+20)}>Next payment page</button></div>
     </>}
