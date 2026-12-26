@@ -1,0 +1,55 @@
+name: Connect private review package
+on:
+  push:
+    branches:
+      - feat/meta-connect-independent-tech-provider-pilot
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'goldetech1208/Track-My-RMC'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact draft branch commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.101.0
+      - name: Compile locked backend release
+        working-directory: backend
+        run: cargo build --locked --release --bin trackmyrmc-backend
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '20.20.2'
+      - name: Build same-origin review admin (never use the production API default)
+        working-directory: admin-web
+        env:
+          VITE_API_URL: '/'
+        run: |
+          npm ci
+          npm run build
+      - name: Package release without secrets
+        run: |
+          set -euo pipefail
+          install -d review-package/admin
+          install -m 0755 backend/target/release/trackmyrmc-backend review-package/server
+          cp -a admin-web/dist/. review-package/admin/
+          git rev-parse HEAD > review-package/COMMIT_SHA
+          tar -czf connect-review.tar.gz -C review-package .
+          sha256sum connect-review.tar.gz > connect-review.tar.gz.sha256
+      - name: Upload private transport artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: connect-review-${{ github.sha }}
+          path: |
+            connect-review.tar.gz
+            connect-review.tar.gz.sha256
+          retention-days: 1
+          if-no-files-found: error

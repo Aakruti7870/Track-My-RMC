@@ -39,6 +39,9 @@ pub mod invoice_workflow;
 pub mod loads_routes;
 pub mod maps_routes;
 pub mod master_data_routes;
+pub mod meta_connect;
+pub mod meta_connect_review;
+pub mod meta_connect_review_webhook;
 pub mod native_automation_routes;
 pub mod notifications;
 pub mod order_payment;
@@ -81,6 +84,56 @@ use axum::{
 
 pub fn build_app_router(state: AppState) -> Router {
     Router::new()
+        .route(
+            "/api/meta/connect/review-webhook",
+            get(meta_connect_review_webhook::verify)
+                .post(meta_connect_review_webhook::receive)
+                .layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route(
+            "/api/meta/connect/admin/review-test/receipt/:attempt",
+            get(meta_connect_review::receipt),
+        )
+        .route(
+            "/api/meta/connect/admin/review-test",
+            get(meta_connect_review::status),
+        )
+        .route(
+            "/api/meta/connect/admin/review-test/preflight",
+            post(meta_connect_review::preflight).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/meta/connect/admin/review-test/execute",
+            post(meta_connect_review::execute).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/meta/connect/plants/:plant",
+            get(meta_connect::owner_status),
+        )
+        .route(
+            "/api/meta/connect/plants/:plant/request",
+            post(meta_connect::request).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/meta/connect/plants/:plant/withdraw",
+            post(meta_connect::withdraw),
+        )
+        .route(
+            "/api/meta/connect/plants/:plant/start",
+            post(meta_connect::start),
+        )
+        .route(
+            "/api/meta/connect/plants/:plant/complete",
+            post(meta_connect::complete).layer(DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
+            "/api/meta/connect/admin/plants/:plant",
+            get(meta_connect::admin_status),
+        )
+        .route(
+            "/api/meta/connect/admin/plants/:plant/review",
+            post(meta_connect::review).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
         .route(
             "/api/integrations/v1/admin/plants/:plant/devices",
             get(industrial_gateway::list).post(industrial_gateway::enroll),

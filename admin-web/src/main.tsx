@@ -13,6 +13,7 @@ import { MarketingVcfChannel, MarketingContactConsent } from './MarketingVcfChan
 import { AdminSecurity } from './AdminSecurity';
 import { BulkOnboarding } from './BulkOnboarding';
 import { IndustrialIntegrations } from './IndustrialIntegrations';
+import { WhatsAppConnect } from './WhatsAppConnect';
 import { StaffWorkspaceConfiguration } from './StaffWorkspaceConfiguration';
 import { InvestorEvidence } from './InvestorEvidence';
 import { CommercialCatalog } from './CommercialCatalog';
@@ -2321,6 +2322,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     </div>
                     {permissions.includes('plant.view')&&permissions.includes('user.view')&&permissions.includes('payment.view')&&<button type="button" style={buttonStyle} onClick={()=>openPlantWorkspace('payments',masterDetail.plant.id)}>View plant payments</button>}
                     {user?.role==='central_admin'&&permissions.includes('automation.manage')&&permissions.includes('plant.view')&&<IndustrialIntegrations key={masterDetail.plant.id} plantId={masterDetail.plant.id} />}
+                    {user?.role==='central_admin'&&permissions.includes('automation.manage')&&permissions.includes('plant.view')&&<WhatsAppConnect key={'whatsapp-'+masterDetail.plant.id} plantId={masterDetail.plant.id} />}
                     {user?.role==='central_admin'&&permissions.includes('plant_owners.manage')&&permissions.includes('plant.view')&&permissions.includes('user.view')&&<StaffWorkspaceConfiguration key={masterDetail.plant.id} plantId={masterDetail.plant.id} staff={masterDetail.staff} onStaffChanged={staff=>setMasterDetail(current=>current&&current.plant.id===masterDetail.plant.id?{...current,staff}:current)}/>}
 
                     </details>
