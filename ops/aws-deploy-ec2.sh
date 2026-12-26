@@ -819,6 +819,9 @@ import sys
 
 config = json.loads(os.environ["TRACKMYRMC_COMMERCIAL_CONFIG"])
 flags = (
+    "PUSH_NOTIFICATIONS_ENABLED",
+    "PLANT_OWNER_WELCOME_EMAIL_ENABLED",
+    "PLANT_OWNER_WELCOME_WHATSAPP_ENABLED",
     "INDUSTRIAL_READ_ONLY_PILOT_ENABLED",
     "COMMERCIAL_LIVE_CHECKOUT_ENABLED",
     "COMMERCIAL_REGISTRATION_CHECKOUT_ENABLED",
@@ -854,6 +857,36 @@ for key in flags:
     if value not in ("true", "false"):
         sys.exit("Invalid commercial activation flag: " + key)
     values[key] = value
+if values["PLANT_OWNER_WELCOME_WHATSAPP_ENABLED"] == "true":
+    import re
+    name = config.get("PLANT_OWNER_WELCOME_WHATSAPP_TEMPLATE", "")
+    locale = config.get("PLANT_OWNER_WELCOME_WHATSAPP_LOCALE", "en_US")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_]{1,120}", name):
+        sys.exit("Missing or invalid owner welcome utility template")
+    if not isinstance(locale, str) or not re.fullmatch(r"[a-z]{2,3}(_[A-Z]{2})?", locale):
+        sys.exit("Invalid owner welcome template language")
+    values["PLANT_OWNER_WELCOME_WHATSAPP_TEMPLATE"] = name
+    values["PLANT_OWNER_WELCOME_WHATSAPP_LOCALE"] = locale
+
+if values["PUSH_NOTIFICATIONS_ENABLED"] == "true":
+    account = config.get("FCM_SERVICE_ACCOUNT_JSON")
+    if isinstance(account, str):
+        try:
+            account = json.loads(account)
+        except ValueError:
+            sys.exit("Invalid Firebase account JSON")
+    if not isinstance(account, dict) or account.get("type") != "service_account":
+        sys.exit("Firebase service account required")
+    keys = ("project_id", "client_email", "private_key")
+    if not all(isinstance(account.get(k), str) and account[k] for k in keys):
+        sys.exit("Incomplete Firebase credentials")
+    project = account["project_id"]
+    if (not project.isascii() or not project.replace("-", "").isalnum()
+            or not account["client_email"].endswith(".gserviceaccount.com")
+            or "PRIVATE KEY" not in account["private_key"]):
+        sys.exit("Invalid Firebase service account fields")
+    values["FCM_SERVICE_ACCOUNT_JSON"] = json.dumps({k:account[k] for k in keys}, separators=(",", ":"))
+
 # Public policy pages are first-party Expo routes. Merchant approval and
 # explicit collection flags remain required; these defaults are not consent.
 policy_defaults = {
