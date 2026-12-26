@@ -94,3 +94,16 @@ BEGIN
     RETURN sub;
 END;
 $$;
+
+-- Both reminder creation and last-minute delivery checks use the same term.
+CREATE VIEW commercial_renewal_expiries AS
+SELECT s.plant_id, MAX(s.current_period_end) AS expiry
+FROM plant_plan_subscriptions s
+JOIN (
+    SELECT plant_id,subscription_id FROM commercial_live_entitlements
+    WHERE subscription_id IS NOT NULL AND NOT refund_review
+    UNION ALL
+    SELECT plant_id,subscription_id FROM admin_direct_plans
+) e ON e.plant_id=s.plant_id AND e.subscription_id=s.id
+WHERE s.status='ACTIVE'
+GROUP BY s.plant_id;

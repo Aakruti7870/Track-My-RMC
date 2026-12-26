@@ -749,6 +749,8 @@ async fn direct_annual_grant_is_unpaid_and_cannot_stack(db: PgPool) {
     assert!(annual(&db, plant).await);
     let due: bool = sqlx::query_scalar(
         "SELECT d.amount_minor=7999900 AND d.collected_at IS NULL
+           AND EXISTS(SELECT 1 FROM commercial_renewal_expiries e
+                      WHERE e.plant_id=d.plant_id AND e.expiry=s.current_period_end)
            AND (s.current_period_start AT TIME ZONE 'Asia/Kolkata')+interval '12 months'
              = (s.current_period_end AT TIME ZONE 'Asia/Kolkata')
            AND NOT EXISTS(SELECT 1 FROM plant_plan_payments WHERE plant_id=d.plant_id)
